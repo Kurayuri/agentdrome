@@ -1,0 +1,19 @@
+# Rendered by scripts/install-kicker.sh. Marker lines are replaced atomically.
+[Unit]
+Description=Agent subscription quota kicker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+@WORKING_DIRECTORY@
+Environment="HOME=%h"
+@SERVICE_PATH@
+@EXEC_START@
+Restart=on-failure
+RestartSec=15s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target
