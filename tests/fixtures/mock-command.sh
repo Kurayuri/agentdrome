@@ -25,7 +25,7 @@ write_current_provider() {
 }
 
 case "$command_name" in
-    cc-switch)
+    cc-switch-cli)
         if [[ "${1:-}" == "--app" && "${2:-}" == "codex" &&
               "${3:-}" == "provider" && "${4:-}" == "current" ]]; then
             printf '%s\n' "current" >>"$KICKER_TEST_COMMAND_LOG"
@@ -84,7 +84,7 @@ case "$command_name" in
             exit 0
         fi
 
-        printf 'unsupported cc-switch mock invocation\n' >&2
+        printf 'unsupported cc-switch-cli mock invocation\n' >&2
         exit 46
         ;;
 

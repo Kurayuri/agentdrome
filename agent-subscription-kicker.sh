@@ -9,8 +9,9 @@ set -o pipefail
 
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly DEFAULT_INTERVAL_SECONDS=60
-readonly DEFAULT_METHODS="local,global,cc-switch"
+readonly DEFAULT_METHODS="local,global,cc-switch-cli"
 readonly DEFAULT_PROVIDERS="codex-official"
+readonly CC_SWITCH_CLI_COMMAND="cc-switch-cli"
 readonly CODEX_MODEL="gpt-5.6-luna"
 readonly CODEX_REASONING_EFFORT="low"
 readonly KICK_PROMPT='Reply with exactly "OK". Do not use tools.'
@@ -36,7 +37,7 @@ reset_at_tolerance_setting="auto"
 reset_at_tolerance_seconds=0
 quota_method_has_local=0
 quota_method_has_global=0
-quota_method_has_cc_switch=0
+quota_method_has_cc_switch_cli=0
 message_pusher_url=""
 message_pusher_username=""
 message_pusher_channel=""
@@ -70,11 +71,11 @@ Actions:
 
 Options:
   --proxy URL       Set HTTP(S)/FTP/all proxy variables for child commands.
-  --method LIST     Comma-separated auth methods (default: local,global,cc-switch).
-                    Supported methods: local, global, cc-switch.
-  --providers LIST  Comma-separated cc-switch provider IDs
+  --method LIST     Comma-separated auth methods (default: local,global,cc-switch-cli).
+                    Supported methods: local, global, cc-switch-cli.
+  --providers LIST  Comma-separated cc-switch-cli provider IDs
                     (default: codex-official). Multiple providers support
-                    local and cc-switch methods, but not global.
+                    local and cc-switch-cli methods, but not global.
   --local-auth-file PATH
                     Override the local method's default ./auth.json. Repeat
                     once per provider, in --providers order, when monitoring
@@ -93,12 +94,12 @@ Options:
                     Absolute path containing the push token. The token is read
                     at send time and is never placed in service arguments.
   --once            Query and process one snapshot, then exit (foreground only).
-  --adapt-to-cc-switch-inactive-codex-official
+  --adapt-to-cc-switch-cli-inactive-codex-official
                     Temporarily activate the monitored provider and retry when
                     its quota query fails while another provider is active.
-  --adapt-to-cc-switch-inactive-codex-official-acceleration
+  --adapt-to-cc-switch-cli-inactive-codex-official-acceleration
                     Cache each monitored provider's official auth after a
-                    switch and try it directly before the cc-switch method.
+                    switch and try it directly before the cc-switch-cli method.
                     This also enables the inactive-official fallback.
   -h, --help        Show this help text.
 
@@ -147,16 +148,16 @@ parse_method_list() {
     quota_methods=()
     quota_method_has_local=0
     quota_method_has_global=0
-    quota_method_has_cc_switch=0
+    quota_method_has_cc_switch_cli=0
     for method_name in "${parsed_methods[@]}"; do
         method_name=${method_name//[[:space:]]/}
         case "$method_name" in
-            local|global|cc-switch)
+            local|global|cc-switch-cli)
                 quota_methods+=("$method_name")
                 case "$method_name" in
                     local) quota_method_has_local=1 ;;
                     global) quota_method_has_global=1 ;;
-                    cc-switch) quota_method_has_cc_switch=1 ;;
+                    cc-switch-cli) quota_method_has_cc_switch_cli=1 ;;
                 esac
                 ;;
             *)
@@ -273,11 +274,11 @@ while (($# > 0)); do
             run_once=1
             shift
             ;;
-        --adapt-to-cc-switch-inactive-codex-official)
+        --adapt-to-cc-switch-cli-inactive-codex-official)
             adapt_to_inactive_codex_official=1
             shift
             ;;
-        --adapt-to-cc-switch-inactive-codex-official-acceleration)
+        --adapt-to-cc-switch-cli-inactive-codex-official-acceleration)
             adapt_to_inactive_codex_official_acceleration=1
             shift
             ;;
@@ -304,8 +305,8 @@ if ((${#codex_provider_ids[@]} > 1)); then
     elif ((local_auth_file_option_seen == 1)); then
         die "multiple providers accept --local-auth-file only when --method includes local"
     fi
-    if ((quota_method_has_cc_switch == 1)); then
-        # Multi-provider cc-switch correctness depends on activating each
+    if ((quota_method_has_cc_switch_cli == 1)); then
+        # Multi-provider cc-switch-cli correctness depends on activating each
         # provider long enough to capture its distinct global OAuth state.
         adapt_to_inactive_codex_official=1
         adapt_to_inactive_codex_official_acceleration=1
@@ -444,11 +445,11 @@ build_service_arguments() {
         service_exec_arguments+=(--proxy "$proxy_url")
     fi
     if ((adapt_to_inactive_codex_official == 1)); then
-        service_exec_arguments+=(--adapt-to-cc-switch-inactive-codex-official)
+        service_exec_arguments+=(--adapt-to-cc-switch-cli-inactive-codex-official)
     fi
     # The installed resident service uses the direct-auth cache fast path by
     # default. The option also enables the existing switch-on-cache-miss path.
-    service_exec_arguments+=(--adapt-to-cc-switch-inactive-codex-official-acceleration)
+    service_exec_arguments+=(--adapt-to-cc-switch-cli-inactive-codex-official-acceleration)
 }
 
 write_service_wrapper() {
@@ -595,7 +596,7 @@ if [[ "$action" == "uninstall" ]]; then
     exit 0
 fi
 
-require_command cc-switch
+require_command "$CC_SWITCH_CLI_COMMAND"
 require_command codex
 require_command curl
 require_command jq
@@ -885,7 +886,7 @@ fetch_quota_json() {
     fi
 
     query_output=$(run_with_proxy \
-        cc-switch --app codex provider quota "$provider_id" --json 2>"$query_stderr_file")
+        "$CC_SWITCH_CLI_COMMAND" --app codex provider quota "$provider_id" --json 2>"$query_stderr_file")
     query_status=$?
     if ((query_status != 0)); then
         log "quota query command failed (exit=$query_status)"
@@ -927,7 +928,7 @@ get_current_codex_provider_id() {
     fi
 
     current_output=$(run_with_proxy \
-        cc-switch --app codex provider current 2>"$current_stderr_file")
+        "$CC_SWITCH_CLI_COMMAND" --app codex provider current 2>"$current_stderr_file")
     current_status=$?
     if ((current_status != 0)); then
         log "current provider query failed (exit=$current_status)"
@@ -962,7 +963,7 @@ switch_codex_provider() {
         return 1
     fi
 
-    run_with_proxy cc-switch --app codex use "$provider_id" \
+    run_with_proxy "$CC_SWITCH_CLI_COMMAND" --app codex use "$provider_id" \
         >/dev/null 2>"$switch_stderr_file"
     switch_status=$?
     if ((switch_status != 0)); then
@@ -992,10 +993,10 @@ try_cached_official_quota() {
     [[ -n "$cached_auth" ]] || return 1
     cached_source=${cached_official_auth_source["$provider_id"]-}
 
-    log "provider=$provider_id trying cached official auth before cc-switch method: $cached_source"
+    log "provider=$provider_id trying cached official auth before cc-switch-cli method: $cached_source"
     if direct_output=$(fetch_direct_quota_from_auth_json \
         "$cached_auth" "cached-official:$provider_id"); then
-        log "provider=$provider_id quota query method=cc-switch used cached official auth"
+        log "provider=$provider_id quota query method=cc-switch-cli used cached official auth"
         process_quota "$provider_id" "$direct_output"
         return $?
     fi
@@ -1031,7 +1032,7 @@ query_single_provider_quota() {
                     return $?
                 fi
                 ;;
-            cc-switch)
+            cc-switch-cli)
                 if try_cached_official_quota "$provider_id"; then
                     return 0
                 fi
@@ -1039,7 +1040,7 @@ query_single_provider_quota() {
                 query_output=$(fetch_quota_json "$provider_id")
                 query_status=$?
                 if ((query_status == 0)); then
-                    log "quota query method=cc-switch succeeded"
+                    log "quota query method=cc-switch-cli succeeded"
                     process_quota "$provider_id" "$query_output"
                     return $?
                 fi
@@ -1077,7 +1078,7 @@ query_single_provider_quota() {
                 fi
 
                 if ((retry_status == 0)); then
-                    log "quota query method=cc-switch succeeded after provider adaptation"
+                    log "quota query method=cc-switch-cli succeeded after provider adaptation"
                     process_quota "$provider_id" "$retry_output"
                     return $?
                 fi
@@ -1089,7 +1090,7 @@ query_single_provider_quota() {
     return "$QUOTA_QUERY_FAILED"
 }
 
-query_multi_provider_cc_switch_quota() {
+query_multi_provider_cc_switch_cli_quota() {
     local provider_id=$1
     local original_provider_id=$2
     local switched_provider=0
@@ -1134,7 +1135,7 @@ query_multi_provider_cc_switch_quota() {
     fi
 
     if ((query_status == 0)); then
-        log "provider=$provider_id quota query method=cc-switch succeeded after provider activation"
+        log "provider=$provider_id quota query method=cc-switch-cli succeeded after provider activation"
         process_quota "$provider_id" "$query_output"
         return $?
     fi
@@ -1163,8 +1164,8 @@ query_multi_provider_quota() {
                     return $?
                 fi
                 ;;
-            cc-switch)
-                query_multi_provider_cc_switch_quota "$provider_id" "$original_provider_id"
+            cc-switch-cli)
+                query_multi_provider_cc_switch_cli_quota "$provider_id" "$original_provider_id"
                 method_status=$?
                 if ((method_status == 0 || method_status == PROVIDER_RESTORE_FAILED)); then
                     return "$method_status"
@@ -1195,7 +1196,7 @@ query_quota() {
         return "$query_status"
     fi
 
-    if ((quota_method_has_cc_switch == 1)); then
+    if ((quota_method_has_cc_switch_cli == 1)); then
         if ! original_provider_id=$(get_current_codex_provider_id); then
             log_check_result "provider state query failed; no providers checked; no kick"
             return "$QUOTA_QUERY_FAILED"
@@ -1355,9 +1356,9 @@ kick_codex() {
         return 1
     fi
 
-    # cc-switch's provider selector keeps this request on the monitored
+    # cc-switch-cli's provider selector keeps this request on the monitored
     # provider without changing the user's global Codex provider selection.
-    run_with_proxy cc-switch start codex "$provider_id" -- \
+    run_with_proxy "$CC_SWITCH_CLI_COMMAND" start codex "$provider_id" -- \
         exec \
         --ephemeral \
         --ignore-user-config \

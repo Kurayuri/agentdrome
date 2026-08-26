@@ -48,7 +48,7 @@ test_installer_renders_paths_from_any_cwd() {
 
     mkdir -p -- "$mock_bin" "$test_home" "$test_config"
     ln -s -- "$MOCK_COMMAND" "$mock_bin/systemctl"
-    ln -s -- "$MOCK_COMMAND" "$mock_bin/cc-switch"
+    ln -s -- "$MOCK_COMMAND" "$mock_bin/cc-switch-cli"
     ln -s -- "$MOCK_COMMAND" "$mock_bin/codex"
     : >"$command_log"
 
@@ -129,7 +129,7 @@ test_wrapper_resolves_copied_repository() {
     } >"$copied_repository/agent-subscription-kicker.sh"
 
     ln -s -- "$MOCK_COMMAND" "$mock_bin/systemctl"
-    ln -s -- "$MOCK_COMMAND" "$mock_bin/cc-switch"
+    ln -s -- "$MOCK_COMMAND" "$mock_bin/cc-switch-cli"
     ln -s -- "$MOCK_COMMAND" "$mock_bin/codex"
     : >"$command_log"
 

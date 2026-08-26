@@ -17,7 +17,7 @@ fi
 
 cd -- "$REPOSITORY_ROOT" || exit 1
 exec /usr/bin/bash "$KICKER_SCRIPT" \
-    '--method' 'cc-switch' \
+    '--method' 'cc-switch-cli' \
     '--providers' 'codex-official,00598e61-e23a-4a3a-9e86-b532885556a9' \
     '--interval' '60' \
     '--reset-at-tolerance' 'auto' \
@@ -26,5 +26,5 @@ exec /usr/bin/bash "$KICKER_SCRIPT" \
     '--message-pusher-channel' 'WeChat Test' \
     '--message-pusher-token-file' "$USER_HOME/.config/agent-subscription-kicker/message-pusher.token" \
     '--proxy' 'http://localhost:7890' \
-    '--adapt-to-cc-switch-inactive-codex-official' \
-    '--adapt-to-cc-switch-inactive-codex-official-acceleration'
+    '--adapt-to-cc-switch-cli-inactive-codex-official' \
+    '--adapt-to-cc-switch-cli-inactive-codex-official-acceleration'

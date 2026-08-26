@@ -110,7 +110,7 @@ new_case() {
 
     mkdir -p -- "$MOCK_BIN" "$TEST_HOME" "$TEST_CODEX_HOME" "$TEST_FIXTURES" \
         "$TEST_STATE" "$TEST_RUNTIME" "$TEST_TMP" "$TEST_CONFIG" "$AUTH_DIR"
-    ln -s -- "$MOCK_COMMAND" "$MOCK_BIN/cc-switch"
+    ln -s -- "$MOCK_COMMAND" "$MOCK_BIN/cc-switch-cli"
     ln -s -- "$MOCK_COMMAND" "$MOCK_BIN/codex"
     ln -s -- "$MOCK_COMMAND" "$MOCK_BIN/curl"
     ln -s -- "$MOCK_COMMAND" "$MOCK_BIN/systemctl"
@@ -244,13 +244,13 @@ test_cli_validation() {
     temporary_directories+=("$test_output")
 
     test_status=0
-    /usr/bin/bash "$SCRIPT_PATH" --providers 'p1,' --method cc-switch --once \
+    /usr/bin/bash "$SCRIPT_PATH" --providers 'p1,' --method cc-switch-cli --once \
         >/dev/null 2>"$test_output" || test_status=$?
     [[ "$test_status" == 2 ]] || fail "trailing empty provider must fail with status 2"
     assert_contains "$test_output" 'contains an empty provider ID' 'empty provider diagnostic'
 
     test_status=0
-    /usr/bin/bash "$SCRIPT_PATH" --providers 'p1,p1' --method cc-switch --once \
+    /usr/bin/bash "$SCRIPT_PATH" --providers 'p1,p1' --method cc-switch-cli --once \
         >/dev/null 2>"$test_output" || test_status=$?
     [[ "$test_status" == 2 ]] || fail "duplicate provider must fail with status 2"
     assert_contains "$test_output" 'contains a duplicate provider ID: p1' 'duplicate provider diagnostic'
@@ -275,7 +275,7 @@ test_cli_validation() {
     assert_contains "$test_output" 'require exactly one --local-auth-file per provider' 'short local auth mapping diagnostic'
 
     test_status=0
-    /usr/bin/bash "$SCRIPT_PATH" --providers 'p1,p2' --method cc-switch \
+    /usr/bin/bash "$SCRIPT_PATH" --providers 'p1,p2' --method cc-switch-cli \
         --local-auth-file /auth/p1.json --local-auth-file /auth/p2.json --once \
         >/dev/null 2>"$test_output" || test_status=$?
     [[ "$test_status" == 2 ]] || fail "multi-provider files without local method must fail with status 2"
@@ -319,7 +319,7 @@ test_generated_service() {
     fi
 
     new_case
-    run_kicker install --providers 'p1, p2' --method cc-switch --proxy http://proxy.test:7890
+    run_kicker install --providers 'p1, p2' --method cc-switch-cli --proxy http://proxy.test:7890
     [[ "$RUN_STATUS" == 0 ]] || fail "multi-provider install should succeed in the mock environment"
     service_file="$TEST_CONFIG/systemd/user/agent-subscription-kicker.service"
     [[ -f "$service_file" ]] || {
@@ -331,11 +331,11 @@ test_generated_service() {
     assert_contains "$service_file" "ExecStart=\"$service_wrapper\"" 'service starts only the wrapper'
     assert_not_contains "$service_file" '--providers' 'service keeps complex arguments out of ExecStart'
     assert_contains "$service_wrapper" "'--providers' 'p1,p2'" 'wrapper preserves canonical provider list'
-    assert_contains "$service_wrapper" "'--method' 'cc-switch'" 'wrapper preserves cc-switch-only method'
-    assert_contains "$service_wrapper" "'--adapt-to-cc-switch-inactive-codex-official-acceleration'" 'wrapper enables cache acceleration'
+    assert_contains "$service_wrapper" "'--method' 'cc-switch-cli'" 'wrapper preserves cc-switch-cli-only method'
+    assert_contains "$service_wrapper" "'--adapt-to-cc-switch-cli-inactive-codex-official-acceleration'" 'wrapper enables cache acceleration'
 
     new_case
-    run_kicker install --providers p1,p2 --method local,cc-switch \
+    run_kicker install --providers p1,p2 --method local,cc-switch-cli \
         --local-auth-file /auth/p1.json --local-auth-file /auth/p2.json
     [[ "$RUN_STATUS" == 0 ]] || fail "ordered local-auth service install should succeed in the mock environment"
     service_file="$TEST_CONFIG/systemd/user/agent-subscription-kicker.service"
@@ -346,7 +346,7 @@ test_generated_service() {
 
     new_case
     write_message_pusher_token 'unit-notification-secret'
-    run_kicker install --providers p1,p2 --method cc-switch \
+    run_kicker install --providers p1,p2 --method cc-switch-cli \
         --message-pusher-url http://127.0.0.1:36699 \
         --message-pusher-username root \
         --message-pusher-channel 'WeChat Test' \
@@ -376,7 +376,7 @@ test_single_provider_regression() {
     cp -- "$AUTH_DIR/codex-official.json" "$TEST_CODEX_HOME/auth.json"
     write_quota codex-official 100 7 1000 9
 
-    run_kicker --method cc-switch --once --reset-at-tolerance 0
+    run_kicker --method cc-switch-cli --once --reset-at-tolerance 0
     [[ "$RUN_STATUS" == 0 ]] || fail "single-provider once run should succeed"
     assert_contains "$STDERR_FILE" 'started; interval=60s provider=codex-official' 'single-provider startup remains singular'
     assert_contains "$STDERR_FILE" 'check result: tier five_hour initialized' 'single-provider result remains unprefixed'
@@ -399,9 +399,9 @@ test_multi_provider_local_mapping() {
     [[ "$RUN_STATUS" == 0 ]] || fail "ordered multi-provider local lookup should succeed"
     assert_exact_count "$COMMAND_LOG" 'curl p1 count=1' 1 'first provider uses first auth file'
     assert_exact_count "$COMMAND_LOG" 'curl p2 count=1' 1 'second provider uses second auth file'
-    assert_match_count "$COMMAND_LOG" 'current' 0 'pure local mode does not query current cc-switch provider'
+    assert_match_count "$COMMAND_LOG" 'current' 0 'pure local mode does not query current cc-switch-cli provider'
     assert_match_count "$COMMAND_LOG" 'use ' 0 'pure local mode does not switch providers'
-    assert_match_count "$COMMAND_LOG" 'quota ' 0 'pure local mode does not query cc-switch quota'
+    assert_match_count "$COMMAND_LOG" 'quota ' 0 'pure local mode does not query cc-switch-cli quota'
     assert_contains "$STDERR_FILE" \
         'provider p1: tier five_hour initialized (none -> 101); utilization=4; no kick' \
         'p1 result comes from the first local auth file'
@@ -422,17 +422,17 @@ test_multi_provider_local_falls_back_per_provider() {
     KICKER_TEST_FAIL_CURL_COUNT=1
     export KICKER_TEST_FAIL_CURL_KEY KICKER_TEST_FAIL_CURL_COUNT
 
-    run_kicker --providers p1,p2 --method local,cc-switch \
+    run_kicker --providers p1,p2 --method local,cc-switch-cli \
         --local-auth-file "$AUTH_DIR/p1.json" \
         --local-auth-file "$AUTH_DIR/p2.json" \
         --once --reset-at-tolerance 0
 
     assert_exact_count "$COMMAND_LOG" 'curl p1 count=1' 1 'p1 local method is attempted first'
-    assert_exact_count "$COMMAND_LOG" 'use p1' 1 'p1 local failure falls back to cc-switch activation'
-    assert_exact_count "$COMMAND_LOG" 'quota p1 current=p1' 1 'p1 fallback queries its cc-switch quota'
+    assert_exact_count "$COMMAND_LOG" 'use p1' 1 'p1 local failure falls back to cc-switch-cli activation'
+    assert_exact_count "$COMMAND_LOG" 'quota p1 current=p1' 1 'p1 fallback queries its cc-switch-cli quota'
     assert_exact_count "$COMMAND_LOG" 'use original-provider' 1 'p1 fallback restores the original provider'
     assert_exact_count "$COMMAND_LOG" 'curl p2 count=1' 1 'p2 still uses its own local file'
-    assert_exact_count "$COMMAND_LOG" 'use p2' 0 'successful p2 local lookup skips cc-switch'
+    assert_exact_count "$COMMAND_LOG" 'use p2' 0 'successful p2 local lookup skips cc-switch-cli'
     assert_contains "$STDERR_FILE" 'provider p1: tier five_hour initialized (none -> 110)' 'p1 fallback result is processed'
     assert_contains "$STDERR_FILE" 'provider p2: tier five_hour initialized (none -> 210)' 'p2 local result is processed'
 }
@@ -448,7 +448,7 @@ test_provider_scoped_state_cache_and_kicks() {
     write_usage p1 2 110 0 1010 0
     write_usage p2 2 220 0 2020 0
 
-    run_until_check_count 3 --providers p1,p2 --method cc-switch --interval 1 \
+    run_until_check_count 3 --providers p1,p2 --method cc-switch-cli --interval 1 \
         --reset-at-tolerance 0
 
     assert_match_count "$STDERR_FILE" 'check result:' 3 'one final summary per multi-provider poll'
@@ -471,7 +471,7 @@ test_ordinary_failure_continues() {
     KICKER_TEST_FAIL_QUOTA_PROVIDER=p1
     export KICKER_TEST_FAIL_QUOTA_PROVIDER
 
-    run_kicker --providers p1,p2 --method cc-switch --once --reset-at-tolerance 0
+    run_kicker --providers p1,p2 --method cc-switch-cli --once --reset-at-tolerance 0
     assert_contains "$STDERR_FILE" 'provider p1: quota query failed; no kick' 'p1 failure is summarized'
     assert_contains "$STDERR_FILE" 'provider p2: tier five_hour initialized' 'p2 is processed after p1 failure'
     assert_exact_count "$COMMAND_LOG" 'use p2' 1 'p2 activation occurs after p1 failure'
@@ -486,7 +486,7 @@ test_restore_failure_aborts() {
     KICKER_TEST_FAIL_USE_ID=original-provider
     export KICKER_TEST_FAIL_USE_ID
 
-    run_kicker --providers p1,p2 --method cc-switch --once --reset-at-tolerance 0
+    run_kicker --providers p1,p2 --method cc-switch-cli --once --reset-at-tolerance 0
     assert_contains "$STDERR_FILE" 'provider p1: quota query failed; provider restoration failed; poll aborted' 'restore failure is summarized'
     assert_contains "$STDERR_FILE" 'remaining providers not checked' 'restore failure aborts the remaining poll'
     assert_exact_count "$COMMAND_LOG" 'use p2' 0 'p2 must not be touched after restore failure'
@@ -504,7 +504,7 @@ test_stale_cache_refreshes_only_affected_provider() {
     KICKER_TEST_FAIL_CURL_COUNT=1
     export KICKER_TEST_FAIL_CURL_KEY KICKER_TEST_FAIL_CURL_COUNT
 
-    run_until_check_count 2 --providers p1,p2 --method cc-switch --interval 1 \
+    run_until_check_count 2 --providers p1,p2 --method cc-switch-cli --interval 1 \
         --reset-at-tolerance 0
 
     assert_contains "$STDERR_FILE" 'provider=p1 invalidated cached official auth' 'stale p1 cache is invalidated'
@@ -522,7 +522,7 @@ test_message_pusher_notification_success_and_redaction() {
     write_quota p1 110 0 1010 0
     write_message_pusher_token "$notification_secret"
 
-    run_kicker --providers p1 --method cc-switch --once --reset-at-tolerance 0 \
+    run_kicker --providers p1 --method cc-switch-cli --once --reset-at-tolerance 0 \
         --message-pusher-url http://127.0.0.1:36699 \
         --message-pusher-username root \
         --message-pusher-channel 'WeChat Test' \
@@ -550,7 +550,7 @@ test_message_pusher_failure_does_not_block_kick() {
     write_message_pusher_token 'notification-secret-failure'
     KICKER_TEST_FAIL_NOTIFICATION=1
 
-    run_kicker --providers p1 --method cc-switch --once --reset-at-tolerance 0 \
+    run_kicker --providers p1 --method cc-switch-cli --once --reset-at-tolerance 0 \
         --message-pusher-url http://127.0.0.1:36699 \
         --message-pusher-username root \
         --message-pusher-channel 'WeChat Test' \
@@ -571,7 +571,7 @@ test_message_pusher_only_notifies_when_kick_is_required() {
     write_quota p1 130 4 1030 8
     write_message_pusher_token 'notification-secret-unused'
 
-    run_kicker --providers p1 --method cc-switch --once --reset-at-tolerance 0 \
+    run_kicker --providers p1 --method cc-switch-cli --once --reset-at-tolerance 0 \
         --message-pusher-url http://127.0.0.1:36699 \
         --message-pusher-username root \
         --message-pusher-channel 'WeChat Test' \
@@ -589,7 +589,7 @@ test_message_pusher_notifies_each_provider_independently() {
     write_quota p2 240 0 2040 0
     write_message_pusher_token 'notification-secret-multi'
 
-    run_kicker --providers p1,p2 --method cc-switch --once --reset-at-tolerance 0 \
+    run_kicker --providers p1,p2 --method cc-switch-cli --once --reset-at-tolerance 0 \
         --message-pusher-url http://127.0.0.1:36699 \
         --message-pusher-username root \
         --message-pusher-channel 'WeChat Test' \

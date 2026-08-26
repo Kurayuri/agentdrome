@@ -132,7 +132,7 @@ case "$USER_CONFIG_DIRECTORY" in
     *) die "XDG_CONFIG_HOME must be an absolute path" ;;
 esac
 
-for service_command in cc-switch codex curl jq flock date mktemp; do
+for service_command in cc-switch-cli codex curl jq flock date mktemp; do
     append_command_directory "$service_command"
 done
 for standard_directory in /usr/local/bin /usr/bin /bin; do
