@@ -1,0 +1,198 @@
+"""Command-line interface for local process management."""
+
+import argparse
+import http.client
+import json
+import subprocess
+import sys
+
+from . import agy_app, agy_hub, agy_update, codex_app, codex_config, codex_daemon, codex_provider
+
+
+def status(args):
+    probes = {
+        "daemon": codex_daemon.status,
+        "app": agy_app.status,
+        "hub": lambda: agy_hub.status(args.check),
+    }
+    targets = [args.target] if args.target else list(probes)
+    rows = []
+    failed = False
+    for name in targets:
+        try:
+            row = probes[name]()
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+            KeyError,
+        ) as exc:
+            row = dict(
+                product="codex" if name == "daemon" else "agy",
+                target=name,
+                status="unknown",
+                message=str(exc),
+            )
+        failed |= row["status"] in ("unknown", "unhealthy", "unavailable")
+        if args.check and name == "hub":
+            failed |= not row.get("authenticated") or not row.get("models")
+        rows.append(row)
+    if args.json:
+        print(json.dumps(rows[0] if args.target else rows, ensure_ascii=False, indent=2))
+    elif args.target:
+        for key, value in rows[0].items():
+            print(f"{key:18} {value if value is not None else '-'}")
+    else:
+        print(f"{'PRODUCT':10}{'TARGET':10}{'STATUS':15}{'VERSION':20}{'PID':10}PROXY")
+        for row in rows:
+            print(
+                f"{row['product']:<10}{row['target']:<10}{row['status']:<15}"
+                f"{row.get('version') or '-':<20}{row.get('pid') or '-':<10}{row.get('proxy') or '-'}"
+            )
+            if row.get("message"):
+                print("  " + row["message"], file=sys.stderr)
+    return int(failed)
+
+
+def groups(parser, name):
+    parser.set_defaults(show_help=parser.print_help)
+    return parser.add_subparsers(dest=name)
+
+
+def action(group, name, title, handler=None):
+    parser = group.add_parser(name, help=title, description=title, allow_abbrev=False)
+    if handler:
+        parser.set_defaults(handler=handler)
+    return parser
+
+
+def add_status(group, check=False):
+    parser = action(group, "status", "Show current status", status)
+    parser.add_argument("--json", action="store_true", help="Print JSON")
+    if check:
+        parser.add_argument(
+            "--check",
+            action="store_true",
+            help="Also check Hub sign-in and available models without sending an inference request",
+        )
+
+
+def lifecycle(group, name, title, handler, *, proxy=False, app=False):
+    parser = action(group, name, title, handler)
+    updating = name == "update"
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Fetch release metadata without downloading or installing the binary"
+            if updating
+            else "Preview without starting or stopping processes"
+        ),
+    )
+    if proxy:
+        parser.add_argument(
+            "--proxy",
+            metavar="URL",
+            help="Override proxy settings for this command (defaults to environment proxies or PROXY_URL)",
+        )
+    if app:
+        parser.add_argument(
+            "app_args", nargs=argparse.REMAINDER, help="Pass arguments to the desktop app after --"
+        )
+    return parser
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="agentctl",
+        description="Manage Codex and Antigravity on this host",
+        epilog="Try ./agentctl agy hub reload --dry-run",
+    )
+    parser.set_defaults(target=None, check=False, json=False)
+    products = groups(parser, "product")
+    add_status(products)
+    codex = groups(
+        action(products, "codex", "Manage ChatGPT, the local daemon and its configuration"), "target"
+    )
+    app = groups(action(codex, "app", "ChatGPT desktop app"), "action")
+    lifecycle(app, "start", "Connect to the local daemon and launch ChatGPT", codex_app.start, app=True)
+    daemon = groups(action(codex, "daemon", "Manage the local Codex app-server"), "action")
+    add_status(daemon)
+    for name, title in [
+        ("start", "Start the daemon"),
+        ("stop", "Stop the daemon"),
+        ("reload", "Stop, enable remote control and start the daemon (interrupts tasks)"),
+        ("restart", "Stop, enable remote control and run daemon restart (interrupts tasks)"),
+    ]:
+        lifecycle(daemon, name, title, codex_daemon.manage)
+    config = groups(
+        action(codex, "config", "Compare or align CLI and daemon feature flags for this directory"),
+        "action",
+    )
+    codex_config.setup(action(config, "check", "Compare feature flags without making changes"), False)
+    codex_config.setup(
+        action(config, "align", "Align runtime flags for all clients sharing the daemon"), True
+    )
+    provider = groups(action(codex, "provider", "Manage Codex providers saved in cc-switch"), "action")
+    codex_provider.setup(action(provider, "list", "List providers and their compatibility"), True)
+    codex_provider.setup(action(provider, "switch", "Set the default provider for new threads"), False)
+
+    agy = groups(action(products, "agy", "Manage the Antigravity desktop app and SSH Hub"), "target")
+    app = groups(action(agy, "app", "Manage the local desktop app and its language server"), "action")
+    add_status(app)
+    lifecycle(app, "start", "Launch Antigravity", agy_app.start, proxy=True, app=True)
+    stop = lifecycle(app, "stop", "Stop the desktop app and keep the SSH Hub running", agy_app.stop)
+    stop.add_argument(
+        "--all", action="store_true", help="Also stop the SSH Hub and interrupt remote tasks"
+    )
+    hub = groups(action(agy, "hub", "Manage the persistent SSH Hub independently of the app"), "action")
+    add_status(hub, check=True)
+    lifecycle(
+        hub,
+        "start",
+        "Reuse a healthy Hub or start the latest installed version",
+        agy_hub.manage,
+        proxy=True,
+    )
+    lifecycle(hub, "stop", "Stop the SSH Hub and interrupt remote tasks", agy_hub.manage)
+    lifecycle(
+        hub,
+        "reload",
+        "Restart with the latest installed version (interrupts remote tasks)",
+        agy_hub.manage,
+        proxy=True,
+    )
+    lifecycle(
+        hub,
+        "update",
+        "Download the latest stable Hub on every run, including first install. "
+        "Keep the running Hub online.",
+        agy_update.update,
+        proxy=True,
+    )
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if not hasattr(args, "handler"):
+        args.show_help()
+        return 0
+    if getattr(args, "app_args", [])[:1] == ["--"]:
+        args.app_args = args.app_args[1:]
+    try:
+        return args.handler(args)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"agentctl: {exc}", file=sys.stderr)
+        if isinstance(exc, subprocess.CalledProcessError):
+            return exc.returncode
+        if isinstance(exc, FileNotFoundError):
+            return 127
+        return 2 if isinstance(exc, ValueError) else 1

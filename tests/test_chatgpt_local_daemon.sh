@@ -5,7 +5,7 @@ set -o pipefail
 
 readonly TEST_DIRECTORY=$(cd -- "$(dirname -- "$0")" && pwd -P)
 readonly PROJECT_DIRECTORY=$(cd -- "$TEST_DIRECTORY/.." && pwd -P)
-readonly LAUNCHER="$PROJECT_DIRECTORY/chatgpt-local-daemon.sh"
+readonly LAUNCHER="$PROJECT_DIRECTORY/agentctl"
 readonly MOCK_COMMAND="$TEST_DIRECTORY/fixtures/mock-chatgpt-daemon-command.sh"
 
 failures=0
@@ -66,6 +66,7 @@ setup_case() {
     cp -- "$MOCK_COMMAND" "$CASE_INSTALL_ROOT/ChatGPT"
     chmod 0755 "$CASE_INSTALL_ROOT/codex-launcher" "$CASE_INSTALL_ROOT/ChatGPT"
     ln -s -- "$CASE_INSTALL_ROOT/codex-launcher" "$CASE_PATH_BIN/chatgpt"
+    ln -s -- /usr/bin/python3 "$CASE_PATH_BIN/python3"
     ln -s -- /usr/bin/dirname "$CASE_PATH_BIN/dirname"
     ln -s -- /usr/bin/env "$CASE_PATH_BIN/env"
     ln -s -- /usr/bin/readlink "$CASE_PATH_BIN/readlink"
@@ -105,7 +106,7 @@ run_noninteractive() {
         MOCK_PATH_VERSION_STATUS="$MOCK_PATH_VERSION_STATUS" \
         CODEX_CLI_PATH=/wrong/codex \
         CODEX_APP_SERVER_FORCE_CLI=1 \
-        "$LAUNCHER" 'first argument' second >"$CASE_OUTPUT" 2>&1 </dev/null
+        "$LAUNCHER" codex app start -- 'first argument' second >"$CASE_OUTPUT" 2>&1 </dev/null
     CASE_STATUS=$?
 }
 
@@ -113,7 +114,7 @@ run_interactive() {
     local answer=$1
     local launcher_command
 
-    printf -v launcher_command '%q %q' "$LAUNCHER" fallback_argument
+    printf -v launcher_command '%q codex app start -- %q' "$LAUNCHER" fallback_argument
     printf '%s\n' "$answer" |
         env \
             PATH="$CASE_PATH_BIN" \
@@ -258,4 +259,4 @@ if [[ $failures -ne 0 ]]; then
     exit 1
 fi
 
-printf '%s\n' 'All chatgpt-local-daemon tests passed'
+printf '%s\n' 'All agentctl codex app tests passed'

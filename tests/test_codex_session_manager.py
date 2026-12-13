@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Integration tests for codex_session_manager.py using temporary Codex homes."""
+"""Integration tests for codex-session-manager.py using temporary Codex homes."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sqlite3
 import subprocess
@@ -14,7 +15,11 @@ import zipfile
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).with_name("codex_session_manager.py")
+SCRIPT = Path(__file__).resolve().parents[1] / "codex-session-manager.py"
+SPEC = importlib.util.spec_from_file_location("codex_session_manager", SCRIPT)
+manager = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = manager
+SPEC.loader.exec_module(manager)
 
 
 THREADS_SCHEMA = """
@@ -624,8 +629,7 @@ wire_api = "responses"
         )
         for rollout_path in (ra, rb, rc):
             scan_data = rollout_path.read_bytes()
-            from codex_session_manager import scan_rollout_bytes
-            scan = scan_rollout_bytes(scan_data, None)
+            scan = manager.scan_rollout_bytes(scan_data, None)
             self.assertEqual(set(scan.providers), {"openai"})
 
     def test_mirage_provider_all_from(self) -> None:

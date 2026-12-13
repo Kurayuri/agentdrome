@@ -1,5 +1,5 @@
 import copy
-import importlib.util
+import sys
 import json
 from pathlib import Path
 import sqlite3
@@ -7,9 +7,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("provider_switch", ROOT / "scripts/codex_provider_switch.py")
-switch = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(switch)
+sys.path.insert(0, str(ROOT))
+from scripts.agentctl import codex_provider as switch
 FAKE_KEY = "test-placeholder-not-a-real-key"
 
 

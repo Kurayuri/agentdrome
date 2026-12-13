@@ -1,4 +1,4 @@
-"""Exercise the shell entrypoint without touching the real daemon or config."""
+"""Exercise agentctl without touching the real daemon or config."""
 import json
 import os
 from pathlib import Path
@@ -23,8 +23,9 @@ class AlignmentTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
-        self.script = self.directory / "check-local-daemon-config.sh"
+        self.script = self.directory / "agentctl"
         shutil.copy2(ROOT / self.script.name, self.script)
+        shutil.copytree(ROOT / "scripts/agentctl", self.directory / "scripts/agentctl")
         self.state = self.directory / "state.json"
         self.state.write_text(json.dumps({**FEATURES, "api_key_model_discovery": False,
                                          "tool_suggest": False}))
@@ -72,9 +73,9 @@ class AppServerClient:
         self.env = {**os.environ, "STATE": str(self.state), "REQUESTS": str(self.requests),
                     "LOCAL_FEATURES": json.dumps(FEATURES)}
 
-    def run_check(self, *args, answers=""):
+    def run_check(self, *args, answers="", action="check"):
         result = subprocess.run(
-            [str(self.script), "--codex-bin", str(self.codex), "--socket", "/unused",
+            [str(self.script), "codex", "config", action, "--codex-bin", str(self.codex), "--socket", "/unused",
              "--json", *args], input=answers, text=True, capture_output=True,
             env=self.env, timeout=10, cwd=self.directory,
         )
@@ -90,21 +91,21 @@ class AppServerClient:
         self.assertEqual(self.writes(), [])
 
     def test_interactive_yes_and_no(self):
-        result, report = self.run_check("--all", "--align", answers="invalid\ny\nn\n")
+        result, report = self.run_check("--all", action="align", answers="invalid\ny\nn\n")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.writes(), [{"enablement": {"api_key_model_discovery": True}}])
         self.assertEqual([a["status"] for a in report["alignment"]], ["aligned", "skipped"])
-        self.assertIn("请输入", result.stderr)
+        self.assertIn("Enter y", result.stderr)
 
     def test_yes_aligns_all_and_verifies(self):
-        result, report = self.run_check("--all", "--align", "-y")
+        result, report = self.run_check("--all", "-y", action="align")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(report["differences"], 0)
         self.assertEqual(len(self.writes()), 2)
         self.assertNotIn("[y/N/q]", result.stderr)
 
     def test_default_scope_does_not_modify_other_features(self):
-        result, _ = self.run_check("--align", "-y")
+        result, _ = self.run_check("-y", action="align")
         self.assertEqual(result.returncode, 0)
         self.assertFalse(json.loads(self.state.read_text())["tool_suggest"])
         self.assertEqual(len(self.writes()), 1)
@@ -112,7 +113,7 @@ class AppServerClient:
     def test_eof_quit_and_default_no_do_not_write(self):
         for answers in ("", "q\n", "\n\n"):
             with self.subTest(answers=answers):
-                result, _ = self.run_check("--all", "--align", answers=answers)
+                result, _ = self.run_check("--all", action="align", answers=answers)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(self.writes(), [])
 
@@ -122,7 +123,7 @@ class AppServerClient:
                                        ("error", "error", 2)):
             with self.subTest(behavior=behavior):
                 self.env["BEHAVIOR"] = behavior
-                result, report = self.run_check("--align", "-y")
+                result, report = self.run_check("-y", action="align")
                 self.assertEqual(result.returncode, code)
                 self.assertEqual(report["alignment"][0]["status"], status)
                 self.assertEqual(report["differences"], 1)
