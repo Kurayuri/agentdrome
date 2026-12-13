@@ -1,4 +1,6 @@
-# codex-helper
+# Agent Hangar
+
+*A home for your coding agents.*
 
 在仓库根目录运行 `./agentctl`，统一管理本机的 Codex 和 Antigravity。各级命令都支持
 `--help`，省略子命令会显示英文帮助，无需安装到 PATH。
