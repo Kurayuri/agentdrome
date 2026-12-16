@@ -17,7 +17,25 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.agentctl import agy_hub as hub, agy_update as update, cli, process, proxy
+from scripts.agentctl import (
+    agy_app,
+    agy_auth,
+    agy_hub as hub,
+    agy_update as update,
+    cli,
+    codex_auth,
+    codex_daemon,
+    process,
+    proxy,
+)
+
+
+def make_jwt(claims):
+    header = base64.urlsafe_b64encode(b'{"alg":"none"}').decode("ascii").rstrip("=")
+    body = (
+        base64.urlsafe_b64encode(json.dumps(claims).encode("utf-8")).decode("ascii").rstrip("=")
+    )
+    return f"{header}.{body}.sig"
 
 
 class CliTests(unittest.TestCase):
@@ -55,7 +73,14 @@ if [ "$3" = "${FAIL_ON:-}" ]; then exit 7; fi
         return r
 
     def test_help_is_safe(self):
-        for args in ([], ["agy"], ["codex", "daemon"], ["codex", "provider"]):
+        for args in (
+            [],
+            ["agy"],
+            ["agy", "auth"],
+            ["codex", "auth"],
+            ["codex", "daemon"],
+            ["codex", "provider"],
+        ):
             self.assertIn("usage:", self.cli(*args).stdout)
         self.cli("agy", "stop", code=2)
         self.cli("codex", "daemon", "stop", "--bogus", code=2)
@@ -166,6 +191,94 @@ if [ "$3" = "${FAIL_ON:-}" ]; then exit 7; fi
                 proxy.child_env("bad")
         self.assertNotIn("private", log.getvalue())
         self.assertNotIn("user:", log.getvalue())
+
+    def test_codex_daemon_proxy(self):
+        env_log = self.home / "env.log"
+        self.env["ENV_LOG"] = str(env_log)
+        self.exe(
+            self.home / "codex",
+            """echo "$*" >>"$LOG"
+printf '%s|%s|%s|%s\\n' "$3" "${HTTPS_PROXY-}" "${http_proxy-}" "${NO_PROXY-}" >>"$ENV_LOG"
+""",
+        )
+        for action in ("start", "reload", "restart"):
+            r = self.cli("codex", "daemon", action)
+            self.assertIn("No proxy detected", r.stderr)
+        stop = self.cli("codex", "daemon", "stop")
+        self.assertNotIn("No proxy detected", stop.stderr)
+        self.cli("codex", "daemon", "stop", "--proxy", "http://127.0.0.1:7890", code=2)
+
+        self.log.unlink()
+        env_log.unlink()
+        self.cli("codex", "daemon", "reload", "--proxy", "bad", code=2)
+        self.assertFalse(self.log.exists())
+
+        self.env["HTTPS_PROXY"] = "http://127.0.0.1:7890"
+        dry = self.cli("codex", "daemon", "reload", "--dry-run")
+        self.assertIn("Proxy (HTTPS_PROXY) http://127.0.0.1:7890", dry.stderr)
+        self.assertFalse(self.log.exists())
+        del self.env["HTTPS_PROXY"]
+
+        url = "http://user:secret@127.0.0.1:7890"
+        reloaded = self.cli("codex", "daemon", "reload", "--proxy", url)
+        self.assertIn("Proxy (--proxy) http://127.0.0.1:7890", reloaded.stderr)
+        self.assertNotIn("secret", reloaded.stderr)
+        self.assertNotIn("user:", reloaded.stderr)
+        self.assertEqual(
+            env_log.read_text().splitlines()[-1],
+            f"start|{url}|{url}|localhost,127.0.0.1,::1",
+        )
+
+    def test_codex_app_proxy(self):
+        install = self.home / "chatgpt-install"
+        marker = self.home / "daemon.started"
+        self.env["MARKER"] = str(marker)
+        self.exe(install / "codex-launcher", "exit 0\n")
+        (self.home / "chatgpt").symlink_to(install / "codex-launcher")
+        self.exe(
+            install / "ChatGPT",
+            """printf 'app|%s|%s|%s\\n' "${HTTPS_PROXY-}" "${NO_PROXY-}" "$*" >>"$LOG"
+""",
+        )
+        self.exe(
+            install / "resources/codex",
+            """if [ "$3" = "version" ]; then
+    [ -f "$MARKER" ] || exit 1
+    echo '{"status":"running","socketPath":"/mock.sock"}'
+    exit 0
+fi
+if [ "$3" = "start" ]; then
+    : >"$MARKER"
+    printf 'daemon|%s|%s\\n' "${HTTPS_PROXY-}" "${NO_PROXY-}" >>"$LOG"
+    exit 0
+fi
+exit 1
+""",
+        )
+
+        self.cli("codex", "app", "start", "--proxy", "bad", code=2)
+        self.assertFalse(self.log.exists())
+
+        dry = self.cli(
+            "codex", "app", "start", "--proxy", "http://user:secret@127.0.0.1:7890", "--dry-run"
+        )
+        self.assertIn("Proxy (--proxy) http://127.0.0.1:7890", dry.stderr)
+        self.assertNotIn("secret", dry.stderr)
+        self.assertFalse(self.log.exists())
+
+        started = self.cli("codex", "app", "start", "--proxy", "http://127.0.0.1:7890", "--", "--flag")
+        self.assertIn("Proxy (--proxy) http://127.0.0.1:7890", started.stderr)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            [
+                "daemon|http://127.0.0.1:7890|localhost,127.0.0.1,::1",
+                "app|http://127.0.0.1:7890|localhost,127.0.0.1,::1|--flag",
+            ],
+        )
+
+        self.log.unlink()
+        no_proxy = self.cli("codex", "app", "start")
+        self.assertIn("No proxy detected", no_proxy.stderr)
 
 
 class HubTests(unittest.TestCase):
@@ -305,6 +418,24 @@ class HubTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             update.newest([dict(version="2.1.0", execution_id="../")])
 
+    def test_curl_progress_only_for_interactive_downloads(self):
+        with patch.object(subprocess, "run") as run, patch.object(sys, "stderr") as stderr:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=b"[]")
+            stderr.isatty.return_value = True
+            self.assertEqual(update.fetch(update.RELEASES, {}), [])
+            self.assertIn("--silent", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["stderr"], subprocess.PIPE)
+
+            download = ("https://example.test/file", {}, self.root / "download", 123)
+            update.fetch(*download)
+            self.assertNotIn("--silent", run.call_args.args[0])
+            self.assertIsNone(run.call_args.kwargs["stderr"])
+
+            stderr.isatty.return_value = False
+            update.fetch(*download)
+            self.assertIn("--silent", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["stderr"], subprocess.PIPE)
+
     def test_first_install_repeat_and_corruption(self):
         src = self.root / "src"
         src.write_bytes(self.elf)
@@ -348,6 +479,470 @@ class HubTests(unittest.TestCase):
                     update.update(self.args)
                 self.assertEqual(path.read_bytes(), self.elf)
             self.assertFalse(list((self.root / "bin").glob(".update-*")))
+
+
+class FakeKeyringItem:
+    def __init__(self, secret, *, created=1000, modified=2000, locked=False):
+        self._secret = secret
+        self._created = created
+        self._modified = modified
+        self._locked = locked
+        self.unlock_called = False
+
+    def is_locked(self):
+        return self._locked
+
+    def unlock(self):
+        self.unlock_called = True
+        raise AssertionError("agentctl must never unlock a keyring item")
+
+    def get_created(self):
+        return self._created
+
+    def get_modified(self):
+        return self._modified
+
+    def get_secret(self):
+        if self._locked:
+            raise AssertionError("must not read secret of locked item")
+        return self._secret
+
+
+class FakeKeyringCollection:
+    def __init__(self, items_by_user, *, locked=False):
+        self._items = items_by_user
+        self._locked = locked
+        self.unlock_called = False
+
+    def is_locked(self):
+        return self._locked
+
+    def unlock(self):
+        self.unlock_called = True
+        raise AssertionError("agentctl must never unlock a keyring collection")
+
+    def search_items(self, attrs):
+        if attrs.get("service") != "gemini":
+            return []
+        return list(self._items.get(attrs.get("username"), []))
+
+
+class FakeSecretStorage:
+    class _Conn:
+        def __init__(self):
+            self.closed = False
+            self.timeout = None
+
+            class _Sock:
+                def settimeout(sock_self, val):
+                    self.timeout = val
+
+            self.sock = _Sock()
+
+        def close(self):
+            self.closed = True
+
+    def __init__(self, collection):
+        self.collection = collection
+        self.conn = self._Conn()
+
+    def dbus_init(self):
+        return self.conn
+
+    def get_default_collection(self, conn):
+        return self.collection
+
+
+class AgyAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.gemini = self.root / ".gemini"
+        self.config = self.root / ".config/antigravity"
+        self.gemini.mkdir(parents=True)
+        self.config.mkdir(parents=True)
+        for target, attr, val in (
+            (agy_auth, "GEMINI_DIR", self.gemini),
+            (agy_auth, "CONFIG_DIR", self.config),
+        ):
+            ctx = patch.object(target, attr, val)
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_parse_token_payload_redacts_secrets_and_parses_nanoseconds(self):
+        jwt = make_jwt({"email": "jwt-user@example.com"})
+        payload = json.dumps(
+            {
+                "auth_method": "consumer",
+                "user_tier": "pro",
+                "id_token": jwt,
+                "token": {
+                    "access_token": "ya29.super-secret-access",
+                    "refresh_token": "1//super-secret-refresh",
+                    "expiry": "2099-12-16T11:08:38.951659642+08:00",
+                },
+            }
+        ).encode("utf-8")
+        parsed = agy_auth.parse_token_payload(payload)
+        self.assertEqual(parsed["status"], "ok")
+        self.assertEqual(parsed["email"], "jwt-user@example.com")
+        self.assertEqual(parsed["userTier"], "pro")
+        self.assertFalse(parsed["expired"])
+        self.assertTrue(parsed["hasRefreshToken"])
+        dumped = json.dumps(parsed)
+        self.assertNotIn("super-secret-access", dumped)
+        self.assertNotIn("super-secret-refresh", dumped)
+        self.assertNotIn(jwt, dumped)
+
+        prefixed = "go-keyring-base64:" + base64.b64encode(
+            json.dumps({"id_token_email": "direct@example.com", "expiry": "2000-01-01T00:00:00Z"}).encode()
+        ).decode("ascii")
+        parsed2 = agy_auth.parse_token_payload(prefixed)
+        self.assertEqual(parsed2["email"], "direct@example.com")
+        self.assertTrue(parsed2["expired"])
+        self.assertFalse(parsed2["hasRefreshToken"])
+        self.assertEqual(agy_auth.parse_token_payload("not-json"), {"status": "malformed"})
+
+    def test_policy_resolution_adc_ssh_dbus_and_marker(self):
+        adc = agy_auth.resolve_policy({"AGY_ADC_AUTH": "true"})
+        self.assertEqual(adc["mode"], "adc")
+        adc_cfg = agy_auth.resolve_policy({}, config_adc=True)
+        self.assertEqual(adc_cfg["mode"], "adc")
+
+        ssh = agy_auth.resolve_policy(
+            {"SSH_CONNECTION": "1 2 3 4", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp"},
+            unified_flag=True,
+        )
+        self.assertEqual(ssh["slot"], "unified")
+        self.assertEqual(ssh["backend"], "file")
+        self.assertIn("ssh_session", ssh["reasons"])
+
+        ok = agy_auth.resolve_policy(
+            {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/"},
+            unified_flag=False,
+        )
+        self.assertEqual(ok["slot"], "legacy")
+        self.assertEqual(ok["backend"], "keyring")
+        self.assertEqual(ok["reasons"], [])
+
+        marked = agy_auth.resolve_policy(
+            {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/"},
+            keyring_unavailable=True,
+        )
+        self.assertEqual(marked["backend"], "file")
+        self.assertIn("keyring_unavailable_marker", marked["reasons"])
+
+    def test_locked_keyring_never_unlocks(self):
+        col = FakeKeyringCollection({}, locked=True)
+        fake = FakeSecretStorage(col)
+        with patch.object(agy_auth, "_import_secretstorage", return_value=fake):
+            result = agy_auth.read_keyring_slots("unix:path=/", "unified")
+        self.assertEqual(result["state"], "locked")
+        self.assertFalse(col.unlock_called)
+        self.assertTrue(fake.conn.closed)
+
+        locked_item = FakeKeyringItem(b"{}", locked=True)
+        col2 = FakeKeyringCollection({"antigravity-unified": [locked_item]}, locked=False)
+        fake2 = FakeSecretStorage(col2)
+        with patch.object(agy_auth, "_import_secretstorage", return_value=fake2):
+            result2 = agy_auth.read_keyring_slots("unix:path=/", "unified")
+        self.assertEqual(result2["state"], "ok")
+        self.assertTrue(result2["slots"]["unified"]["locked"])
+        self.assertFalse(locked_item.unlock_called)
+
+    def test_slot_mismatch_and_hub_drift_detection(self):
+        (self.gemini / "antigravity-unified-session").write_text("")
+        scope = self.config / "credential-user-scope"
+        scope.write_text("0123456789abcdef\n")
+        os.utime(scope, (5000, 5000))
+
+        u_payload = json.dumps(
+            {
+                "id_token_email": "unified@example.com",
+                "auth_method": "consumer",
+                "token": {"access_token": "tok-u-secret", "refresh_token": "ref-u-secret"},
+            }
+        ).encode()
+        l_payload = json.dumps(
+            {
+                "id_token_email": "legacy@example.com",
+                "auth_method": "consumer",
+                "token": {"access_token": "tok-l-secret", "refresh_token": "ref-l-secret"},
+            }
+        ).encode()
+        col = FakeKeyringCollection(
+            {
+                "antigravity-unified": [FakeKeyringItem(u_payload, created=1000, modified=2000)],
+                "antigravity": [FakeKeyringItem(l_payload, created=3000, modified=4000)],
+            }
+        )
+        fake = FakeSecretStorage(col)
+        proc = process.Process(4242, 100, 1, "/fake/language_server")
+        hub_env = {"SSH_CONNECTION": "1 2 3 4"}
+        shell_env = {"SSH_CONNECTION": "1 2 3 4"}
+
+        with patch.dict(os.environ, shell_env, clear=True), patch.object(
+            agy_auth, "_import_secretstorage", return_value=fake
+        ), patch.object(agy_auth, "_is_container_or_wsl", return_value=False), patch.object(
+            process, "desktop_dbus", return_value=(Path("/run/user/1000"), "unix:path=/")
+        ), patch.object(
+            hub, "discover", return_value=(proc, {"lsVersion": "2.41.1"}, [proc])
+        ), patch.object(
+            hub, "healthy", return_value=True
+        ), patch.object(
+            hub,
+            "request",
+            side_effect=[
+                {"authResult": {"hasValidAuth": True, "sessionGeneration": "1"}},
+                {"clientModelConfigs": [{"id": "m1"}]},
+            ],
+        ), patch.object(
+            process, "environ", return_value=hub_env
+        ), patch.object(
+            process, "started_at", return_value=3500.0
+        ), patch.object(
+            agy_app, "status", return_value={"status": "stopped", "pid": None}
+        ):
+            info = agy_auth.status()
+
+        self.assertTrue(info["authenticated"])
+        self.assertEqual(info["activeSlot"], "unified")
+        self.assertEqual(info["activeAccount"], "unified@example.com")
+        joined = "\n".join(info["warnings"])
+        self.assertIn("Inactive legacy keyring slot (legacy@example.com) was modified more recently", joined)
+        self.assertIn("Running Hub bypassed Keyring", joined)
+        self.assertIn("changed after Hub started", joined)
+        self.assertIn("Current shell has SSH session variables", joined)
+
+        text = agy_auth.format_text(info)
+        self.assertTrue(text.isascii())
+        for secret in ("tok-u-secret", "ref-u-secret", "tok-l-secret", "ref-l-secret"):
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, json.dumps(info))
+
+    def test_agy_cli_fallback_when_secretstorage_missing(self):
+        completed = subprocess.CompletedProcess(
+            ["agy", "login", "--status"],
+            0,
+            stdout="Signed in as cli-user@example.com (Google OAuth).\n",
+            stderr="",
+        )
+        with patch.object(agy_auth, "_import_secretstorage", return_value=None), patch.object(
+            agy_auth.shutil, "which", return_value="/usr/bin/agy"
+        ), patch.dict(os.environ, {"SSH_CONNECTION": "1 2 3 4"}, clear=True), patch.object(
+            agy_auth.subprocess, "run", return_value=completed
+        ) as run:
+            result = agy_auth.read_keyring_slots("unix:path=/run/user/1000/bus", "legacy")
+        self.assertEqual(result["backend"], "agy-cli")
+        self.assertEqual(result["slots"]["legacy"]["email"], "cli-user@example.com")
+        self.assertEqual(result["slots"]["unified"]["status"], "uninspected")
+        passed_env = run.call_args.kwargs["env"]
+        self.assertNotIn("SSH_CONNECTION", passed_env)
+        self.assertEqual(passed_env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1000/bus")
+
+
+class CodexAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.codex_dir = Path(self.tmp.name) / ".codex"
+        self.codex_dir.mkdir(parents=True)
+        ctx = patch.object(codex_auth, "CODEX_DIR", self.codex_dir)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+
+    def test_local_auth_and_secret_redaction(self):
+        jwt = make_jwt(
+            {
+                "email": "codex-user@example.com",
+                "exp": 4102444800,
+                "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+            }
+        )
+        (self.codex_dir / "auth.json").write_text(
+            json.dumps(
+                {
+                    "auth_mode": "chatgpt",
+                    "OPENAI_API_KEY": "sk-secret-api-key",
+                    "last_refresh": "2026-12-14T05:38:45Z",
+                    "tokens": {
+                        "id_token": jwt,
+                        "access_token": "ey-secret-access",
+                        "refresh_token": "rt-secret-refresh",
+                        "account_id": "acct-123",
+                    },
+                }
+            )
+        )
+        with patch.object(codex_daemon, "status", return_value={"status": "stopped"}):
+            info = codex_auth.status()
+        self.assertTrue(info["authenticated"])
+        self.assertEqual(info["activeAccount"], "codex-user@example.com")
+        self.assertEqual(info["planType"], "plus")
+        text = codex_auth.format_text(info)
+        self.assertTrue(text.isascii())
+        for secret in ("sk-secret-api-key", "ey-secret-access", "rt-secret-refresh", jwt):
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, json.dumps(info))
+
+    def test_daemon_account_read_and_drift_detection(self):
+        jwt = make_jwt({"email": "file-user@example.com", "exp": 4102444800})
+        (self.codex_dir / "auth.json").write_text(
+            json.dumps({"auth_mode": "chatgpt", "tokens": {"id_token": jwt, "refresh_token": "rt"}})
+        )
+        requests_made = []
+
+        class FakeClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def request(self, method, params):
+                requests_made.append((method, params))
+                return {
+                    "account": {
+                        "type": "chatgpt",
+                        "email": "daemon-user@example.com",
+                        "planType": "pro",
+                        "workspaceName": None,
+                    },
+                    "requiresOpenaiAuth": True,
+                    "workspaceRouting": {"chatgptAccountId": "acct-daemon"},
+                }
+
+        class FakeSocketModule:
+            class AppServerClient:
+                @staticmethod
+                def connect(sock, timeout):
+                    return FakeClient()
+
+        daemon_row = {"status": "running", "pid": 1234, "version": "0.178.0", "socketPath": "/tmp/mock.sock"}
+        with patch.object(codex_daemon, "status", return_value=daemon_row), patch.object(
+            codex_daemon, "socket_api", return_value=FakeSocketModule
+        ), patch.object(process, "inspect", return_value=None):
+            info = codex_auth.status()
+            compact = codex_auth.check_daemon(daemon_row)
+
+        self.assertEqual(requests_made[0], ("account/read", {"refreshToken": False}))
+        self.assertTrue(info["authenticated"])
+        self.assertEqual(info["activeAccount"], "daemon-user@example.com")
+        self.assertEqual(compact["authAccount"], "daemon-user@example.com")
+        self.assertEqual(compact["authPlan"], "pro")
+        self.assertTrue(any("differs from ~/.codex/auth.json" in w for w in info["warnings"]))
+
+    def test_custom_provider_requires_openai_auth_false(self):
+        (self.codex_dir / "config.toml").write_text(
+            """model_provider = "custom"
+
+[model_providers.custom]
+name = "Custom Proxy"
+base_url = "https://user:secret@api.example.test:8443/v1?token=abc"
+requires_openai_auth = false
+experimental_bearer_token = "sk-provider-secret-token"
+"""
+        )
+        with patch.object(codex_daemon, "status", return_value={"status": "stopped"}):
+            info = codex_auth.status()
+        self.assertTrue(info["authenticated"])
+        self.assertEqual(info["authType"], "custom_provider")
+        self.assertEqual(info["provider"]["baseUrl"], "https://api.example.test:8443")
+        self.assertEqual(info["warnings"], [])
+        dumped = json.dumps(info)
+        self.assertNotIn("sk-provider-secret-token", dumped)
+        self.assertNotIn("user:secret", dumped)
+        self.assertNotIn("token=abc", dumped)
+
+    def test_cli_auth_and_status_check_contracts(self):
+        fake_codex = {
+            "product": "codex",
+            "authenticated": True,
+            "authType": "chatgpt",
+            "activeAccount": "c@example.com",
+            "planType": "plus",
+            "requiresOpenaiAuth": True,
+            "provider": {"modelProvider": "openai", "custom": False},
+            "daemon": {"status": "stopped"},
+            "localAuth": {"present": True, "status": "ok", "email": "c@example.com"},
+            "warnings": [],
+        }
+        fake_agy = {
+            "product": "agy",
+            "authenticated": False,
+            "activeSlot": "legacy",
+            "activeSource": "keyring/legacy",
+            "activeAccount": None,
+            "activeAuthMethod": None,
+            "activeUserTier": None,
+            "unifiedFlagPresent": False,
+            "desktopPolicy": {"mode": "oauth", "slot": "legacy", "backend": "keyring", "reasons": []},
+            "shellPolicy": {"mode": "oauth", "slot": "legacy", "backend": "keyring", "reasons": []},
+            "keyring": {"state": "ok", "backend": "secretstorage", "slots": {}},
+            "files": {},
+            "hub": {"status": "stopped"},
+            "app": {"status": "stopped"},
+            "warnings": ["No stored credential found for active legacy slot (keyring)."],
+        }
+        out = io.StringIO()
+        with patch.object(codex_auth, "status", return_value=fake_codex), patch.object(
+            agy_auth, "status", return_value=fake_agy
+        ), redirect_stdout(out):
+            rc = cli.main(["auth", "--json"])
+        self.assertEqual(rc, 1)
+        payload = json.loads(out.getvalue())
+        self.assertEqual([r["product"] for r in payload], ["codex", "agy"])
+
+        out2 = io.StringIO()
+        with patch.object(codex_auth, "status", return_value=fake_codex), redirect_stdout(out2):
+            rc2 = cli.main(["codex", "auth", "status"])
+        self.assertEqual(rc2, 0)
+        self.assertIn("c@example.com", out2.getvalue())
+
+        out3 = io.StringIO()
+        err3 = io.StringIO()
+        with patch.object(
+            codex_daemon,
+            "status",
+            return_value={
+                "product": "codex",
+                "target": "daemon",
+                "status": "running",
+                "version": "0.178.0",
+                "pid": 11,
+                "proxy": None,
+                "authenticated": True,
+                "authAccount": "c@example.com",
+                "authPlan": "plus",
+                "requiresOpenaiAuth": True,
+                "authWarnings": [],
+            },
+        ), patch.object(
+            agy_app, "status", return_value={"product": "agy", "target": "app", "status": "stopped"}
+        ), patch.object(
+            hub,
+            "status",
+            return_value={
+                "product": "agy",
+                "target": "hub",
+                "status": "running",
+                "version": "2.41.1",
+                "pid": 22,
+                "proxy": None,
+                "authenticated": True,
+                "models": 20,
+                "authAccount": "a@example.com",
+                "authSlot": "legacy",
+                "authWarnings": ["sample drift warning"],
+            },
+        ), redirect_stdout(out3), redirect_stderr(err3):
+            rc3 = cli.main(["status", "--check"])
+        self.assertEqual(rc3, 0)
+        self.assertIn("AUTH", out3.getvalue())
+        self.assertIn("c@example.com (plus)", out3.getvalue())
+        self.assertIn("a@example.com (legacy)", out3.getvalue())
+        self.assertIn("sample drift warning", err3.getvalue())
 
 
 if __name__ == "__main__":

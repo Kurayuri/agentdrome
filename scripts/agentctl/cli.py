@@ -6,12 +6,40 @@ import json
 import subprocess
 import sys
 
-from . import agy_app, agy_hub, agy_update, codex_app, codex_config, codex_daemon, codex_provider
+from . import (
+    agy_app,
+    agy_auth,
+    agy_hub,
+    agy_update,
+    codex_app,
+    codex_auth,
+    codex_config,
+    codex_daemon,
+    codex_provider,
+)
+
+
+def _auth_cell(row):
+    if row["target"] == "app" or row["status"] != "running":
+        return "-"
+    if "authenticated" not in row:
+        return "check-failed"
+    if not row.get("authenticated"):
+        return "unauthenticated"
+    account = row.get("authAccount")
+    extra = (
+        row.get("authPlan") or row.get("authType")
+        if row["target"] == "daemon"
+        else row.get("authSlot")
+    )
+    if account and extra:
+        return f"{account} ({extra})"
+    return account or extra or "ok"
 
 
 def status(args):
     probes = {
-        "daemon": codex_daemon.status,
+        "daemon": lambda: codex_daemon.status(args.check),
         "app": agy_app.status,
         "hub": lambda: agy_hub.status(args.check),
     }
@@ -38,21 +66,79 @@ def status(args):
         failed |= row["status"] in ("unknown", "unhealthy", "unavailable")
         if args.check and name == "hub":
             failed |= not row.get("authenticated") or not row.get("models")
+        if args.check and name == "daemon":
+            failed |= row["status"] != "running" or (
+                row.get("requiresOpenaiAuth") is not False and not row.get("authenticated")
+            )
         rows.append(row)
     if args.json:
         print(json.dumps(rows[0] if args.target else rows, ensure_ascii=False, indent=2))
     elif args.target:
         for key, value in rows[0].items():
+            if key == "authWarnings":
+                if value:
+                    print("authWarnings:")
+                    for item in value:
+                        print(f"  - {item}")
+                continue
             print(f"{key:18} {value if value is not None else '-'}")
     else:
-        print(f"{'PRODUCT':10}{'TARGET':10}{'STATUS':15}{'VERSION':20}{'PID':10}PROXY")
+        if args.check:
+            print(f"{'PRODUCT':10}{'TARGET':10}{'STATUS':15}{'VERSION':20}{'PID':10}{'PROXY':28}AUTH")
+        else:
+            print(f"{'PRODUCT':10}{'TARGET':10}{'STATUS':15}{'VERSION':20}{'PID':10}PROXY")
         for row in rows:
-            print(
-                f"{row['product']:<10}{row['target']:<10}{row['status']:<15}"
-                f"{row.get('version') or '-':<20}{row.get('pid') or '-':<10}{row.get('proxy') or '-'}"
-            )
+            if args.check:
+                print(
+                    f"{row['product']:<10}{row['target']:<10}{row['status']:<15}"
+                    f"{row.get('version') or '-':<20}{row.get('pid') or '-':<10}"
+                    f"{row.get('proxy') or '-':<28}{_auth_cell(row)}"
+                )
+            else:
+                print(
+                    f"{row['product']:<10}{row['target']:<10}{row['status']:<15}"
+                    f"{row.get('version') or '-':<20}{row.get('pid') or '-':<10}{row.get('proxy') or '-'}"
+                )
             if row.get("message"):
                 print("  " + row["message"], file=sys.stderr)
+            for warning in row.get("authWarnings") or []:
+                print("  warning: " + warning, file=sys.stderr)
+    return int(failed)
+
+
+def auth(args):
+    probes = {
+        "codex": (codex_auth.status, codex_auth.format_text),
+        "agy": (agy_auth.status, agy_auth.format_text),
+    }
+    selected = [args.auth_product] if args.auth_product else list(probes)
+    rows = []
+    failed = False
+    for name in selected:
+        fn, _ = probes[name]
+        try:
+            row = fn()
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+            KeyError,
+        ) as exc:
+            row = dict(product=name, authenticated=False, error=type(exc).__name__, warnings=[])
+        failed |= not row.get("authenticated")
+        rows.append(row)
+    if args.json:
+        print(json.dumps(rows[0] if args.auth_product else rows, ensure_ascii=False, indent=2))
+    else:
+        blocks = []
+        for row in rows:
+            if "error" in row and "activeAccount" not in row:
+                blocks.append(f"{row['product'].upper()} Auth\n  Error:           {row['error']}")
+            else:
+                blocks.append(probes[row["product"]][1](row))
+        print("\n\n".join(blocks))
     return int(failed)
 
 
@@ -68,15 +154,18 @@ def action(group, name, title, handler=None):
     return parser
 
 
-def add_status(group, check=False):
+def add_status(group, check_help=None):
     parser = action(group, "status", "Show current status", status)
     parser.add_argument("--json", action="store_true", help="Print JSON")
-    if check:
-        parser.add_argument(
-            "--check",
-            action="store_true",
-            help="Also check Hub sign-in and available models without sending an inference request",
-        )
+    if check_help:
+        parser.add_argument("--check", action="store_true", help=check_help)
+
+
+def add_auth_status(group, product, title):
+    parser = action(group, "status", title, auth)
+    parser.add_argument("--json", action="store_true", help="Print JSON")
+    parser.set_defaults(auth_product=product)
+    return parser
 
 
 def lifecycle(group, name, title, handler, *, proxy=False, app=False):
@@ -110,23 +199,37 @@ def build_parser():
         description="Manage Codex and Antigravity on this host",
         epilog="Try ./agentctl agy hub reload --dry-run",
     )
-    parser.set_defaults(target=None, check=False, json=False)
+    parser.set_defaults(target=None, check=False, json=False, auth_product=None)
     products = groups(parser, "product")
-    add_status(products)
+    add_status(
+        products,
+        "Also check Codex daemon and AGY Hub sign-in state without sending inference requests",
+    )
+    auth_all = action(products, "auth", "Show login and authentication diagnostics", auth)
+    auth_all.add_argument("--json", action="store_true", help="Print JSON")
     codex = groups(
         action(products, "codex", "Manage ChatGPT, the local daemon and its configuration"), "target"
     )
     app = groups(action(codex, "app", "ChatGPT desktop app"), "action")
-    lifecycle(app, "start", "Connect to the local daemon and launch ChatGPT", codex_app.start, app=True)
+    lifecycle(
+        app, "start", "Connect to the local daemon and launch ChatGPT", codex_app.start, proxy=True, app=True
+    )
     daemon = groups(action(codex, "daemon", "Manage the local Codex app-server"), "action")
-    add_status(daemon)
+    add_status(
+        daemon,
+        "Also check daemon sign-in state without refreshing tokens or sending inference requests",
+    )
     for name, title in [
         ("start", "Start the daemon"),
         ("stop", "Stop the daemon"),
         ("reload", "Stop, enable remote control and start the daemon (interrupts tasks)"),
         ("restart", "Stop, enable remote control and run daemon restart (interrupts tasks)"),
     ]:
-        lifecycle(daemon, name, title, codex_daemon.manage)
+        lifecycle(daemon, name, title, codex_daemon.manage, proxy=name != "stop")
+    codex_auth_group = groups(
+        action(codex, "auth", "Inspect Codex login and authentication state"), "action"
+    )
+    add_auth_status(codex_auth_group, "codex", "Show Codex authentication diagnostics")
     config = groups(
         action(codex, "config", "Compare or align CLI and daemon feature flags for this directory"),
         "action",
@@ -148,7 +251,14 @@ def build_parser():
         "--all", action="store_true", help="Also stop the SSH Hub and interrupt remote tasks"
     )
     hub = groups(action(agy, "hub", "Manage the persistent SSH Hub independently of the app"), "action")
-    add_status(hub, check=True)
+    add_status(
+        hub,
+        "Also check Hub sign-in and available models without sending an inference request",
+    )
+    agy_auth_group = groups(
+        action(agy, "auth", "Inspect Antigravity login and authentication state"), "action"
+    )
+    add_auth_status(agy_auth_group, "agy", "Show Antigravity authentication diagnostics")
     lifecycle(
         hub,
         "start",

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote
 
@@ -24,8 +25,6 @@ def fetch(url, env, output=None, size=None):
         "curl",
         "-q",
         "--fail",
-        "--silent",
-        "--show-error",
         "--location",
         "--proto",
         "=https",
@@ -54,7 +53,13 @@ def fetch(url, env, output=None, size=None):
                 str(output),
             ]
         )
-    result = subprocess.run([*cmd, url], capture_output=True, env=env)
+    # curl writes its live transfer meter to stderr. Keep redirected logs quiet.
+    progress = output is not None and sys.stderr.isatty()
+    if not progress:
+        cmd.append("--silent")
+    result = subprocess.run(
+        [*cmd, url], stdout=subprocess.PIPE, stderr=None if progress else subprocess.PIPE, env=env
+    )
     if result.returncode:
         raise RuntimeError(
             f"Official download request failed (curl exit {result.returncode}). Check your connection or --proxy."

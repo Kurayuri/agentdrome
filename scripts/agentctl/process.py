@@ -59,11 +59,41 @@ def processes():
                 yield proc
 
 
-def proxy(pid):
+def environ(pid):
     try:
         entries = (PROC / str(pid) / "environ").read_bytes().split(b"\0")
-        env = dict(os.fsdecode(x).split("=", 1) for x in entries if b"=" in x)
+        return dict(os.fsdecode(x).split("=", 1) for x in entries if b"=" in x)
     except OSError:
+        return None
+
+
+def started_at(proc):
+    if proc is None:
+        return None
+    try:
+        ticks = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+        for line in (PROC / "stat").read_text().splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1]) + proc.started / ticks
+    except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError):
+        return None
+    return None
+
+
+def desktop_dbus():
+    runtime = Path(f"/run/user/{os.getuid()}")
+    bus = runtime / "bus"
+    try:
+        if bus.is_socket() and bus.stat().st_uid == os.getuid():
+            return runtime, f"unix:path={bus}"
+    except OSError:
+        pass
+    return None, None
+
+
+def proxy(pid):
+    env = environ(pid)
+    if env is None:
         return "unknown"
     _, value = configured(env)
     return (endpoint(value) or "configured") if value else None

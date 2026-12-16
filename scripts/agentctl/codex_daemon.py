@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from . import process
+from . import process, proxy
 
 
 def socket_api():
@@ -25,7 +25,7 @@ def probe(binary):
     )
 
 
-def status():
+def status(check=False):
     binary = shutil.which("codex")
     info = dict(product="codex", target="daemon", cliPath=binary, status="unknown")
     if not binary:
@@ -43,6 +43,13 @@ def status():
         pid = process.unix_listener(info["socketPath"])
         if pid:
             info.update(pid=pid, proxy=process.proxy(pid))
+        if check:
+            from . import codex_auth
+
+            try:
+                info.update(codex_auth.check_daemon(info))
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                info["message"] = f"Daemon auth check failed ({type(exc).__name__})"
     return info
 
 
@@ -52,6 +59,9 @@ def manage(args):
         "reload": ("stop", "enable-remote-control", "start"),
         "restart": ("stop", "enable-remote-control", "restart"),
     }.get(args.action, (args.action,))
+    env = None
+    if args.action != "stop":
+        env, _ = proxy.child_env(args.proxy)
     if len(steps) > 1:
         print(
             "This stops the daemon and enables remote control. Running tasks may be interrupted.",
@@ -61,5 +71,5 @@ def manage(args):
         cmd = ["codex", "app-server", "daemon", step]
         print(" ".join(cmd), file=sys.stderr)
         if not args.dry_run:
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, check=True, env=env)
     return 0

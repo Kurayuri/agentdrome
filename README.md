@@ -10,7 +10,9 @@ subcommand prints help, and nothing needs to be installed on `PATH`.
 
 ```bash
 ./agentctl status
+./agentctl status --check
 ./agentctl status --json
+./agentctl auth
 ./agentctl agy hub --help
 ```
 
@@ -36,6 +38,7 @@ There is no boot-time autostart or automatic restart service.
 ./agentctl agy app status
 ./agentctl agy app stop              # Keep the SSH Hub running
 ./agentctl agy app stop --all        # Also stop the SSH Hub
+./agentctl agy auth status           # Read-only login, dual-slot Keyring/file, and Hub drift diagnostics
 ```
 
 - `hub update` always selects the latest stable release from the
@@ -60,33 +63,17 @@ There is no boot-time autostart or automatic restart service.
   Pass desktop app arguments after `--`. Both `start` and `stop` support
   `--dry-run`, and `status` supports `--json`.
 
-### Proxy
-
-AGY `start`, `reload`, and `update` prefer `--proxy URL`, fall back to
-non-empty `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (and their lowercase
-variants), and finally `PROXY_URL`. Separately configured HTTP and HTTPS
-proxies are each preserved. If no proxy is configured, a warning is printed to
-stderr and execution continues. Only child process environments are modified;
-`NO_PROXY` is preserved with loopback addresses appended. Proxy credentials are
-redacted from output.
-
-```bash
-./agentctl agy hub update --proxy http://127.0.0.1:7890 --dry-run
-./agentctl agy hub reload --proxy socks5://127.0.0.1:7890 --dry-run
-```
-
-The desktop app also sets `SHELL=/bin/sh` and Electron's `--proxy-server`. The
-latter does not support proxy URLs with embedded credentials.
-
 ## Codex
 
 ```bash
 ./agentctl codex app start
 ./agentctl codex daemon status --json
+./agentctl codex daemon status --check
 ./agentctl codex daemon start
 ./agentctl codex daemon stop --dry-run
 ./agentctl codex daemon reload --dry-run
 ./agentctl codex daemon restart --dry-run
+./agentctl codex auth status
 ./agentctl codex config check --json
 ./agentctl codex config align
 ./agentctl codex provider list
@@ -98,7 +85,8 @@ latter does not support proxy URLs with embedded credentials.
   interactive confirmation.
 - Both `daemon reload` and `daemon restart` first stop the daemon and enable
   remote control, then run `start` or `restart` respectively. Running them
-  interrupts active tasks.
+  interrupts active tasks. Use `reload` or `restart` to apply a new proxy to an
+  already-running daemon.
 - `config check` performs a read-only comparison of the four shared TUI feature
   flags for the current directory (`--all` checks all flags). `config align`
   confirms each change and reads back runtime settings; it affects all clients
@@ -110,6 +98,47 @@ latter does not support proxy URLs with embedded credentials.
   configuration and API key are written to user config via RPC and verified by
   reading back. Existing threads and the active `cc-switch` selection are left
   unchanged.
+
+## Auth Diagnostics
+
+`./agentctl auth`, `./agentctl agy auth status`, and `./agentctl codex auth status`
+perform strictly read-only authentication checks (`--json` supported). They never
+print tokens or API keys, never unlock a locked keyring, never refresh tokens, and
+never send inference requests. Default `./agentctl status` stays lightweight and
+only runs auth checks when `--check` is passed.
+
+- **AGY**: inspects ADC config, `~/.gemini/antigravity-unified-session`, both
+  `unified` and `legacy` slots across GNOME Keyring and file fallback paths
+  (`~/.gemini/jetski-standalone-oauth-token*`), shell vs desktop D-Bus policy,
+  and the running Hub's `/proc/<pid>/environ` and `GetAuthStatus` state to flag
+  slot mismatches, SSH Keyring bypass, or stale Hub sessions. Dual-slot Keyring
+  metadata uses Python `secretstorage` when available and falls back to
+  `agy login --status` otherwise.
+- **Codex**: queries the running daemon's read-only `account/read`
+  (`refreshToken=false`) RPC and compares it with non-secret metadata from
+  `~/.codex/auth.json` and `~/.codex/config.toml` (`model_provider`), flagging
+  daemon-vs-file drift without falsely failing custom API-key providers.
+
+## Proxy
+
+AGY (`app start`, `hub start`/`reload`/`update`) and Codex (`app start`,
+`daemon start`/`reload`/`restart`) prefer `--proxy URL`, fall back to
+non-empty `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (and their lowercase
+variants), and finally `PROXY_URL`. Separately configured HTTP and HTTPS
+proxies are each preserved. If no proxy is configured, a warning is printed to
+stderr and execution continues. Only child process environments are modified;
+`NO_PROXY` is preserved with loopback addresses appended. Proxy credentials are
+redacted from output.
+
+```bash
+./agentctl agy hub update --proxy http://127.0.0.1:7890 --dry-run
+./agentctl agy hub reload --proxy socks5://127.0.0.1:7890 --dry-run
+./agentctl codex daemon reload --proxy http://127.0.0.1:7890 --dry-run
+```
+
+The Antigravity desktop app also sets `SHELL=/bin/sh` and Electron's
+`--proxy-server`. The latter does not support proxy URLs with embedded
+credentials.
 
 ## Migrating from Legacy Commands
 

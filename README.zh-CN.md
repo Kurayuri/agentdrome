@@ -9,7 +9,9 @@
 
 ```bash
 ./agentctl status
+./agentctl status --check
 ./agentctl status --json
+./agentctl auth
 ./agentctl agy hub --help
 ```
 
@@ -33,6 +35,7 @@ arm64。停止进程需要内核支持 pidfd。使用 Python 3.10 时，Provider
 ./agentctl agy app status
 ./agentctl agy app stop              # 保留 SSH Hub
 ./agentctl agy app stop --all        # 同时停止 SSH Hub
+./agentctl agy auth status           # 只读查询登录状态、双槽位 Keyring/文件与运行态漂移
 ```
 
 - `hub update` 每次都从[官方发布列表](https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases)
@@ -49,29 +52,17 @@ arm64。停止进程需要内核支持 pidfd。使用 Python 3.10 时，Provider
 - App 使用 `~/Application/antigravity/Antigravity-x64/antigravity`。
   桌面端参数放在 `--` 后面。启动和停止都支持 `--dry-run`，状态支持 `--json`。
 
-### 代理
-
-AGY 的启动、重载和下载优先采用 `--proxy URL`，其次读取非空的 `HTTPS_PROXY`、
-`HTTP_PROXY`、`ALL_PROXY` 及其小写形式，最后读取 `PROXY_URL`。已分别设置的
-HTTP 和 HTTPS 代理会各自保留。没有可用设置时会在标准错误输出警告并继续。
-只修改子进程环境，保留 `NO_PROXY` 并追加本机回环地址。输出隐藏代理凭据。
-
-```bash
-./agentctl agy hub update --proxy http://127.0.0.1:7890 --dry-run
-./agentctl agy hub reload --proxy socks5://127.0.0.1:7890 --dry-run
-```
-
-桌面端还会设置 `SHELL=/bin/sh` 和 Electron 的 `--proxy-server`。后者不支持带凭据的代理地址。
-
 ## Codex
 
 ```bash
 ./agentctl codex app start
 ./agentctl codex daemon status --json
+./agentctl codex daemon status --check
 ./agentctl codex daemon start
 ./agentctl codex daemon stop --dry-run
 ./agentctl codex daemon reload --dry-run
 ./agentctl codex daemon restart --dry-run
+./agentctl codex auth status
 ./agentctl codex config check --json
 ./agentctl codex config align
 ./agentctl codex provider list
@@ -80,13 +71,45 @@ HTTP 和 HTTPS 代理会各自保留。没有可用设置时会在标准错误�
 
 - ChatGPT 优先使用随应用提供的 Codex 连接或启动本机 daemon。回退到 PATH 中的 Codex 时需交互确认。
 - `daemon reload` 和 `daemon restart` 都先停止 daemon 并启用远程控制，最后分别执行
-  `start` 和 `restart`。实际执行会中断任务。
+  `start` 和 `restart`。实际执行会中断任务。给运行中的 daemon 更换代理需使用 `reload` 或 `restart`。
 - `config check` 只读比较当前目录的四个 TUI 共享开关，`--all` 扩展到全部开关。
   `config align` 逐项确认并回读运行时设置，影响所有共享客户端，`-y` 跳过确认。
   退出码 0 表示一致，1 表示仍有差异，2 表示缺失或检查失败。
 - `provider switch` 接受 cc-switch 的 Provider ID 或唯一名称，省略时交互选择。
   仅支持可直接使用 Responses 和 API Key 的配置。确认后会把提供商配置和密钥通过 RPC
   写入用户配置并回读验证。已有会话和 cc-switch 的选择保持不变。
+
+## 登录状态诊断
+
+`./agentctl auth`、`./agentctl agy auth status` 和 `./agentctl codex auth status`
+提供严格只读的登录与认证诊断（支持 `--json`）：绝不输出明文 token 或 API Key，
+不触发 Keyring 解锁弹窗，不主动刷新 token，也不发送推理请求。默认 `./agentctl status`
+保持轻量，仅在传入 `--check` 时执行登录态检查。
+
+- **AGY**：检查 ADC 配置、`~/.gemini/antigravity-unified-session` 槽位标记、GNOME Keyring
+  与文件回退路径（`~/.gemini/jetski-standalone-oauth-token*`）中的 `unified`/`legacy`
+  双槽位、当前终端与桌面 D-Bus 的存储策略差异，以及运行中 Hub 的 `/proc/<pid>/environ`
+  与 `GetAuthStatus` 状态，自动提示双槽位错位、SSH 跳过 Keyring 或 Hub 凭据过期漂移。
+  双槽位 Keyring 检查优先使用 Python `secretstorage`，缺失时自动回退到 `agy login --status`。
+- **Codex**：通过运行中 daemon 的只读 `account/read`（`refreshToken=false`）RPC，
+  结合 `~/.codex/auth.json` 和 `~/.codex/config.toml`（`model_provider`）的非敏感元信息，
+  核对账号与 Plan 并在 daemon 与本地文件不一致时给出提示，同时正确识别自定义 API Key 供应商。
+
+## 代理
+
+AGY（`app start`、`hub start`/`reload`/`update`）和 Codex（`app start`、
+`daemon start`/`reload`/`restart`）优先采用 `--proxy URL`，其次读取非空的
+`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 及其小写形式，最后读取 `PROXY_URL`。
+已分别设置的 HTTP 和 HTTPS 代理会各自保留。没有可用设置时会在标准错误输出警告并继续。
+只修改子进程环境，保留 `NO_PROXY` 并追加本机回环地址。输出隐藏代理凭据。
+
+```bash
+./agentctl agy hub update --proxy http://127.0.0.1:7890 --dry-run
+./agentctl agy hub reload --proxy socks5://127.0.0.1:7890 --dry-run
+./agentctl codex daemon reload --proxy http://127.0.0.1:7890 --dry-run
+```
+
+Antigravity 桌面端还会设置 `SHELL=/bin/sh` 和 Electron 的 `--proxy-server`。后者不支持带凭据的代理地址。
 
 ## 旧命令迁移
 

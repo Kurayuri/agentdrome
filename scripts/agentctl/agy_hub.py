@@ -237,10 +237,16 @@ def healthy(proc, data):
 def checks(proc, data):
     auth = request(proc, data, "GetAuthStatus").get("authResult") or {}
     response = request(proc, data, "GetCascadeModelConfigData")
-    return {
-        "authenticated": auth.get("hasValidAuth", False) is True,
-        "models": len(response.get("clientModelConfigs") or []),
+    authenticated = auth.get("hasValidAuth", False) is True
+    models = len(response.get("clientModelConfigs") or [])
+    info = {
+        "authenticated": authenticated,
+        "models": models,
     }
+    from . import agy_auth
+
+    info.update(agy_auth.hub_summary(proc, data, auth, models))
+    return info
 
 
 def status(check=False):
@@ -270,11 +276,10 @@ def status(check=False):
 
 def child_env(explicit):
     env, _ = proxy.child_env(explicit)
-    runtime = Path(f"/run/user/{os.getuid()}")
-    bus = runtime / "bus"
+    runtime, bus = process.desktop_dbus()
     # Match a local desktop session when started manually from SSH. No copying credentials.
-    if bus.is_socket() and bus.stat().st_uid == os.getuid():
-        env.update(DBUS_SESSION_BUS_ADDRESS=f"unix:path={bus}", XDG_RUNTIME_DIR=str(runtime))
+    if bus:
+        env.update(DBUS_SESSION_BUS_ADDRESS=bus, XDG_RUNTIME_DIR=str(runtime))
         for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
             env.pop(key, None)
     for key in (

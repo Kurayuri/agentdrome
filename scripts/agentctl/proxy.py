@@ -1,4 +1,4 @@
-"""Proxy selection for AGY children only. Never print the original URL."""
+"""Proxy selection for managed child processes. Never print the original URL."""
 
 import os
 import sys

@@ -6,10 +6,11 @@ import shutil
 import subprocess
 import sys
 
+from . import proxy
 from .codex_daemon import probe
 
 
-def ensure_daemon(binary, label):
+def ensure_daemon(binary, label, env):
     for attempt in range(2):
         result = probe(binary)
         if result.returncode == 0:
@@ -17,7 +18,7 @@ def ensure_daemon(binary, label):
             return True
         if attempt == 0:
             print(f"Starting the local app-server daemon with {label}: {binary}", file=sys.stderr)
-            if subprocess.run([binary, "app-server", "daemon", "start"]).returncode:
+            if subprocess.run([binary, "app-server", "daemon", "start"], env=env).returncode:
                 return False
     print(
         f"The daemon start command succeeded, but its Unix socket is not usable with {label}.",
@@ -50,13 +51,14 @@ def start(args):
     bundled = root / "resources/codex"
     if not app.is_file() or not os.access(app, os.X_OK):
         raise FileNotFoundError(f"ChatGPT executable not found: {app}")
+    env, _ = proxy.child_env(args.proxy)
     if args.dry_run:
         print(f"Probe/start {bundled}, confirm PATH fallback if needed, launch {app}")
         return 0
 
     ready = False
     if bundled.is_file() and os.access(bundled, os.X_OK):
-        ready = ensure_daemon(bundled, "bundled Codex")
+        ready = ensure_daemon(bundled, "bundled Codex", env)
     else:
         print(f"Bundled Codex executable not found: {bundled}", file=sys.stderr)
     if not ready:
@@ -67,10 +69,10 @@ def start(args):
         if binary == bundled.resolve():
             raise RuntimeError("PATH Codex resolves to the same failed bundled executable")
         confirm_fallback(binary)
-        if not ensure_daemon(binary, "PATH Codex"):
+        if not ensure_daemon(binary, "PATH Codex", env):
             raise RuntimeError("PATH Codex could not make a reusable local daemon available")
 
-    env = dict(os.environ, CODEX_APP_SERVER_USE_LOCAL_DAEMON="1")
+    env = dict(env, CODEX_APP_SERVER_USE_LOCAL_DAEMON="1")
     for name in ("CODEX_CLI_PATH", "CODEX_APP_SERVER_FORCE_CLI"):
         env.pop(name, None)
     os.execve(app, [str(app), *args.app_args], env)
