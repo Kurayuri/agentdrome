@@ -5,6 +5,9 @@ import sys
 from urllib.parse import urlsplit
 
 KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
+CLEAR_KEYS = tuple(
+    key for name in (*KEYS, "FTP_PROXY", "NO_PROXY") for key in (name, name.lower())
+) + ("PROXY_URL",)
 
 
 def endpoint(value):
@@ -30,8 +33,15 @@ def configured(env):
     return None, None
 
 
-def child_env(explicit=None, *, operation="startup"):
+def child_env(explicit=None, *, disable=False, operation="startup"):
+    if explicit is not None and disable:
+        raise ValueError("Cannot combine --proxy and --no-proxy.")
     env = os.environ.copy()
+    if disable:
+        for key in CLEAR_KEYS:
+            env.pop(key, None)
+        print("Proxy disabled (--no-proxy)", file=sys.stderr)
+        return env, None
     source, value = configured(env)
     if explicit is not None:
         source, value = "--proxy", explicit

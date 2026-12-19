@@ -77,10 +77,13 @@ def start(args):
     app = executable()
     if not app.is_file() or not os.access(app, os.X_OK):
         raise FileNotFoundError(f"Cannot find an executable Antigravity app at {app}")
-    env, value = proxy.child_env(args.proxy)
+    no_proxy = bool(getattr(args, "no_proxy", False))
+    env, value = proxy.child_env(args.proxy, disable=no_proxy)
     env["SHELL"] = "/bin/sh"
     cmd = [str(app)]
-    if value:
+    if no_proxy:
+        cmd.append("--no-proxy-server")
+    elif value:
         if urlsplit(value).username is not None:
             raise ValueError("Electron does not support credentials in --proxy-server")
         cmd.append("--proxy-server=" + proxy.endpoint(value).replace("socks5h://", "socks5://"))

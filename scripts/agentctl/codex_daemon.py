@@ -61,7 +61,7 @@ def manage(args):
     }.get(args.action, (args.action,))
     env = None
     if args.action != "stop":
-        env, _ = proxy.child_env(args.proxy)
+        env, _ = proxy.child_env(args.proxy, disable=bool(getattr(args, "no_proxy", False)))
     if len(steps) > 1:
         print(
             "This stops the daemon and enables remote control. Running tasks may be interrupted.",

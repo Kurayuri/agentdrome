@@ -51,7 +51,8 @@ def start(args):
     bundled = root / "resources/codex"
     if not app.is_file() or not os.access(app, os.X_OK):
         raise FileNotFoundError(f"ChatGPT executable not found: {app}")
-    env, _ = proxy.child_env(args.proxy)
+    no_proxy = bool(getattr(args, "no_proxy", False))
+    env, _ = proxy.child_env(args.proxy, disable=no_proxy)
     if args.dry_run:
         print(f"Probe/start {bundled}, confirm PATH fallback if needed, launch {app}")
         return 0
@@ -75,4 +76,7 @@ def start(args):
     env = dict(env, CODEX_APP_SERVER_USE_LOCAL_DAEMON="1")
     for name in ("CODEX_CLI_PATH", "CODEX_APP_SERVER_FORCE_CLI"):
         env.pop(name, None)
-    os.execve(app, [str(app), *args.app_args], env)
+    cmd = [str(app)]
+    if no_proxy:
+        cmd.append("--no-proxy-server")
+    os.execve(app, [*cmd, *args.app_args], env)

@@ -144,7 +144,9 @@ def update(args):
     arch, _ = hub.architecture()
     if hub.latest() is None:
         print("No compatible SSH Hub is installed. Preparing a first installation.", flush=True)
-    env, _ = proxy.child_env(args.proxy, operation="the download")
+    env, _ = proxy.child_env(
+        args.proxy, disable=bool(getattr(args, "no_proxy", False)), operation="the download"
+    )
     version, build = newest(fetch(RELEASES, env))
     obj = f"antigravity-hub/{version}-{build}/unsigned/language_server-linux-{arch}"
     target = hub.ROOT / "bin" / f"{version}-{arch}" / "language_server"
@@ -182,6 +184,6 @@ def update(args):
         print(f"CRC32C verified. SHA-256 {digest}")
         publish(temp, target, digest)
     print(
-        "Hub process state is unchanged. Run ./agentctl agy hub reload to use the latest installed version."
+        "Hub process state is unchanged. Run agentctl agy hub reload to use the latest installed version."
     )
     return 0

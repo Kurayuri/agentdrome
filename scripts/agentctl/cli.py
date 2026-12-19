@@ -181,10 +181,16 @@ def lifecycle(group, name, title, handler, *, proxy=False, app=False):
         ),
     )
     if proxy:
-        parser.add_argument(
+        proxy_group = parser.add_mutually_exclusive_group()
+        proxy_group.add_argument(
             "--proxy",
             metavar="URL",
             help="Override proxy settings for this command (defaults to environment proxies or PROXY_URL)",
+        )
+        proxy_group.add_argument(
+            "--no-proxy",
+            action="store_true",
+            help="Disable proxy settings for this command, ignoring environment proxies and PROXY_URL",
         )
     if app:
         parser.add_argument(
@@ -197,7 +203,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         prog="agentctl",
         description="Manage Codex and Antigravity on this host",
-        epilog="Try ./agentctl agy hub reload --dry-run",
+        epilog="Try agentctl agy hub reload --dry-run",
     )
     parser.set_defaults(target=None, check=False, json=False, auth_product=None)
     products = groups(parser, "product")

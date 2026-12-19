@@ -88,7 +88,9 @@ if [ "$3" = "${FAIL_ON:-}" ]; then exit 7; fi
 
     def test_english_help_and_diagnostics(self):
         def check_help(parser):
-            self.assertTrue(parser.format_help().isascii(), parser.prog)
+            help_text = parser.format_help()
+            self.assertTrue(help_text.isascii(), parser.prog)
+            self.assertNotIn("./agentctl", help_text, parser.prog)
             for action in parser._actions:
                 if isinstance(action, argparse._SubParsersAction):
                     for child in action.choices.values():
@@ -96,7 +98,11 @@ if [ "$3" = "${FAIL_ON:-}" ]; then exit 7; fi
 
         check_help(cli.build_parser())
         missing = self.cli("agy", "hub", "start", "--dry-run", code=1)
-        self.assertIn("Run ./agentctl agy hub update", missing.stderr)
+        self.assertIn("Run agentctl agy hub update", missing.stderr)
+        self.assertNotIn("./agentctl", missing.stderr)
+        for sub in ("start", "reload", "update"):
+            self.cli("agy", "hub", sub, "--proxy", "http://127.0.0.1:7890", "--no-proxy", code=2)
+        self.cli("agy", "hub", "stop", "--no-proxy", code=2)
         invalid = self.cli("codex", "provider", "switch", "--json", code=2)
         self.assertIn("requires a provider", json.loads(invalid.stdout)["error"])
         self.assertFalse(self.log.exists())
@@ -171,12 +177,40 @@ if [ "$3" = "${FAIL_ON:-}" ]; then exit 7; fi
         self.assertIn("No proxy detected", r.stderr)
         self.assertNotIn("proxy-server", self.log.read_text())
 
+        self.env.update(
+            HTTPS_PROXY="http://myproxy:80",
+            http_proxy="http://myproxy:80",
+            ALL_PROXY="socks5://myproxy:1080",
+            FTP_PROXY="http://myproxy:21",
+            PROXY_URL="http://myproxy:81",
+            NO_PROXY="corp.test",
+        )
+        self.cli("agy", "app", "start", "--proxy", "http://myproxy:80", "--no-proxy", code=2)
+        disabled = self.cli("agy", "app", "start", "--no-proxy", "--", "--some-flag", "a b")
+        self.assertIn("Proxy disabled (--no-proxy)", disabled.stderr)
+        self.assertNotIn("No proxy detected", disabled.stderr)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            [
+                "/bin/sh",
+                "",
+                "",
+                "--no-proxy-server",
+                "--some-flag",
+                "a b",
+            ],
+        )
+
     def test_proxy_precedence_and_no_credentials_in_output(self):
         env = dict(
             HTTPS_PROXY="",
             https_proxy="http://foo:88",
+            HTTP_PROXY="http://foo:80",
+            ALL_PROXY="socks5://user:private@foo:1080",
+            FTP_PROXY="http://foo:21",
             PROXY_URL="http://unused",
             NO_PROXY="corp.test,localhost",
+            no_proxy="internal.test",
         )
         log = io.StringIO()
         with patch.dict(os.environ, env, clear=True), redirect_stderr(log):
@@ -185,10 +219,18 @@ if [ "$3" = "${FAIL_ON:-}" ]; then exit 7; fi
             actual, chosen = proxy.child_env(url)
             self.assertEqual(chosen, url)
             self.assertEqual(actual["https_proxy"], url)
-            self.assertEqual(actual["NO_PROXY"], "corp.test,localhost,127.0.0.1,::1")
+            self.assertEqual(actual["NO_PROXY"], "corp.test,localhost,internal.test,127.0.0.1,::1")
             self.assertEqual(os.environ["HTTPS_PROXY"], "")
+            disabled_env, disabled_chosen = proxy.child_env(disable=True)
+            self.assertIsNone(disabled_chosen)
+            for key in proxy.CLEAR_KEYS:
+                self.assertNotIn(key, disabled_env)
+            self.assertEqual(os.environ["https_proxy"], "http://foo:88")
             with self.assertRaises(ValueError):
                 proxy.child_env("bad")
+            with self.assertRaises(ValueError):
+                proxy.child_env(url, disable=True)
+        self.assertIn("Proxy disabled (--no-proxy)", log.getvalue())
         self.assertNotIn("private", log.getvalue())
         self.assertNotIn("user:", log.getvalue())
 
@@ -207,17 +249,34 @@ printf '%s|%s|%s|%s\\n' "$3" "${HTTPS_PROXY-}" "${http_proxy-}" "${NO_PROXY-}" >
         stop = self.cli("codex", "daemon", "stop")
         self.assertNotIn("No proxy detected", stop.stderr)
         self.cli("codex", "daemon", "stop", "--proxy", "http://127.0.0.1:7890", code=2)
+        self.cli("codex", "daemon", "stop", "--no-proxy", code=2)
 
         self.log.unlink()
         env_log.unlink()
         self.cli("codex", "daemon", "reload", "--proxy", "bad", code=2)
+        self.cli("codex", "daemon", "reload", "--proxy", "http://127.0.0.1:7890", "--no-proxy", code=2)
         self.assertFalse(self.log.exists())
 
-        self.env["HTTPS_PROXY"] = "http://127.0.0.1:7890"
+        self.env.update(
+            HTTPS_PROXY="http://127.0.0.1:7890",
+            http_proxy="http://127.0.0.1:7890",
+            PROXY_URL="http://127.0.0.1:7891",
+            NO_PROXY="corp.test",
+        )
         dry = self.cli("codex", "daemon", "reload", "--dry-run")
         self.assertIn("Proxy (HTTPS_PROXY) http://127.0.0.1:7890", dry.stderr)
         self.assertFalse(self.log.exists())
-        del self.env["HTTPS_PROXY"]
+
+        dry_disabled = self.cli("codex", "daemon", "reload", "--no-proxy", "--dry-run")
+        self.assertIn("Proxy disabled (--no-proxy)", dry_disabled.stderr)
+        self.assertNotIn("No proxy detected", dry_disabled.stderr)
+        self.assertFalse(self.log.exists())
+
+        disabled = self.cli("codex", "daemon", "reload", "--no-proxy")
+        self.assertIn("Proxy disabled (--no-proxy)", disabled.stderr)
+        self.assertEqual(env_log.read_text().splitlines()[-1], "start|||")
+        for key in ("HTTPS_PROXY", "http_proxy", "PROXY_URL", "NO_PROXY"):
+            del self.env[key]
 
         url = "http://user:secret@127.0.0.1:7890"
         reloaded = self.cli("codex", "daemon", "reload", "--proxy", url)
@@ -280,6 +339,25 @@ exit 1
         no_proxy = self.cli("codex", "app", "start")
         self.assertIn("No proxy detected", no_proxy.stderr)
 
+        self.cli("codex", "app", "start", "--proxy", "http://127.0.0.1:7890", "--no-proxy", code=2)
+        self.log.unlink()
+        marker.unlink()
+        self.env.update(
+            HTTPS_PROXY="http://127.0.0.1:7890",
+            PROXY_URL="http://127.0.0.1:7891",
+            NO_PROXY="corp.test",
+        )
+        disabled = self.cli("codex", "app", "start", "--no-proxy", "--", "--flag")
+        self.assertIn("Proxy disabled (--no-proxy)", disabled.stderr)
+        self.assertNotIn("No proxy detected", disabled.stderr)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            [
+                "daemon||",
+                "app|||--no-proxy-server --flag",
+            ],
+        )
+
 
 class HubTests(unittest.TestCase):
     def setUp(self):
@@ -292,7 +370,7 @@ class HubTests(unittest.TestCase):
             self.addCleanup(ctx.stop)
         self.arch = hub.architecture()[0]
         self.elf = Path("/usr/bin/true").read_bytes()
-        self.args = argparse.Namespace(proxy=None, action="start", dry_run=False)
+        self.args = argparse.Namespace(proxy=None, no_proxy=False, action="start", dry_run=False)
         for ctx in (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
             ctx.__enter__()
             self.addCleanup(ctx.__exit__, None, None, None)
@@ -399,6 +477,43 @@ class HubTests(unittest.TestCase):
         with patch.object(hub, "launch") as launch:
             hub.manage(self.args)
             self.assertEqual(launch.call_args.args[1]["HTTPS_PROXY"], self.args.proxy)
+
+    def test_no_proxy_clears_inherited_env_for_hub_and_update(self):
+        self.install("2.40.0")
+        self.args.proxy = None
+        self.args.no_proxy = True
+        inherited = {
+            "HTTPS_PROXY": "http://example.test:8080",
+            "http_proxy": "http://example.test:8080",
+            "ALL_PROXY": "socks5://example.test:1080",
+            "PROXY_URL": "http://example.test:8081",
+            "NO_PROXY": "corp.test",
+        }
+        with patch.dict(os.environ, inherited), patch.object(hub, "launch") as launch:
+            hub.manage(self.args)
+            passed_env = launch.call_args.args[1]
+            for key in proxy.CLEAR_KEYS:
+                self.assertNotIn(key, passed_env)
+
+        seen_envs = []
+
+        def fake_fetch(url, env, output=None, size=None):
+            seen_envs.append(env)
+            if url == update.RELEASES:
+                return [dict(version="2.40.0", execution_id="12345")]
+            return dict(
+                size="123",
+                generation="1",
+                crc32c=base64.b64encode(b"\x01\x02\x03\x04").decode(),
+            )
+
+        self.args.dry_run = True
+        with patch.dict(os.environ, inherited), patch.object(update, "fetch", side_effect=fake_fetch):
+            update.update(self.args)
+        self.assertEqual(len(seen_envs), 2)
+        for env in seen_envs:
+            for key in proxy.CLEAR_KEYS:
+                self.assertNotIn(key, env)
 
     def test_checksum_and_numeric_release(self):
         src = self.root / "input"
@@ -714,6 +829,8 @@ class AgyAuthTests(unittest.TestCase):
         self.assertIn("Running Hub bypassed Keyring", joined)
         self.assertIn("changed after Hub started", joined)
         self.assertIn("Current shell has SSH session variables", joined)
+        self.assertIn("Run agentctl agy hub reload", joined)
+        self.assertNotIn("./agentctl", joined)
 
         text = agy_auth.format_text(info)
         self.assertTrue(text.isascii())

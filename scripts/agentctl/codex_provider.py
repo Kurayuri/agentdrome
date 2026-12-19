@@ -196,7 +196,7 @@ def resolve_provider(providers, selector):
     ]
     if len(matches) != 1:
         raise SwitchError(
-            "Provider missing or name ambiguous. Use the full ID from ./agentctl codex provider list."
+            "Provider missing or name ambiguous. Use the full ID from agentctl codex provider list."
         )
     return matches[0]
 

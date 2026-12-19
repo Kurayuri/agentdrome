@@ -488,7 +488,7 @@ def detect_warnings(
         ):
             warnings.append(
                 f"Running Hub bypassed Keyring ({', '.join(reasons)}) and uses file storage. "
-                "Run ./agentctl agy hub reload to attach desktop D-Bus."
+                "Run agentctl agy hub reload to attach desktop D-Bus."
             )
         if hub_info.get("authenticated") is False or hub_info.get("models") == 0:
             warnings.append("Running Hub is not authenticated or has 0 available models.")
@@ -506,7 +506,7 @@ def detect_warnings(
             if stale:
                 warnings.append(
                     f"Credential or slot state changed after Hub started ({hub_info.get('startedAt')}); "
-                    "run ./agentctl agy hub reload if you switched accounts."
+                    "run agentctl agy hub reload if you switched accounts."
                 )
 
     if (

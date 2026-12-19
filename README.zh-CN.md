@@ -100,16 +100,19 @@ arm64。停止进程需要内核支持 pidfd。使用 Python 3.10 时，Provider
 AGY（`app start`、`hub start`/`reload`/`update`）和 Codex（`app start`、
 `daemon start`/`reload`/`restart`）优先采用 `--proxy URL`，其次读取非空的
 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 及其小写形式，最后读取 `PROXY_URL`。
-已分别设置的 HTTP 和 HTTPS 代理会各自保留。没有可用设置时会在标准错误输出警告并继续。
-只修改子进程环境，保留 `NO_PROXY` 并追加本机回环地址。输出隐藏代理凭据。
+传入 `--no-proxy`（与 `--proxy` 互斥）可显式禁用本次命令的代理设置，忽略继承的环境代理和
+`PROXY_URL`。已分别设置的 HTTP 和 HTTPS 代理会各自保留。未指定 `--no-proxy` 且没有可用设置时会在标准错误输出警告并继续。
+只修改子进程环境，启用代理时保留 `NO_PROXY` 并追加本机回环地址。输出隐藏代理凭据。
 
 ```bash
 ./agentctl agy hub update --proxy http://127.0.0.1:7890 --dry-run
 ./agentctl agy hub reload --proxy socks5://127.0.0.1:7890 --dry-run
 ./agentctl codex daemon reload --proxy http://127.0.0.1:7890 --dry-run
+./agentctl agy hub reload --no-proxy --dry-run
 ```
 
-Antigravity 桌面端还会设置 `SHELL=/bin/sh` 和 Electron 的 `--proxy-server`。后者不支持带凭据的代理地址。
+Antigravity 桌面端还会设置 `SHELL=/bin/sh` 和 Electron 的 `--proxy-server`（后者不支持带凭据的代理地址）。
+传入 `--no-proxy` 时，两个桌面端（`agy app start` 和 `codex app start`）都会向 Electron 传入 `--no-proxy-server`。
 
 ## 旧命令迁移
 

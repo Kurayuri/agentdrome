@@ -274,8 +274,8 @@ def status(check=False):
     return result
 
 
-def child_env(explicit):
-    env, _ = proxy.child_env(explicit)
+def child_env(explicit, *, disable=False):
+    env, _ = proxy.child_env(explicit, disable=disable)
     runtime, bus = process.desktop_dbus()
     # Match a local desktop session when started manually from SSH. No copying credentials.
     if bus:
@@ -374,16 +374,16 @@ def transition(args):
     if args.action == "start" and proc:
         if not healthy(proc, data):
             raise RuntimeError(
-                "The existing SSH Hub failed its health check. Run ./agentctl agy hub reload to replace it."
+                "The existing SSH Hub failed its health check. Run agentctl agy hub reload to replace it."
             )
         print(
-            f"Reusing SSH Hub (PID {proc.pid}) with its current proxy. Run ./agentctl agy hub reload to change the version or proxy."
+            f"Reusing SSH Hub (PID {proc.pid}) with its current proxy. Run agentctl agy hub reload to change the version or proxy."
         )
         return 0
     binary = latest()
     if not binary:
-        raise RuntimeError("No compatible Hub is installed. Run ./agentctl agy hub update first.")
-    env = child_env(args.proxy)
+        raise RuntimeError("No compatible Hub is installed. Run agentctl agy hub update first.")
+    env = child_env(args.proxy, disable=bool(getattr(args, "no_proxy", False)))
     print(f"Selected {binary}", flush=True)
     if proc:
         process.stop([proc], snapshot, args.dry_run, label="SSH Hub")

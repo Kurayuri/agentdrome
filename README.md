@@ -124,21 +124,25 @@ only runs auth checks when `--check` is passed.
 AGY (`app start`, `hub start`/`reload`/`update`) and Codex (`app start`,
 `daemon start`/`reload`/`restart`) prefer `--proxy URL`, fall back to
 non-empty `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (and their lowercase
-variants), and finally `PROXY_URL`. Separately configured HTTP and HTTPS
-proxies are each preserved. If no proxy is configured, a warning is printed to
-stderr and execution continues. Only child process environments are modified;
-`NO_PROXY` is preserved with loopback addresses appended. Proxy credentials are
-redacted from output.
+variants), and finally `PROXY_URL`. Pass `--no-proxy` (mutually exclusive with
+`--proxy`) to disable proxy settings for the command, ignoring inherited
+environment proxies and `PROXY_URL`. Separately configured HTTP and HTTPS
+proxies are each preserved. If no proxy is configured without `--no-proxy`, a
+warning is printed to stderr and execution continues. Only child process
+environments are modified; `NO_PROXY` is preserved with loopback addresses
+appended when a proxy is enabled. Proxy credentials are redacted from output.
 
 ```bash
 ./agentctl agy hub update --proxy http://127.0.0.1:7890 --dry-run
 ./agentctl agy hub reload --proxy socks5://127.0.0.1:7890 --dry-run
 ./agentctl codex daemon reload --proxy http://127.0.0.1:7890 --dry-run
+./agentctl agy hub reload --no-proxy --dry-run
 ```
 
 The Antigravity desktop app also sets `SHELL=/bin/sh` and Electron's
-`--proxy-server`. The latter does not support proxy URLs with embedded
-credentials.
+`--proxy-server` (which does not support proxy URLs with embedded credentials).
+Both desktop apps (`agy app start` and `codex app start`) pass Electron's
+`--no-proxy-server` when `--no-proxy` is specified.
 
 ## Migrating from Legacy Commands
 
