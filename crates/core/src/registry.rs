@@ -46,6 +46,42 @@ struct Settings {
     manifests: BTreeMap<String, Manifest>,
 }
 
+/// Read the actual persisted format before an offline restore is published.
+/// Do not discover programs, repair missing files, or persist new defaults here.
+pub(crate) fn recovered_files(raw: &str, policy: &Grants) -> anyhow::Result<BTreeSet<String>> {
+    use anyhow::ensure;
+    let mut state: Settings = serde_json::from_str(raw)?;
+    for (initial, members) in &policy.owners {
+        if !policy.builtin_only.contains_key(members[0]) {
+            state.extend_family(initial, members)?;
+        }
+    }
+    let mut hashes = BTreeSet::new();
+    for (id, hash) in &state.installed {
+        ensure!(valid_id(id), "invalid registered plugin ID");
+        if let Some(m) = state.manifests.get(id) {
+            ensure!(&m.id == id, "inconsistent saved plugin");
+            verify(m)?;
+        }
+        hashes.insert(hash.clone());
+    }
+    for (id, previous) in &state.previous {
+        ensure!(
+            state.installed.contains_key(id) && previous.manifest.id == *id,
+            "invalid rollback record"
+        );
+        verify(&previous.manifest)?;
+        hashes.insert(previous.hash.clone());
+    }
+    ensure!(
+        hashes
+            .iter()
+            .all(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
+        "invalid registered digest"
+    );
+    Ok(hashes)
+}
+
 impl Settings {
     fn reserve_names(&mut self, store: &Store, bundled: &[(String, PathBuf)]) -> Outcome<bool> {
         let mut names = BTreeSet::new();

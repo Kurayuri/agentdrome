@@ -1,4 +1,5 @@
 //! The host owns only identity, registry and audit metadata.
+mod recovery;
 use agentdrome_contracts::{Audit, Node, Role, now};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};

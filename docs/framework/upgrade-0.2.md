@@ -5,13 +5,15 @@
 ## 升级前记录
 
 1. 在各机器查清现有服务使用的系统用户、数据目录、端口、环境变量和插件目录。分别用旧 CLI 记录 `status`、`pair list`、`plugin list`、`capabilities` 和 `invoke telemetry.summary`。在有中心的节点另查 `invoke telemetry.health --app codex` 和 `--app agy`。把结果保存在私有目录，记下原中心 ID、证书指纹、待传量、请求数、四项 Token、未知费用数与已有金额。
-2. 先退出代理客户端并停止采集、导入及其他写入者。前台服务按 Ctrl+C，用户服务按原部署方式停机（由 Agentdrome 安装的单元可用 `service stop --apply`）。对完整状态目录做一致备份，保留所有者、权限、SQLite WAL 和其他旁文件，另存 `AGENTDROME_VAULT_KEY_FILE` 指向的密钥。单独保护原生配置和会话日志，不要只复制主数据库或把备份放入 Web 目录。
+2. 先退出代理客户端并停止采集、导入及其他写入者。前台服务按 Ctrl+C，用户服务按原部署方式停机（由 Agentdrome 安装的单元可用 `service stop --apply`）。Linux 可使用[停机加密备份与恢复](node-recovery.md)。对完整状态目录做一致备份，保留所有者、权限、SQLite WAL 和其他旁文件，另存 `AGENTDROME_VAULT_KEY_FILE` 指向的密钥。单独保护原生配置和会话日志，不要只复制主数据库或把备份放入 Web 目录。
 3. 在不接入原网络、不启动客户端的隔离环境中，用备份副本试读。用 `--home` 指向副本，逐项对比上一步结果。不要同时上线使用相同节点身份的两个副本。`--home` 仅控制 Agentdrome 数据，不会改变已有原生客户端的默认目录。
 4. 核对[发行包和内层文件校验值](quickstart.md#1-准备可执行程序)。旧服务尚在运行时，新 CLI 会把调用交给旧服务。切换前确认终端和服务使用的是同一套程序。
 
 Linux 上保留 `data/codex`、`data/antigravity` 原生目录和现有受管实现的完整数据。各受管客户端主目录必须属于运行用户、无符号链接、组和其他用户无访问权限（通常 `0700`）。目录身份、项目路径或 Codex 配置补丁中的助手路径改变后可能需要重新核实。已发布的 `managed-store` 代际必须保留 `instances.json`，即使列表为空。缺失时核对完整备份，勿手工补空表或只恢复平铺文件。详见[受管选择迁移](managed-transfer.md)。
 
 ## 按节点切换
+
+可在[服务健康和升级记录](node-health.md)中核对本机与已配对节点的当前版本、最后一次观测和近期批次结果。
 
 先更新中心的宿主和账本。保留原来的 `--home`、`--port`、`--peer-listen` 和外置密钥设置。恢复前台 `serve`，或核对服务单元中的可执行路径后按原方式启动。由 Agentdrome 安装的单元使用 `service start --apply`。确认 `plugin doctor`、`capabilities` 和账本查询正常，再升级一台节点。以下命令只读本机状态与历史，`AD` 为新程序的绝对路径。
 

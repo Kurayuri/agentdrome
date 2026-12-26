@@ -18,6 +18,10 @@ dependencies = [
  "clap",
  "futures-util",
  "reqwest",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -26,6 +30,7 @@ dependencies = [
  "tokio",
  "tower-http",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
