@@ -1,6 +1,6 @@
 import type { Action, Audit, Diagnostics, Fields, Reply, Snapshot } from './contracts'
-import { record } from './contracts'
 import type { LibraryCommand, LibraryReply } from './reader/protocol'
+import { projectAction, record } from './contracts'
 
 export const tokenKey = 'agentdrome.token'
 export const deviceKey = 'agentdrome.device'
@@ -153,7 +153,8 @@ export function apiClient(token: string, expire: () => void) {
     const expected_plugin =
       node === options?.localNode &&
       ((capability.id === 'account.save' && capability.effect === 'write') ||
-        (capability.id === 'account.verify_default' && capability.effect === 'read'))
+        (capability.id === 'account.verify_default' && capability.effect === 'read') ||
+        projectAction(capability.id))
         ? action.plugin
         : undefined
     return request<Reply>(
