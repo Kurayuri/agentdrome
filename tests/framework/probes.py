@@ -12,7 +12,7 @@ import unittest
 from checks import PRIVATE, detection
 from probe_identity import Session, WORKSPACE, login
 from quota_targets import catalog, serve
-from support import Host, http, until
+from support import BIN, Host, http, until
 
 
 DRIVER = r'''#!/usr/bin/python3
@@ -132,6 +132,131 @@ class ProbeFixture:
 
 
 class Probes(ProbeFixture, unittest.TestCase):
+    def reading(self):
+        target = catalog(self.node)["native:current"]
+        return {
+            "id": "latest", "app": "codex", "at": int(time.time()) - 60,
+            "provider": "native", "status": "ok",
+            "metrics": [{"key": "codex.primary", "label": "Primary", "percent": 0,
+                         "reset_at": self.server.reset}],
+            "target_v2": {key: target[key] for key in ("id", "revision", "pool_ref")},
+        }
+
+    def seed(self, *observations):
+        # Install synthetic observations through the bundled ledger, independently
+        # of which format the current periodic collector happens to emit.
+        node = self.node
+        folder = node.home / "data/telemetry"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        env = dict(node.env, AGENTDROME_HOST=str(BIN), AGENTDROME_PLUGIN_DATA=str(folder))
+        call = {"capability": "telemetry.ingest", "node": node.id, "local_node": node.id,
+                "app": "codex", "instance": "default", "phase": "apply",
+                "input": {"observations": observations}}
+        frame = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": call}
+        result = subprocess.run([BIN.with_name("agentdrome-telemetry")], cwd=node.root, env=env,
+                                input=json.dumps(frame) + "\n", text=True, capture_output=True,
+                                check=True, timeout=10, umask=0o077)
+        self.assertEqual(json.loads(result.stdout)["result"]["inserted"], len(observations))
+
+    def assert_stale(self):
+        result = self.attempt("kicker")
+        self.assertEqual((result["status"], result["reason"]), ("skipped", "stale_sample"))
+        job = self.status()["jobs"][0]
+        self.assertEqual((job["runs_today"], job["reserved_microusd"]), (0, 0))
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.server.requests, 0)
+
+    def test_unbound_native_readings_stop_kicker_across_pages_until_verified_again(self):
+        self.arm("kicker")
+        current = self.reading()
+        at = current["at"]
+        legacy = {k: v for k, v in current.items() if k != "target_v2"}
+        # Even if the current reading sorts on page one, look through every
+        # same-second row. Other providers and older native history do not veto.
+        self.seed(dict(current, id="zz-current"), dict(legacy, id="old", at=at - 1),
+                  *(dict(legacy, id=f"other-{i}", provider="other") for i in range(501)))
+        self.assertTrue(self.node.json("probes", "run", "kicker")["result"]["eligible"])
+        used = [dict(current["metrics"][0], percent=37)]
+        self.seed(dict(legacy, id="a", metrics=used))
+        self.assert_stale()
+        self.seed(dict(current, id="next", at=at + 1),
+                  dict(legacy, id="newer", at=at + 2, metrics=used))
+        self.assert_stale()
+        self.seed(dict(current, id="third", at=at + 3),
+                  dict(legacy, id="error", provider="unknown", at=at + 4,
+                       status="unavailable", metrics=[]))
+        self.assert_stale()
+        self.refresh()
+        self.assertEqual(self.attempt("kicker")["status"], "ok")
+        self.assertEqual(self.launches(), ["kicker"])
+        self.assertEqual(self.server.requests, 1)
+
+    def test_conflicting_v2_rows_need_an_actual_capture_order(self):
+        self.arm("kicker")
+        current = self.reading()
+        at = current["at"]
+        error = dict(current, status="unavailable", metrics=[])
+        self.seed(current, dict(error, id="earlier-id"))
+        self.assert_stale()
+        self.seed(dict(current, id="z", at=at + 1),
+                  dict(current, id="a", at=at + 1,
+                       metrics=[dict(current["metrics"][0], percent=50)]))
+        self.assert_stale()
+        self.seed(dict(current, id="z2", at=at + 2),
+                  dict(current, id="a2", at=at + 2,
+                       target_v2=dict(current["target_v2"], revision="changed")))
+        self.assert_stale()
+        # V2 IDs encode nanoseconds. The UUID tail does not establish order
+        # for identical timestamps, and a timestamp must match the sample second.
+        def timed(row, delta, nanos, suffix):
+            second = at + delta
+            return dict(row, at=second, id=f"quota:{second*10**9+nanos:020}:"
+                        f"ffffffff-ffff-4fff-8fff-{suffix:012}")
+        self.seed(timed(error, 3, 5, 1), timed(current, 3, 5, 2))
+        self.assert_stale()
+        self.seed(timed(error, 4, 1, 1), timed(current, 4, 10**9, 2))
+        self.assert_stale()
+        self.seed(timed(current, 5, 1, 2), timed(error, 5, 2, 1))
+        self.assert_stale()
+        self.seed(timed(error, 6, 1, 2), timed(current, 6, 2, 1))
+        self.assertEqual(self.attempt("kicker")["status"], "ok")
+        self.assertEqual(self.launches(), ["kicker"])
+        self.assertEqual(self.server.requests, 0)
+
+    def test_a_new_failure_during_the_final_login_check_stops_launch(self):
+        self.arm("kicker")
+        current = self.reading()
+        self.seed(current)
+        original = self.server.dispatch
+        checks = 0
+
+        def observe(method, params):
+            nonlocal checks
+            if method == "config/read":
+                checks += 1
+                if checks == 3:  # first read of the final double-check
+                    self.seed(dict(current, id="failed", at=current["at"] + 1,
+                                   status="unavailable", metrics=[]))
+            return original(method, params)
+
+        self.server.dispatch = observe
+        self.assert_stale()
+        self.assertEqual(checks, 4)
+
+    def test_a_valid_window_cannot_replace_missing_current_login_evidence(self):
+        self.arm("kicker")
+        self.seed(self.reading())
+        self.server.identity = None
+        self.assertFalse(self.node.json("probes", "run", "kicker")["result"]["eligible"])
+        self.assertEqual(self.attempt("kicker")["status"], "skipped")
+        job = self.status()["jobs"][0]
+        self.assertEqual((job["runs_today"], job["reserved_microusd"]), (0, 0))
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.server.requests, 0)
+        self.server.identity = WORKSPACE
+        self.assertEqual(self.attempt("kicker")["status"], "ok")
+        self.assertEqual(self.launches(), ["kicker"])
+
     def test_read_only_window_and_explicit_two_step_consent(self):
         host = self.node.start()
         self.assertFalse(self.status()["automatic"])
