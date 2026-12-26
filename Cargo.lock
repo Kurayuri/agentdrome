@@ -167,6 +167,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-filters"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "agentdrome-gateway"
 version = "0.2.0"
 dependencies = [
