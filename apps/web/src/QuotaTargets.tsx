@@ -117,7 +117,11 @@ function Group({
               </td>
               <td className="wrap">
                 <span className="stack">
-                  {target.account_name || target.account_ref || '—'}
+                  {target.id === 'native:current' && !target.pool_ref ? (
+                    <small>当前登录，无法核实额度池</small>
+                  ) : (
+                    target.account_name || target.account_ref || '—'
+                  )}
                   <small>
                     {translate(target.custody)}托管
                     {target.kind === 'native' && ' · ' + translate(target.login_status)}

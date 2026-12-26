@@ -21,13 +21,18 @@ impl Meter {
 
     pub fn finish(mut self, status: u16, stream: bool) -> Usage {
         self.finish_frames(stream);
-        let outcome = self.outcome.unwrap_or(
-            if stream && self.sample.is_none() && !self.gemini_finished {
-                "incomplete"
-            } else {
-                "success"
-            },
-        );
+        let outcome = if !(200..300).contains(&status) {
+            // A structured failure may include valid counters or even a
+            // completed marker. The HTTP rejection remains authoritative.
+            "failed"
+        } else {
+            self.outcome
+                .unwrap_or(if self.sample.is_some() || self.gemini_finished {
+                    "success"
+                } else {
+                    "incomplete"
+                })
+        };
         self.report(outcome, Some(status), self.sample, Some(self.elapsed()))
     }
 

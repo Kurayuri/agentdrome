@@ -116,30 +116,45 @@ fn counters(value: &Value) -> Option<Reading> {
 struct Baseline {
     total: Option<Reading>,
     individual: Counts,
-    overflow: bool,
+    indeterminate: bool,
 }
 
 impl Baseline {
     fn consume(&mut self, sample: &Sample) -> Option<Reading> {
         if let Some(total) = sample.total {
+            // A second rate-limit lane can repeat an old total after a
+            // standalone call. It cannot acknowledge any intervening units.
+            if total.known && self.total == Some(total) {
+                return Some(match sample.last {
+                    Some(last) => self.record(last),
+                    None => self.delta(total),
+                });
+            }
             let previous = std::mem::take(self);
             self.total = Some(total);
             return Some(sample.last.unwrap_or_else(|| previous.delta(total)));
         }
         let last = sample.last?;
+        if !last.known {
+            // No safe delta exists until the next reported total.
+            self.total = Some(last);
+        }
+        Some(self.record(last))
+    }
+
+    fn record(&mut self, last: Reading) -> Reading {
         if last.known {
             for (sum, amount) in self.individual.iter_mut().zip(last.counts) {
                 if let Some(next) = sum.checked_add(amount) {
                     *sum = next;
                 } else {
-                    self.overflow = true;
+                    self.indeterminate = true;
                 }
             }
         } else {
-            // No safe delta exists until the next reported total.
-            self.total = Some(last);
+            self.indeterminate = true;
         }
-        Some(last)
+        last
     }
 
     fn delta(&self, total: Reading) -> Reading {
@@ -166,7 +181,7 @@ impl Baseline {
                 known: true,
             };
         }
-        if self.overflow
+        if self.indeterminate
             || (reset && self.individual != [0; 4])
             || (!reset && (total.counts[2] < previous[2] || total.counts[3] < previous[3]))
         {

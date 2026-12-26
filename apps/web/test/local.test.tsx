@@ -120,7 +120,7 @@ it('guides first-time indexing without scanning on page refresh and confirms quo
   await user.click(quota)
   await user.click(screen.getByRole('button', { name: '预览采集设置' }))
   dialog = within(await screen.findByRole('dialog'))
-  expect(dialog.getByText(/此策略会定期联网查询配额/)).toBeTruthy()
+  expect(dialog.getByText(/此策略会定期联网查询配额.*当前原生登录/)).toBeTruthy()
   await user.click(dialog.getByRole('button', { name: '确认执行' }))
   await screen.findByText(/采集设置已保存/)
   expect(operations.filter((item) => item.action === 'confirm')).toEqual([

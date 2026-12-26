@@ -109,6 +109,39 @@ class Attribution(unittest.TestCase):
                 for private in [str(self.host.root), "resp_private", "private sample", "Renamed"]:
                     self.assertNotIn(private, json.dumps(rows))
 
+    def test_cumulative_correction_preserves_request_identity_and_origin(self):
+        account, (provider, directory) = self.profile("codex", "Mixed")
+        start = int(time.time()) + 1
+        path = directory / "sessions" / "rollout-mixed.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        def event(offset, count, field="total_token_usage"):
+            info = {field: {"input_tokens": count, "output_tokens": count}}
+            return {"type": "event_msg", "timestamp": start + offset,
+                    "payload": {"type": "token_count", "info": info}}
+
+        duplicate = event(3, 10)
+        duplicate["payload"]["rate_limits"] = {"limit_id": "other-lane"}
+        session = [
+            {"type": "session_meta", "timestamp": start, "payload": {"id": "mixed"}},
+            event(1, 10), event(2, 3, "last_token_usage"), duplicate,
+        ]
+        key = "codex_session:thread-v1:mixed:3"
+        for total, revision in [(18, 1), (15, 2)]:
+            # Different JSON lengths also force reinspection on coarse filesystems.
+            path.write_text("".join(json.dumps(r) + "\n" for r in session + [event(4, total)]) + "\n" * revision)
+            sync = self.host.invoke("telemetry.sync", {"quota": False}, app="codex", apply=True)
+            self.assertEqual(sync["usage"]["conflicts"], 0)
+            self.assertEqual(sync["usage"]["records"], 3 if revision == 1 else 1)
+            rows = self.host.invoke("telemetry.history", {"app": "codex"})["records"]
+            self.assertEqual(len(rows), 3)
+            self.assertEqual((rows[0]["id"], rows[0]["revision"]), (key, revision))
+            self.assertEqual(rows[0]["input"], total - 13)
+            self.assertEqual(rows[0]["metadata_v2"]["account_ref"], account["id"])
+            self.assertEqual(rows[0]["provider"], provider["id"])
+            report = self.host.invoke("telemetry.summary", {"app": "codex"})
+            self.assertEqual((report["requests"], report["input"], report["output"]), (3, total, total))
+
     def test_delayed_collection_across_gemini_configuration_revisions(self):
         account, (first, home1) = self.profile("agy", "Managed", "gemini")
         provider = {key: first[key] for key in ("id", "app", "name", "account_id", "protocol", "base_url")}

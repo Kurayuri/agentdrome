@@ -17,18 +17,24 @@ struct Counts {
     output: u64,
 }
 
-fn optional(value: &Value) -> Option<u64> {
-    if value.is_null() {
-        Some(0)
-    } else {
-        value.as_u64()
+fn optional(parent: &Value, key: &str) -> Option<u64> {
+    // Omitted categories can mean zero. Explicit nulls or invalid numbers
+    // cannot be silently charged at the full uncached rate.
+    match parent.get(key) {
+        None => Some(0),
+        Some(value) => value.as_u64(),
     }
 }
 
 fn responses(usage: &Value) -> Option<Counts> {
-    let details = &usage["input_tokens_details"];
-    let cache_read = optional(&details["cached_tokens"])?;
-    let cache_write = optional(&details["cache_write_tokens"])?;
+    let (cache_read, cache_write) = match usage.get("input_tokens_details") {
+        None => (0, 0),
+        Some(details) if details.is_object() => (
+            optional(details, "cached_tokens")?,
+            optional(details, "cache_write_tokens")?,
+        ),
+        _ => return None,
+    };
     let input = usage["input_tokens"]
         .as_u64()?
         .checked_sub(cache_read)?
@@ -42,17 +48,17 @@ fn responses(usage: &Value) -> Option<Counts> {
 }
 
 fn gemini(usage: &Value) -> Option<Counts> {
-    let cache_read = optional(&usage["cachedContentTokenCount"])?;
+    let cache_read = optional(usage, "cachedContentTokenCount")?;
     let input = usage["promptTokenCount"]
         .as_u64()?
         .checked_sub(cache_read)?
-        .checked_add(optional(&usage["toolUsePromptTokenCount"])?)?;
+        .checked_add(optional(usage, "toolUsePromptTokenCount")?)?;
     // The first chunk can report input before any output is known.
     if usage["candidatesTokenCount"].is_null() && usage["thoughtsTokenCount"].is_null() {
         return None;
     }
-    let output = optional(&usage["candidatesTokenCount"])?
-        .checked_add(optional(&usage["thoughtsTokenCount"])?)?;
+    let output = optional(usage, "candidatesTokenCount")?
+        .checked_add(optional(usage, "thoughtsTokenCount")?)?;
     Some(Counts {
         input,
         output,
@@ -194,15 +200,17 @@ impl Meter {
                 self.changed |= self.gemini_finished;
             }
             if item.get("error").is_some_and(|v| !v.is_null()) {
-                self.sample = None;
+                // A failure can report billed output. Discard earlier partial
+                // counts unless this specific response contains a measurement.
+                self.sample = gemini(&item["usageMetadata"]);
                 self.gemini_finished = false;
                 self.outcome = Some("failed");
             }
             return;
         }
-        let event = item["type"].as_str();
+        let event = item["type"].as_str().or(self.frames.event_type);
         let response = item.get("response").unwrap_or(item);
-        if event.is_none() || item["response"].is_object() {
+        if item["type"].is_null() || item["response"].is_object() {
             self.metadata(response, "model", "id");
         }
         self.outcome = match event.or_else(|| response["status"].as_str()) {
@@ -215,8 +223,10 @@ impl Meter {
             _ if response.get("error").is_some_and(|error| !error.is_null()) => Some("failed"),
             _ => None,
         };
-        if self.terminal() || event.is_none() {
+        if self.terminal() || event.is_none() && response.get("status").is_none() {
             self.sample = responses(&response["usage"]);
+        } else {
+            self.sample = None;
         }
     }
 }

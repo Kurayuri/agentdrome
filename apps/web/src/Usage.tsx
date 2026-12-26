@@ -1,9 +1,10 @@
 import { useState } from 'react'
+import type { Provider } from './Accounts'
 import { QuotaPanel, QuotaValue } from './QuotaPanel'
 import { quotaInput, type Filters as QuotaFilters, type Observation } from './quota'
 import { QuoteBreakdown, type Attribution, type Quote } from './Metering'
 import { RefreshCw } from 'lucide-react'
-import { Pages,pageSize } from './UsagePages'
+import { Pages, pageSize } from './UsagePages'
 import { UsageFilters, type UsageFilter } from './UsageFilters'
 import { Reconciliation } from './Reconciliation'
 import { appName, findAction } from './contracts'
@@ -26,11 +27,11 @@ interface Totals extends Counts {
   unknown_token_requests?: number
 }
 interface Summary extends Totals {
-  mapped_accounts?:(Totals & {alias:string})[]
+  mapped_accounts?: (Totals & { alias: string })[]
   groups: (Totals & { app: string; node: string; model: string })[]
 }
 export interface Detail extends Counts {
-  account_alias?:string
+  account_alias?: string
   metadata_v2?: Attribution
   quote_v2?: Quote
   revision?: number
@@ -72,7 +73,31 @@ function ledgerTime(at: number) {
     : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-export function Measurement({ row, close, formatTime = ledgerTime }: { row: Detail; close: () => void; formatTime?: (at:number)=>string }) {
+function gatewayProviderName(row: Detail, providers?: Provider[]) {
+  const meta = row.metadata_v2
+  if (!meta?.provider_revision || meta.provider_ref !== row.provider) return row.provider
+  // A catalog edit can reuse the ID for a different name or account.
+  const match = providers?.find(
+    (p) =>
+      p.id === row.provider &&
+      p.app === row.app &&
+      !!meta.account_ref &&
+      p.account_id === meta.account_ref &&
+      Number.isSafeInteger(p.revision) &&
+      String(p.revision) === meta.provider_revision,
+  )
+  return match?.name ?? `${row.provider} · 修订 ${meta.provider_revision}`
+}
+
+export function Measurement({
+  row,
+  close,
+  formatTime = ledgerTime,
+}: {
+  row: Detail
+  close: () => void
+  formatTime?: (at: number) => string
+}) {
   const meta = row.metadata_v2
   const quote = row.quote_v2
   const measured = meta?.tokens_known !== false
@@ -84,7 +109,7 @@ export function Measurement({ row, close, formatTime = ledgerTime }: { row: Deta
     ['来源引用', meta?.source_ref],
     ['客户端实例', meta?.instance],
     ['账号引用', meta?.account_ref ?? '未知'],
-    ['报表分组',row.account_alias],
+    ['报表分组', row.account_alias],
     ['身份依据', translate(meta?.evidence ?? 'unknown')],
     ['供应商 ID', meta?.provider_ref ?? row.provider],
     ['供应商修订', meta?.provider_revision],
@@ -138,13 +163,17 @@ function PeriodSummary({ data }: { data: Summary }) {
         <div>
           输入 / 输出 Token
           <strong>
-            {data.unknown_token_requests === data.requests ? '—' : number(data.input) + ' / ' + number(data.output)}
+            {data.unknown_token_requests === data.requests
+              ? '—'
+              : number(data.input) + ' / ' + number(data.output)}
           </strong>
         </div>
         <div>
           缓存读取 / 写入
           <strong>
-            {data.unknown_token_requests === data.requests ? '—' : number(data.cache_read) + ' / ' + number(data.cache_write)}
+            {data.unknown_token_requests === data.requests
+              ? '—'
+              : number(data.cache_read) + ' / ' + number(data.cache_write)}
           </strong>
         </div>
         <div>
@@ -154,10 +183,18 @@ function PeriodSummary({ data }: { data: Summary }) {
           </strong>
         </div>
       </div>
-      {!!data.mapped_accounts?.length && <Table columns={['映射账号','请求数','已知费用','费用未知']}>
-        {data.mapped_accounts.map(a=><tr key={a.alias}><td>{a.alias}</td><td>{number(a.requests)}</td>
-          <td>{a.requests===a.unknown_requests?'—':money(a.cost_usd)}</td><td>{number(a.unknown_requests)}</td></tr>)}
-      </Table>}
+      {!!data.mapped_accounts?.length && (
+        <Table columns={['映射账号', '请求数', '已知费用', '费用未知']}>
+          {data.mapped_accounts.map((a) => (
+            <tr key={a.alias}>
+              <td>{a.alias}</td>
+              <td>{number(a.requests)}</td>
+              <td>{a.requests === a.unknown_requests ? '—' : money(a.cost_usd)}</td>
+              <td>{number(a.unknown_requests)}</td>
+            </tr>
+          ))}
+        </Table>
+      )}
       <div className="bars">
         {rows.map(([model, count]) => (
           <div key={model}>
@@ -169,7 +206,9 @@ function PeriodSummary({ data }: { data: Summary }) {
       </div>
       <p className="panel-note">
         按请求数显示前六个模型。
-        {!!data.unknown_token_requests && <>有 {number(data.unknown_token_requests)} 次请求未返回计量，Token 合计只含已测量记录。</>}
+        {!!data.unknown_token_requests && (
+          <>有 {number(data.unknown_token_requests)} 次请求未返回计量，Token 合计只含已测量记录。</>
+        )}
         {data.unknown_requests === data.requests ? (
           '当前记录均无可用费用数据。'
         ) : (
@@ -218,20 +257,18 @@ export function Usage() {
     ...(period && { from: start.getTime() / 1000, to: end.getTime() / 1000 }),
   }
   const reprice = findAction(actions, 'telemetry.reprice')
-  const [tools,setTools]=useState<'filters'|'audit'>()
-  const [saved,setSaved]=useState<{scope:string;fields:UsageFilter}>()
-  const supportsFilters=['telemetry.history','telemetry.summary'].every(id=>findAction(actions,id)?.capability.input_schema.properties?.account_map)
-  const reportScope=JSON.stringify([snapshot.node.id,findAction(actions,'telemetry.summary')?.plugin])
-  const advanced=supportsFilters && saved?.scope===reportScope?saved.fields:{}
-  const usageFilter = { ...filter,...advanced,...(canChoose && {channel}) }
-  const canAudit=Boolean(findAction(actions,'telemetry.exclusions') || (canChoose&&findAction(actions,'telemetry.reconcile')))
-  const catalog = useRead<{ providers: { id: string; name: string }[] }>(
-    'provider.list',
-    {},
-    Boolean(gateway),
+  const [tools, setTools] = useState<'filters' | 'audit'>()
+  const [saved, setSaved] = useState<{ scope: string; fields: UsageFilter }>()
+  const supportsFilters = ['telemetry.history', 'telemetry.summary'].every(
+    (id) => findAction(actions, id)?.capability.input_schema.properties?.account_map,
   )
-  const providerName = (id: string) =>
-    gateway ? (catalog.data?.providers.find((item) => item.id === id)?.name ?? id) : id
+  const reportScope = JSON.stringify([snapshot.node.id, findAction(actions, 'telemetry.summary')?.plugin])
+  const advanced = supportsFilters && saved?.scope === reportScope ? saved.fields : {}
+  const usageFilter = { ...filter, ...advanced, ...(canChoose && { channel }) }
+  const canAudit = Boolean(
+    findAction(actions, 'telemetry.exclusions') || (canChoose && findAction(actions, 'telemetry.reconcile')),
+  )
+  const catalog = useRead<{ providers: Provider[] }>('provider.list', {}, gateway)
   const summary = useRead<Summary>('telemetry.summary', usageFilter)
   const history = useRead<{ records: Detail[]; has_more: boolean }>('telemetry.history', {
     ...usageFilter,
@@ -271,10 +308,15 @@ export function Usage() {
   const peer = nodes.find((host) => host.id === source)
   // Legacy collection can only query the current native login. Never present
   // it as an action on a filtered account, target, or provider.
-  const collect = Object.keys(quotaFilter).length ? [] : actions.filter(
-    (a) => a.capability.id === 'quota.collect' && a.capability.effect === 'refresh' &&
-      a.instance === 'default' && (!app || a.app === app),
-  )
+  const collect = Object.keys(quotaFilter).length
+    ? []
+    : actions.filter(
+        (a) =>
+          a.capability.id === 'quota.collect' &&
+          a.capability.effect === 'refresh' &&
+          a.instance === 'default' &&
+          (!app || a.app === app),
+      )
   const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name ?? id
   function resetPages() {
     setOffset(0)
@@ -367,14 +409,27 @@ export function Usage() {
           )}
         </Notice>
       )}
-      <Panel title={gateway ? '网关用量' : '用量概览'} extra={
-        <div className="flex flex-wrap gap-2">
-          {supportsFilters&&<button className="btn small" onClick={()=>setTools('filters')}>筛选与账号映射{Object.keys(advanced).length?' · 已应用':''}</button>}
-          {canAudit&&<button className="btn small" onClick={()=>setTools('audit')}>核账与排除原因</button>}
-        </div>
-      }>
+      <Panel
+        title={gateway ? '网关用量' : '用量概览'}
+        extra={
+          <div className="flex flex-wrap gap-2">
+            {supportsFilters && (
+              <button className="btn small" onClick={() => setTools('filters')}>
+                筛选与账号映射{Object.keys(advanced).length ? ' · 已应用' : ''}
+              </button>
+            )}
+            {canAudit && (
+              <button className="btn small" onClick={() => setTools('audit')}>
+                核账与排除原因
+              </button>
+            )}
+          </div>
+        }
+      >
         {gateway && (
-          <p className="panel-note">仅统计由此中心转发的请求。会话与导入记录单独统计，缺失的计量保留为未知。</p>
+          <p className="panel-note">
+            仅统计由此中心转发的请求。会话与导入记录单独统计，缺失的计量保留为未知。
+          </p>
         )}
         <DataState query={summary}>
           {summary.data?.requests ? (
@@ -447,7 +502,9 @@ export function Usage() {
                         <>
                           <small>目标 · {row.target_v2.id}</small>
                           {row.target_v2.account_ref && <small>账号 · {row.target_v2.account_ref}</small>}
-                          <small title={row.target_v2.revision}>修订 · {row.target_v2.revision.slice(0, 12)}</small>
+                          <small title={row.target_v2.revision}>
+                            修订 · {row.target_v2.revision.slice(0, 12)}
+                          </small>
                         </>
                       )}
                     </span>
@@ -456,9 +513,7 @@ export function Usage() {
                     <Badge status={row.status} />
                   </td>
                   <td>
-                    {row.metrics.length
-                      ? row.metrics.map((m, i) => <QuotaValue metric={m} key={i} />)
-                      : '—'}
+                    {row.metrics.length ? row.metrics.map((m, i) => <QuotaValue metric={m} key={i} />) : '—'}
                   </td>
                 </tr>
               ))}
@@ -467,10 +522,29 @@ export function Usage() {
           <Pages offset={quotaOffset} more={quota.data?.has_more} onChange={setQuotaOffset} />
         </Panel>
       )}
-      <Panel title="请求记录" extra={reprice && entries.some(row => !row.end && row.cost_kind === 'unknown' && row.metadata_v2?.tokens_known !== false) && (
-        <button className="btn small" onClick={() => launch({action: reprice, title:'补齐本页未知费用',
-          input: {...usageFilter, limit: pageSize, offset}, fixed:true})}>补齐本页费用</button>
-      )}>
+      <Panel
+        title="请求记录"
+        extra={
+          reprice &&
+          entries.some(
+            (row) => !row.end && row.cost_kind === 'unknown' && row.metadata_v2?.tokens_known !== false,
+          ) && (
+            <button
+              className="btn small"
+              onClick={() =>
+                launch({
+                  action: reprice,
+                  title: '补齐本页未知费用',
+                  input: { ...usageFilter, limit: pageSize, offset },
+                  fixed: true,
+                })
+              }
+            >
+              补齐本页费用
+            </button>
+          )
+        }
+      >
         <DataState query={history} empty={!entries.length ? '暂无请求记录' : ''}>
           <Table
             columns={[
@@ -494,14 +568,19 @@ export function Usage() {
                   <span className="stack">
                     <strong>{appName(row.app)}</strong>
                     <small>{nodeName(row.node)}</small>
-                    {row.account_alias&&<small>{row.account_alias}</small>}
+                    {row.account_alias && <small>{row.account_alias}</small>}
                   </span>
                 </td>
                 <td>
                   <span className="stack">
                     <strong>{row.model}</strong>
                     <small title={row.provider}>
-                      {[providerName(row.provider), row.effort].filter(Boolean).join(' · ')}
+                      {[
+                        gateway ? gatewayProviderName(row, catalog.data?.providers) : row.provider,
+                        row.effort,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </small>
                     {(row.tier || row.tier_source || gateway) && (
                       <small>
@@ -518,7 +597,9 @@ export function Usage() {
                   )}
                 </td>
                 <td>
-                  {row.metadata_v2?.tokens_known === false ? '未返回计量' : number(row.input) + ' / ' + number(row.output)}
+                  {row.metadata_v2?.tokens_known === false
+                    ? '未返回计量'
+                    : number(row.input) + ' / ' + number(row.output)}
                   {(row.cache_read > 0 || row.cache_write > 0) && (
                     <small className="block">
                       缓存读 / 写 {number(row.cache_read)} / {number(row.cache_write)}
@@ -544,16 +625,39 @@ export function Usage() {
                     </>
                   )}
                 </td>
-                <td>{row.status_code ?? '—'}{row.metadata_v2?.outcome && <small className="block">{translate(row.metadata_v2.outcome)}</small>}</td>
+                <td>
+                  {row.status_code ?? '—'}
+                  {row.metadata_v2?.outcome && (
+                    <small className="block">{translate(row.metadata_v2.outcome)}</small>
+                  )}
+                </td>
               </tr>
             ))}
           </Table>
         </DataState>
         <Pages offset={offset} more={history.data?.has_more} onChange={setOffset} />
       </Panel>
-      {tools==='filters' && supportsFilters && <UsageFilters initial={advanced} rows={entries} nodeName={nodeName}
-        onClose={()=>setTools(undefined)} onApply={fields=>{setSaved({scope:reportScope,fields});setOffset(0);setTools(undefined)}}/>}
-      {tools==='audit' && canAudit && <Reconciliation filter={filter} nodeName={nodeName} canCompare={!!canChoose} onClose={()=>setTools(undefined)}/>}
+      {tools === 'filters' && supportsFilters && (
+        <UsageFilters
+          initial={advanced}
+          rows={entries}
+          nodeName={nodeName}
+          onClose={() => setTools(undefined)}
+          onApply={(fields) => {
+            setSaved({ scope: reportScope, fields })
+            setOffset(0)
+            setTools(undefined)
+          }}
+        />
+      )}
+      {tools === 'audit' && canAudit && (
+        <Reconciliation
+          filter={filter}
+          nodeName={nodeName}
+          canCompare={!!canChoose}
+          onClose={() => setTools(undefined)}
+        />
+      )}
       {detail && <Measurement row={detail} close={() => setDetail(undefined)} />}
     </>
   )

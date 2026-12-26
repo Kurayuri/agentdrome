@@ -727,6 +727,43 @@ fn mixed_deltas_debit_already_measured_units_without_renumbering_the_journal() {
 }
 
 #[test]
+fn repeated_totals_do_not_erase_already_measured_calls() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    let mut other_lane = token(13, 100);
+    other_lane["payload"]["rate_limits"] = json!({"limit_id":"other-lane"});
+    let mut with_last = token(15, 150);
+    with_last["payload"]["info"]["last_token_usage"] =
+        standalone(15, 20)["payload"]["info"]["last_token_usage"].clone();
+    codex_file(
+        base,
+        "repeated",
+        &[
+            json!({"type":"session_meta","payload":{"id":"repeated"}}),
+            token(11, 100),
+            standalone(12, 30),
+            other_lane,
+            token(14, 150),
+            with_last,
+            token(16, 200),
+        ],
+    );
+    let page = scan(base, "codex", None, 10);
+    let rows = page["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[2]["id"], "codex_session:thread-v1:repeated:3");
+    assert_eq!(rows[2]["input"], 16);
+    assert_eq!(rows[0]["id"], "codex_session:thread-v1:repeated:5");
+    assert_eq!(rows[0]["input"], 24);
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["output"].as_u64().unwrap())
+            .sum::<u64>(),
+        100
+    );
+}
+
+#[test]
 fn inconsistent_or_overflowing_intermediate_readings_never_create_charges() {
     let dir = tempdir().unwrap();
     let base = dir.path();

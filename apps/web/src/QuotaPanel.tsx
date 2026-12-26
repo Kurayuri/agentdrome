@@ -232,7 +232,11 @@ function Recent({ report, targets }: { report: QuotaReport; targets: QuotaTarget
               </td>
               <td className="wrap">
                 <span className="stack">
-                  {target?.account_name || ref.account_ref || '—'}
+                  {ref.id === 'native:current' && !ref.pool_ref ? (
+                    <small>采样时的登录，无法核实为同一账号</small>
+                  ) : (
+                    target?.account_name || ref.account_ref || '—'
+                  )}
                   <small>套餐 · {ref.plan ?? '未知'}</small>
                   <small>供应商 · {target?.provider_name || row.provider}</small>
                 </span>

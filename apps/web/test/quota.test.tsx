@@ -126,6 +126,7 @@ it('never refreshes on mount or invalidation and previews only selected referenc
   ]
   const { calls, client, launch, user } = setup(targets)
   const codex = within(await screen.findByRole('region', { name: 'Codex 配额目标' }))
+  expect(await screen.findByText('当前登录，无法核实额度池')).toBeTruthy()
   expect((codex.getByRole('checkbox', { name: '选择 Provider 3' }) as HTMLInputElement).disabled).toBe(true)
   await user.click(codex.getByRole('checkbox', { name: '选择 Provider 1' }))
   await user.click(codex.getByRole('checkbox', { name: '选择 Provider 2' }))

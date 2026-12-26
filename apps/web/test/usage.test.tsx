@@ -65,12 +65,13 @@ function mount(results: Record<string, unknown>, node = home, enhanced = false) 
     launch,
     switchTo,
   }
-  if(enhanced) {
-    for(const row of dashboard.actions.slice(0,2)){
-      Object.assign(row.capability.input_schema.properties!,{account_map:{type:'array'}})
+  if (enhanced) {
+    for (const row of dashboard.actions.slice(0, 2)) {
+      Object.assign(row.capability.input_schema.properties!, { account_map: { type: 'array' } })
     }
-    dashboard.actions.push(action('telemetry.reconcile'),action('telemetry.exclusions'))
+    dashboard.actions.push(action('telemetry.reconcile'), action('telemetry.exclusions'))
   }
+  if ('provider.list' in results) dashboard.actions.push(action('provider.list'))
   render(
     <QueryClientProvider client={client}>
       <Workspace.Provider value={dashboard}>
@@ -97,36 +98,33 @@ it('uses the host deadlines for reads and confirmations', async () => {
 })
 
 it('shows batches paused after a hub change separately from the total', async () => {
-  mount(
-    { 'telemetry.health': { pending: 3, paused: 2, last_error: 'hub_binding_changed' } },
-    peer,
-  )
+  mount({ 'telemetry.health': { pending: 3, paused: 2, last_error: 'hub_binding_changed' } }, peer)
   await screen.findByText('其中 2 批暂停')
   expect(screen.getByText('中心配对已变化')).toBeTruthy()
 })
 
-it.each([
-  {},
-  { last_success: null, last_error: null, has_more: null, remaining: null, deferred: null },
-])('distinguishes a successful quota check from the first session collection (%j)', async (usage) => {
-  const { user, events, launch } = mount(
-    { 'telemetry.health': { pending: 0, last_success: 1717000000, usage } },
-    { ...home, role: 'standalone' },
-  )
-  await screen.findByText('尚未采集用量')
-  expect(screen.queryByText(/最近采集（含配额）/)).toBeNull()
-  await user.selectOptions(screen.getByLabelText('筛选应用'), 'codex')
-  await user.click(await screen.findByRole('button', { name: '查看全部时间' }))
-  await screen.findByText('所选时段暂无用量记录')
-  for (const id of ['telemetry.summary', 'telemetry.history', 'telemetry.quota']) {
-    const input = events.filter((event) => event.capability === id).at(-1)?.input
-    expect(input?.app).toBe('codex')
-    expect(input?.from).toBeUndefined()
-    expect(input?.to).toBeUndefined()
-  }
-  expect(screen.queryByRole('button', { name: '查看全部时间' })).toBeNull()
-  expect(launch).not.toHaveBeenCalled()
-})
+it.each([{}, { last_success: null, last_error: null, has_more: null, remaining: null, deferred: null }])(
+  'distinguishes a successful quota check from the first session collection (%j)',
+  async (usage) => {
+    const { user, events, launch } = mount(
+      { 'telemetry.health': { pending: 0, last_success: 1717000000, usage } },
+      { ...home, role: 'standalone' },
+    )
+    await screen.findByText('尚未采集用量')
+    expect(screen.queryByText(/最近采集（含配额）/)).toBeNull()
+    await user.selectOptions(screen.getByLabelText('筛选应用'), 'codex')
+    await user.click(await screen.findByRole('button', { name: '查看全部时间' }))
+    await screen.findByText('所选时段暂无用量记录')
+    for (const id of ['telemetry.summary', 'telemetry.history', 'telemetry.quota']) {
+      const input = events.filter((event) => event.capability === id).at(-1)?.input
+      expect(input?.app).toBe('codex')
+      expect(input?.from).toBeUndefined()
+      expect(input?.to).toBeUndefined()
+    }
+    expect(screen.queryByRole('button', { name: '查看全部时间' })).toBeNull()
+    expect(launch).not.toHaveBeenCalled()
+  },
+)
 
 it('keeps quota and upload failures separate from usage progress', async () => {
   mount(
@@ -175,6 +173,43 @@ it('filters pending gateway measurements by source even if the ledger is empty',
   expect(screen.queryByText(/请升级中心账本插件/)).toBeNull()
   await user.selectOptions(screen.getByLabelText('筛选来源节点'), home.id)
   expect(screen.queryByText(/网关记录待入账/)).toBeNull()
+})
+
+it('only labels gateway rows with the catalog name for their original provider binding', async () => {
+  const row = {
+    node: peer.id,
+    app: 'codex',
+    at: 1717000000,
+    requests: 1,
+    model: 'served',
+    provider: 'route-id',
+    source: 'gateway',
+    cost_kind: 'unknown',
+    input: 10,
+    output: 4,
+    cache_read: 0,
+    cache_write: 0,
+  }
+  const meta = { provider_ref: 'route-id', provider_revision: '2', account_ref: 'a' }
+  const { user } = mount({
+    'provider.list': {
+      providers: [{ id: 'route-id', name: '当前线路', revision: 2, account_id: 'a', app: 'codex' }],
+    },
+    'telemetry.history': {
+      records: [
+        { ...row, id: 'current', metadata_v2: meta },
+        { ...row, id: 'renamed', metadata_v2: { ...meta, provider_revision: '1' } },
+        { ...row, id: 'changed', metadata_v2: { ...meta, account_ref: 'b' } },
+        { ...row, id: 'other-app', app: 'agy', metadata_v2: meta },
+        { ...row, id: 'legacy' },
+      ],
+    },
+  })
+  await user.click(screen.getByRole('button', { name: '网关实测' }))
+  await screen.findByText('当前线路')
+  expect(screen.getByText('route-id · 修订 1')).toBeTruthy()
+  expect(screen.getAllByText('route-id · 修订 2')).toHaveLength(2)
+  expect(screen.getByText('route-id')).toBeTruthy()
 })
 
 it('keeps the source selector usable after a filter removes all imported nodes', async () => {
@@ -272,101 +307,212 @@ it('keeps legacy selectors and daily pricing fields even without live pairings o
 
 it('shows v2 attribution, both tiers and exact charge components without rounding', async () => {
   const record = {
-    id:'usage-v2', node:home.id, app:'codex', at:1717000000, requests:1, model:'served', provider:'native',
-    source:'codex_session', cost_kind:'estimate', cost_usd:'0.000012', input:10, output:1, cache_read:0, cache_write:0,
-    metadata_v2:{ evidence:'selected', account_ref:'local-account', request_tier:'fast', response_tier:'standard', tokens_known:true },
-    quote_v2:{catalog:'fixture',version:'v27',model:'exact',tier_multiplier:'1',provider_multiplier:'1',
-      rates:{input:'1',output:'2',cache_read:null,cache_write:null},
-      components:{input:'0.00001',output:'0.000002',cache_read:'0',cache_write:'0'}}
+    id: 'usage-v2',
+    node: home.id,
+    app: 'codex',
+    at: 1717000000,
+    requests: 1,
+    model: 'served',
+    provider: 'native',
+    source: 'codex_session',
+    cost_kind: 'estimate',
+    cost_usd: '0.000012',
+    input: 10,
+    output: 1,
+    cache_read: 0,
+    cache_write: 0,
+    metadata_v2: {
+      evidence: 'selected',
+      account_ref: 'local-account',
+      request_tier: 'fast',
+      response_tier: 'standard',
+      tokens_known: true,
+    },
+    quote_v2: {
+      catalog: 'fixture',
+      version: 'v27',
+      model: 'exact',
+      tier_multiplier: '1',
+      provider_multiplier: '1',
+      rates: { input: '1', output: '2', cache_read: null, cache_write: null },
+      components: { input: '0.00001', output: '0.000002', cache_read: '0', cache_write: '0' },
+    },
   }
-  const {user} = mount({'telemetry.history':{records:[record]}})
-  await user.click(await screen.findByRole('button',{name:'计量明细'}))
-  for (const value of ['配置选择，未经客户端核实','local-account','fast','standard','exact','fixture · v27','0.00001','0.000002']) {
+  const { user } = mount({ 'telemetry.history': { records: [record] } })
+  await user.click(await screen.findByRole('button', { name: '计量明细' }))
+  for (const value of [
+    '配置选择，未经客户端核实',
+    'local-account',
+    'fast',
+    'standard',
+    'exact',
+    'fixture · v27',
+    '0.00001',
+    '0.000002',
+  ]) {
     expect(screen.getByText(value)).toBeTruthy()
   }
 })
 
 it('does not present an unmeasured failure as a zero-token or free request', async () => {
   const row = {
-    id:'gateway:missing', node:home.id, app:'codex', at:1717000000, requests:1, model:'served', provider:'native',
-    source:'gateway', cost_kind:'unknown', input:0, output:0, cache_read:0, cache_write:0, status_code:429,
-    metadata_v2:{ tokens_known:false, outcome:'failed', evidence:'unknown' }
+    id: 'gateway:missing',
+    node: home.id,
+    app: 'codex',
+    at: 1717000000,
+    requests: 1,
+    model: 'served',
+    provider: 'native',
+    source: 'gateway',
+    cost_kind: 'unknown',
+    input: 0,
+    output: 0,
+    cache_read: 0,
+    cache_write: 0,
+    status_code: 429,
+    metadata_v2: { tokens_known: false, outcome: 'failed', evidence: 'unknown' },
   }
-  mount({'telemetry.history':{records:[row]}, 'telemetry.summary':{
-    ...row,groups:[row],unknown_requests:1,unknown_token_requests:1,
-  }})
+  mount({
+    'telemetry.history': { records: [row] },
+    'telemetry.summary': {
+      ...row,
+      groups: [row],
+      unknown_requests: 1,
+      unknown_token_requests: 1,
+    },
+  })
   expect(await screen.findByText('未返回计量')).toBeTruthy()
   expect(screen.queryByText('0 / 0')).toBeNull()
   expect(screen.queryByText('$0.00')).toBeNull()
 })
 
-it('sends explicit account aliases to both usage queries, leaving the source evidence unchanged',async()=>{
-  const row={id:'mapped',node:'h',app:'codex',at:1717000000,model:'demo',provider:'p',requests:1,
-    cost_kind:'unknown',source:'codex_session',input:2,output:1,cache_read:0,cache_write:0,
-    metadata_v2:{account_ref:'account01',evidence:'verified'}}
-  const {user,events}=mount({'telemetry.history':{records:[row]}}, home, true)
-  await screen.findByRole('button',{name:'计量明细'})
-  await user.click(screen.getByRole('button',{name:'筛选与账号映射'}))
-  await user.selectOptions(screen.getByLabelText('从本页添加'),screen.getByRole('option',{name:/account01/}))
-  await user.type(screen.getByLabelText('分组别名'),'primary')
-  await user.selectOptions(screen.getByLabelText('仅统计指定别名'),'primary')
-  await user.type(screen.getByLabelText('服务档位'),'priority')
-  await user.click(screen.getByRole('button',{name:'应用筛选'}))
-  await screen.findByRole('button',{name:/已应用/})
-  for (const op of ['telemetry.summary','telemetry.history']){
-    const input=events.filter(e=>e.capability===op).at(-1)?.input
-    expect(input?.account_map).toEqual([{node:'h',app:'codex',account_ref:'account01',alias:'primary'}])
+it('sends explicit account aliases to both usage queries, leaving the source evidence unchanged', async () => {
+  const row = {
+    id: 'mapped',
+    node: 'h',
+    app: 'codex',
+    at: 1717000000,
+    model: 'demo',
+    provider: 'p',
+    requests: 1,
+    cost_kind: 'unknown',
+    source: 'codex_session',
+    input: 2,
+    output: 1,
+    cache_read: 0,
+    cache_write: 0,
+    metadata_v2: { account_ref: 'account01', evidence: 'verified' },
+  }
+  const { user, events } = mount({ 'telemetry.history': { records: [row] } }, home, true)
+  await screen.findByRole('button', { name: '计量明细' })
+  await user.click(screen.getByRole('button', { name: '筛选与账号映射' }))
+  await user.selectOptions(
+    screen.getByLabelText('从本页添加'),
+    screen.getByRole('option', { name: /account01/ }),
+  )
+  await user.type(screen.getByLabelText('分组别名'), 'primary')
+  await user.selectOptions(screen.getByLabelText('仅统计指定别名'), 'primary')
+  await user.type(screen.getByLabelText('服务档位'), 'priority')
+  await user.click(screen.getByRole('button', { name: '应用筛选' }))
+  await screen.findByRole('button', { name: /已应用/ })
+  for (const op of ['telemetry.summary', 'telemetry.history']) {
+    const input = events.filter((e) => e.capability === op).at(-1)?.input
+    expect(input?.account_map).toEqual([
+      { node: 'h', app: 'codex', account_ref: 'account01', alias: 'primary' },
+    ])
     expect(input?.tier).toBe('priority')
     expect(input?.account_alias).toBe('primary')
   }
-  expect(events.filter(e=>e.capability==='telemetry.quota').at(-1)?.input.tier).toBeUndefined()
-  expect(row.metadata_v2).toEqual({account_ref:'account01',evidence:'verified'})
+  expect(events.filter((e) => e.capability === 'telemetry.quota').at(-1)?.input.tier).toBeUndefined()
+  expect(row.metadata_v2).toEqual({ account_ref: 'account01', evidence: 'verified' })
 })
 
-it('only reads reconciliation on demand and distinguishes a missing measure from a token difference',async()=>{
-  const point={id:'S01',at:1717000000,model:'demo',tokens:[3,4,1,0]}
-  const {user,events}=mount({
-    'telemetry.reconcile':{counts:{linked:1,ambiguous:0,sessions_only:1,gateway_only:0,no_session_id:7,no_gateway_id:9},
-      pairs:[{app:'codex',node:'h',request_id:'response:abc',status:'unmeasured',sessions:point,gateway:{...point,id:'G01',tokens:null}}]},
-    'telemetry.exclusions':{items:[{reason:'covered_by_day',excluded:{...point,node:'z',app:'agy',requests:1},
-      witness:{...point,id:'day',node:'z',app:'agy',requests:4}}]}
-  },home,true)
-  expect(events.some(e=>e.capability==='telemetry.reconcile')).toBe(false)
-  await user.click(screen.getByRole('button',{name:'核账与排除原因'}))
+it('only reads reconciliation on demand and distinguishes a missing measure from a token difference', async () => {
+  const point = { id: 'S01', at: 1717000000, model: 'demo', tokens: [3, 4, 1, 0] }
+  const { user, events } = mount(
+    {
+      'telemetry.reconcile': {
+        counts: {
+          linked: 1,
+          ambiguous: 0,
+          sessions_only: 1,
+          gateway_only: 0,
+          no_session_id: 7,
+          no_gateway_id: 9,
+        },
+        pairs: [
+          {
+            app: 'codex',
+            node: 'h',
+            request_id: 'response:abc',
+            status: 'unmeasured',
+            sessions: point,
+            gateway: { ...point, id: 'G01', tokens: null },
+          },
+        ],
+      },
+      'telemetry.exclusions': {
+        items: [
+          {
+            reason: 'covered_by_day',
+            excluded: { ...point, node: 'z', app: 'agy', requests: 1 },
+            witness: { ...point, id: 'day', node: 'z', app: 'agy', requests: 4 },
+          },
+        ],
+      },
+    },
+    home,
+    true,
+  )
+  expect(events.some((e) => e.capability === 'telemetry.reconcile')).toBe(false)
+  await user.click(screen.getByRole('button', { name: '核账与排除原因' }))
   await screen.findByText('缺少计量')
   expect(screen.getByText('未返回计量')).toBeTruthy()
   expect(screen.getByText('3 / 4 / 1 / 0')).toBeTruthy()
-  expect(events.some(e=>e.capability==='telemetry.exclusions')).toBe(false)
-  await user.click(screen.getByRole('button',{name:'旧账排除原因'}))
+  expect(events.some((e) => e.capability === 'telemetry.exclusions')).toBe(false)
+  await user.click(screen.getByRole('button', { name: '旧账排除原因' }))
   expect(await screen.findByText('已包含在日汇总中')).toBeTruthy()
   expect(screen.getByText('day')).toBeTruthy()
-  expect(events.find(e=>e.capability==='telemetry.reconcile')?.input.channel).toBeUndefined()
+  expect(events.find((e) => e.capability === 'telemetry.reconcile')?.input.channel).toBeUndefined()
 })
 
 it('shows interrupted scans, pending generations and the last committed coverage', async () => {
-  const {launch,user} = mount({'telemetry.health':{
-    pending:1, usage_available:true, quota_available:false,
-    usage:{interrupted:true, rescan_required:true, coverage:'partial', managed_profiles:3}
-  }})
+  const { launch, user } = mount({
+    'telemetry.health': {
+      pending: 1,
+      usage_available: true,
+      quota_available: false,
+      usage: { interrupted: true, rescan_required: true, coverage: 'partial', managed_profiles: 3 },
+    },
+  })
   await screen.findByText(/上次扫描可能中断/)
   expect(screen.getByText(/部分受管目录未能采集 · 3 个受管目录/)).toBeTruthy()
   expect(screen.getByText(/来源或代际已变化/)).toBeTruthy()
-  await user.click(screen.getByRole('button',{name:'同步 Codex'}))
-  expect(launch).toHaveBeenCalledWith(expect.objectContaining({fixed:true,input:{usage:true,quota:false}}))
+  await user.click(screen.getByRole('button', { name: '同步 Codex' }))
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({ fixed: true, input: { usage: true, quota: false } }),
+  )
 })
 
-it('requires explicit quota-only confirmation and never requests unsupported scans',async()=>{
-  const {user,launch,events} = mount({'telemetry.health':{
-    pending:0,usage_available:false,quota_available:true,usage:{}
-  }})
+it('requires explicit quota-only confirmation and never requests unsupported scans', async () => {
+  const { user, launch, events } = mount({
+    'telemetry.health': {
+      pending: 0,
+      usage_available: false,
+      quota_available: true,
+      usage: {},
+    },
+  })
   await screen.findByText('当前无用量来源')
-  expect(events.some(e=>e.capability==='telemetry.sync')).toBe(false)
-  await user.click(screen.getByRole('button',{name:'查询配额 Codex'}))
-  expect(launch).toHaveBeenCalledWith(expect.objectContaining({fixed:true,input:{usage:false,quota:true}}))
+  expect(events.some((e) => e.capability === 'telemetry.sync')).toBe(false)
+  await user.click(screen.getByRole('button', { name: '查询配额 Codex' }))
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({ fixed: true, input: { usage: false, quota: true } }),
+  )
 })
 
-it('keeps the outbox visible without an active collector',async()=>{
-  mount({'telemetry.health':{pending:3, paused:1,usage_available:false,quota_available:false}})
+it('keeps the outbox visible without an active collector', async () => {
+  mount({ 'telemetry.health': { pending: 3, paused: 1, usage_available: false, quota_available: false } })
   await screen.findByText('其中 1 批暂停')
-  expect(screen.queryByRole('button',{name:'同步 Codex'})).toBeNull()
+  expect(screen.queryByRole('button', { name: '同步 Codex' })).toBeNull()
 })

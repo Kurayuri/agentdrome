@@ -10,6 +10,8 @@ pub(super) struct Frames {
     buffer: Vec<u8>,
     event: Vec<u8>,
     overflow: bool,
+    after_cr: bool,
+    pub(super) event_type: Option<&'static str>,
 }
 
 impl Meter {
@@ -28,14 +30,25 @@ impl Meter {
             }
         }
         self.frames.overflow = false;
+        self.frames.event_type = None;
         self.frames.event.clear();
     }
 
     fn line(&mut self) {
         let frames = &mut self.frames;
-        let line = frames.buffer.strip_suffix(b"\r").unwrap_or(&frames.buffer);
+        let line = &frames.buffer[..];
         if line.is_empty() {
             self.end_event();
+        } else if let Some(kind) = line.strip_prefix(b"event:") {
+            // Only retain protocol labels, never free-form event text.
+            frames.event_type = match kind.trim_ascii() {
+                b"response.completed" => Some("response.completed"),
+                b"response.failed" => Some("response.failed"),
+                b"response.incomplete" => Some("response.incomplete"),
+                b"response.cancelled" | b"response.canceled" => Some("response.cancelled"),
+                b"error" => Some("error"),
+                _ => None,
+            };
         } else if let Some(data) = line.strip_prefix(b"data:") {
             if frames.event.len() + data.len() >= LIMIT {
                 frames.overflow = true;
@@ -58,8 +71,18 @@ impl Meter {
             }
             return;
         }
-        for fragment in bytes.split_inclusive(|b| *b == b'\n') {
-            let data = fragment.strip_suffix(b"\n").unwrap_or(fragment);
+        for fragment in bytes.split_inclusive(|b| matches!(b, b'\n' | b'\r')) {
+            // CR itself terminates a line. Its optional LF can arrive in the
+            // next transport fragment; it must not create a blank event.
+            if self.frames.after_cr && fragment == b"\n" {
+                self.frames.after_cr = false;
+                continue;
+            }
+            self.frames.after_cr = fragment.ends_with(b"\r");
+            let data = fragment
+                .strip_suffix(b"\n")
+                .or_else(|| fragment.strip_suffix(b"\r"))
+                .unwrap_or(fragment);
             if self.frames.buffer.len() + data.len() > LIMIT {
                 self.frames.overflow = true;
                 // Distinguish an oversized nonempty line from a delimiter.
@@ -88,6 +111,16 @@ impl Meter {
                     }
                 } else {
                     self.observe(&body);
+                    // A compact response can contain output but no explicit
+                    // status or usage. Empty or pending JSON is not success.
+                    if !self.gemini
+                        && self.outcome.is_none()
+                        && body.get("status").is_none()
+                        && body.get("type").is_none()
+                        && body["output"].is_array()
+                    {
+                        self.outcome = Some("success");
+                    }
                 }
             }
             self.first_token_ms = None;

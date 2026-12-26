@@ -53,6 +53,112 @@ fn fragmented_stream_uses_actual_tier_and_ignores_text() {
     }
 }
 #[test]
+fn split_line_endings_and_named_events_preserve_one_response() {
+    for eol in ["\n", "\r\n", "\r"] {
+        for outcome in ["completed", "failed", "cancelled", "incomplete"] {
+            let stream = format!(
+                "event: response.{outcome}{eol}data: {{\"model\":\"actual\",{eol}data: \"usage\":{{\"input_tokens\":6,\"output_tokens\":4}}}}{eol}{eol}"
+            );
+            for size in [1, 2, 3, 15, 32, 200] {
+                let mut m = meter("responses", "v1/responses", &Value::Null);
+                for part in stream.as_bytes().chunks(size) {
+                    m.append(part, true);
+                }
+                assert!(m.terminal());
+                let record = m.finish(200, true);
+                let status = if outcome == "completed" {
+                    "success"
+                } else {
+                    outcome
+                };
+                assert_eq!(record.metadata.unwrap().outcome.as_deref(), Some(status));
+                assert_eq!((record.input, record.output), (6, 4));
+                assert_eq!(record.model, "actual");
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_json_needs_evidence_of_success() {
+    for body in [
+        "",
+        "{}",
+        "null",
+        "not json",
+        "{\"usage\":",
+        r#"{"status":"in_progress","usage":{"input_tokens":5,"output_tokens":1}}"#,
+        r#"{"status":"queued"}"#,
+        r#"{"type":"response.created","response":{"model":"demo"}}"#,
+    ] {
+        let mut m = meter("responses", "v1/responses", &Value::Null);
+        m.append(body.as_bytes(), false);
+        let row = m.finish(200, false);
+        assert_eq!(row.success_count, Some(0));
+        assert!(!row.tokens_known());
+        assert_eq!(row.metadata.unwrap().outcome.as_deref(), Some("incomplete"));
+    }
+    for body in [r#"{"status":"completed"}"#, r#"{"output":[]}"#] {
+        let mut m = meter("responses", "v1/responses", &Value::Null);
+        m.append(body.as_bytes(), false);
+        let row = m.finish(200, false);
+        assert_eq!(row.success_count, Some(1));
+        assert!(!row.tokens_known());
+    }
+}
+
+#[test]
+fn null_breakdowns_cannot_be_priced_as_measured_zeroes() {
+    let raw = json!({"input_tokens":3,"output_tokens":1});
+    assert!(responses(&raw).is_some());
+    for invalid in [
+        Value::Null,
+        json!(""),
+        json!({"cached_tokens":null}),
+        json!({"cache_write_tokens":null}),
+    ] {
+        let mut bad = raw.clone();
+        bad["input_tokens_details"] = invalid;
+        assert!(responses(&bad).is_none());
+    }
+    let gem = json!({"promptTokenCount":5,"candidatesTokenCount":2,"thoughtsTokenCount":1});
+    assert!(gemini(&gem).is_some());
+    for counter in [
+        "cachedContentTokenCount",
+        "toolUsePromptTokenCount",
+        "candidatesTokenCount",
+        "thoughtsTokenCount",
+    ] {
+        let mut bad = gem.clone();
+        bad[counter] = Value::Null;
+        assert!(gemini(&bad).is_none());
+    }
+}
+
+#[test]
+fn http_rejection_preserves_only_explicit_measurements() {
+    for (protocol, body) in [
+        (
+            "responses",
+            json!({"status":"completed","usage":{"input_tokens":4,"output_tokens":2}}),
+        ),
+        (
+            "gemini",
+            json!({"error":{"message":"private"},"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}),
+        ),
+    ] {
+        let mut m = meter(protocol, "v1/models/test:generateContent", &Value::Null);
+        m.append(body.to_string().as_bytes(), false);
+        let row = m.finish(429, false);
+        row.validate().unwrap();
+        assert_eq!(row.success_count, Some(0));
+        assert_eq!((row.input, row.output), (4, 2));
+        assert!(!serde_json::to_string(&row).unwrap().contains("private"));
+        assert_eq!(row.metadata.unwrap().outcome.as_deref(), Some("failed"));
+    }
+}
+
+#[test]
 fn gemini_cumulative_tokens_are_never_summed() {
     let mut meter = meter(
         "gemini",

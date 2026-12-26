@@ -99,7 +99,7 @@ function CollectionForm({ settings, change, busy }: Edit & { settings: Settings 
             <input type="checkbox" name="quota" defaultChecked={settings.saved.quota} />
             <span className="stack">
               联网查询配额
-              <small>使用已绑定的查询能力访问对应服务。关闭后仍能查阅历史观测。</small>
+              <small>默认查询当前原生登录。指定账号和供应商余额需在「用量与配额」单独刷新。</small>
             </span>
           </label>
         </fieldset>
@@ -240,7 +240,9 @@ function Review({
           <>
             <Effective settings={settings} />
             <p>首次开启的任务可立即执行。已有任务保留最近执行记录和退避期限，正在执行的任务仍会完成。</p>
-            {settings.effective.quota && <Notice>此策略会定期联网查询配额。</Notice>}
+            {settings.effective.quota && (
+              <Notice>此策略会定期联网查询配额。默认查询当前原生登录，不会批量刷新指定账号。</Notice>
+            )}
             {local.role === 'node' && <p>已配对节点会向原中心补传计量记录。关闭定时采集不清空待传队列。</p>}
           </>
         )}
