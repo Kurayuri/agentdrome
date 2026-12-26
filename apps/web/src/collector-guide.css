@@ -1,0 +1,18 @@
+.collector-guide { overflow-wrap: anywhere; }
+.collector-guide strong, .collector-guide code { color: var(--ink); }
+.collector-guide summary { margin-top: 6px; font-size: 13px; color: var(--indigo); font-weight: 500; }
+.collector-guide label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px;
+}
+.collector-guide select { max-width: 100%; color: var(--ink); }
+.collector-guide p { margin-top: 9px; max-width: 78ch; }
+.collector-guide dl:not(:empty) {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px;
+  margin-top: 8px; background: #f6f8fb; border-radius: 8px; padding: 12px;
+}
+.collector-guide code { user-select: all; }
+@media (max-width: 480px) {
+  .collector-guide select { width: 100%; }
+  .collector-guide dl:not(:empty) { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .collector-guide dt:not(:first-child) { margin-top: 7px; }
+}
