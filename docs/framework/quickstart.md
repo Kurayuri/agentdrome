@@ -106,6 +106,8 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 「本机设置」还可为当前浏览器开启低额度、授权到期、采集失败和节点离线提示。默认关闭，需浏览器允许，控制台页面关闭后不会在后台推送。读取的是已有状态。
 
+Linux 用户可选用[桌面摘要](desktop.md)。在发行包根目录运行 `./apps/desktop/agentdrome-desktop --once` 核对今天的本机用量和任务状态。有 GTK 3 和托盘宿主时可使用 `--tray` 打开轻量窗口，通知需另行开启。退出窗口不会停止后台采集。
+
 若需检索本机 Codex 会话，请先阅读[会话阅读器](../../plugins/reader/README.md)的范围说明。控制台会话还需要单独的访问码。在运行控制台的节点使用 `"$AD" reader allow --minutes 15 --apply` 签发，使用结束后执行 `"$AD" reader revoke --apply`。导出的 JSON 含明文对话，请单独保护。
 
 需要保留分支关系和原始日志时，先关闭写入客户端，再按[本机离线会话迁移](../../plugins/session-migration/README.md)备份、核实和恢复。新目录中的原生客户端需要独立登录。只有在本机交互终端预演并确认 `session-resume` 才会启动选定会话。归档可能含敏感的工具输出，应按原始日志保管。
