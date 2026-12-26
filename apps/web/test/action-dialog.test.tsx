@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ActionDialog } from '../src/ActionDialog'
@@ -87,6 +87,31 @@ it('checks the selected plugin before preview and stops a stale confirmation', a
   refresh([{ ...save, plugin: 'replacement' }])
   expect(screen.queryByRole('button', { name: '确认执行' })).toBeNull()
   expect(calls).toHaveLength(1)
+})
+
+it('preserves draft input when a snapshot changes only the property order', async () => {
+  const action = structuredClone(save)
+  action.capability.input_schema.properties!.rate = { type: 'number' }
+  const { user, refresh } = open({ action })
+  await user.type(screen.getByRole('textbox'), 'draft')
+  const fresh = structuredClone(action)
+  const fields = fresh.capability.input_schema.properties!
+  fresh.capability.input_schema.properties = { rate: fields.rate, model: fields.model }
+  refresh([fresh])
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('draft')
+})
+
+it('never restores confirmation after a late preview for a retired binding', async () => {
+  const { user, fetch, refresh } = open()
+  let finish!: (reply: Response) => void
+  fetch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  await user.click(button('预览操作'))
+  refresh([{ ...save, plugin: 'replacement' }])
+  refresh()
+  finish(preview())
+  await waitFor(() => expect((button('关闭') as HTMLButtonElement).disabled).toBe(false))
+  expect(screen.queryByRole('button', { name: '确认执行' })).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(1)
 })
 
 it.each(['old', 'remote', 'host', 'local'])('keeps %s preview and confirmation envelopes distinct', async (kind) => {
