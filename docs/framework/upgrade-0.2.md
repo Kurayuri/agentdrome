@@ -4,10 +4,13 @@
 
 ## 升级前记录
 
-1. 在各机器查清现有服务使用的系统用户、数据目录、端口、环境变量和插件目录。分别用旧 CLI 记录 `status`、`pair list`、`plugin list`、`capabilities` 和 `invoke telemetry.summary`。在有中心的节点另查 `invoke telemetry.health --app codex` 和 `--app agy`。把结果保存在私有目录，记下原中心 ID、证书指纹、待传量、请求数、四项 Token、未知费用数与已有金额。
-2. 先退出代理客户端并停止采集、导入及其他写入者。前台服务按 Ctrl+C，用户服务按原部署方式停机（由 Agentdrome 安装的单元可用 `service stop --apply`）。Linux 可使用[停机加密备份与恢复](node-recovery.md)。对完整状态目录做一致备份，保留所有者、权限、SQLite WAL 和其他旁文件，另存 `AGENTDROME_VAULT_KEY_FILE` 指向的密钥。单独保护原生配置和会话日志，不要只复制主数据库或把备份放入 Web 目录。
-3. 在不接入原网络、不启动客户端的隔离环境中，用备份副本试读。用 `--home` 指向副本，逐项对比上一步结果。不要同时上线使用相同节点身份的两个副本。`--home` 仅控制 Agentdrome 数据，不会改变已有原生客户端的默认目录。
-4. 核对[发行包和内层文件校验值](quickstart.md#1-准备可执行程序)。旧服务尚在运行时，新 CLI 会把调用交给旧服务。切换前确认终端和服务使用的是同一套程序。
+使用新版工具前，先核对[发行包和内层文件校验值](quickstart.md#1-准备可执行程序)。旧服务尚在运行时，新 CLI 会把常规查询交给旧服务。切换后请确认终端和服务使用的是同一套程序。
+
+1. 在各机器查清现有服务使用的系统用户、数据目录、端口、环境变量和插件目录。服务运行时用旧 CLI 记录 `status`、`nodes`、`plugin list`、`capabilities` 和 `invoke telemetry.summary`。在有中心的节点另查 `invoke telemetry.health --app codex` 和 `invoke telemetry.health --app agy`。把结果保存在私有目录，记下原中心 ID、待传量、请求数、四项 Token、未知费用数与已有金额。
+2. 退出代理客户端并停止采集、导入及其他写入者。前台服务按 Ctrl+C，用户服务按原部署方式停机。0.1.1 不提供 `service` 子命令。旧版 `pair list` 和 `pair export` 都要求本机服务已停止。
+3. 用配对时独立留存的可信记录核对中心 ID 和证书指纹。`nodes` 不显示证书指纹。可在中心停机后用原 CLI 执行 `pair export /path/to/private/hub-public.json`，将示例路径换成私有目录中尚不存在的文件。核对命令输出的本机 ID 和指纹，无需重新配对。
+4. 在 Linux 上可用新版 CLI 做[停机加密备份与恢复](node-recovery.md)。对完整状态目录做一致备份，保留所有者、权限、SQLite WAL 和其他旁文件，另存 `AGENTDROME_VAULT_KEY_FILE` 指向的密钥。单独保护原生配置和会话日志，不要只复制主数据库或把备份放入 Web 目录。
+5. 在不接入原网络、不启动客户端的隔离环境中，用备份副本试读。用 `--home` 指向副本，逐项对比停机前的记录。不要同时上线使用相同节点身份的两个副本。`--home` 仅控制 Agentdrome 数据，不会改变已有原生客户端的默认目录。
 
 Linux 上保留 `data/codex`、`data/antigravity` 原生目录和现有受管实现的完整数据。各受管客户端主目录必须属于运行用户、无符号链接、组和其他用户无访问权限（通常 `0700`）。目录身份、项目路径或 Codex 配置补丁中的助手路径改变后可能需要重新核实。已发布的 `managed-store` 代际必须保留 `instances.json`，即使列表为空。缺失时核对完整备份，勿手工补空表或只恢复平铺文件。详见[受管选择迁移](managed-transfer.md)。
 
@@ -15,17 +18,19 @@ Linux 上保留 `data/codex`、`data/antigravity` 原生目录和现有受管实
 
 使用本项目安装的 Linux 用户服务时，可按[分批升级步骤](node-rollout.md)在目标节点本机逐台切换和回退。下文保留手动切换办法。可在[服务健康和升级记录](node-health.md)中核对本机与已配对节点的当前版本、最后一次观测和近期批次结果。
 
-先更新中心的宿主和账本。保留原来的 `--home`、`--port`、`--peer-listen` 和外置密钥设置。恢复前台 `serve`，或核对服务单元中的可执行路径后按原方式启动。由 Agentdrome 安装的单元使用 `service start --apply`。确认 `plugin doctor`、`capabilities` 和账本查询正常，再升级一台节点。以下命令只读本机状态与历史，`AD` 为新程序的绝对路径。
+先更新中心的宿主和账本。保留原来的 `--home`、`--port`、`--peer-listen` 和外置密钥设置。恢复前台 `serve`，或核对服务单元中的可执行路径后按原方式启动。由 Agentdrome 安装的单元使用 `service start --apply`。确认 `plugin doctor`、`capabilities` 和账本查询正常，再升级一台节点。用以下命令核对本机状态与历史，`AD` 为新程序的绝对路径。
 
 ```sh
 "$AD" plugin doctor
+"$AD" capabilities
 "$AD" collection status
-"$AD" fleet
 "$AD" invoke telemetry.health --app codex --input '{"diagnostics":true}'
 "$AD" invoke telemetry.summary --input '{"channel":"sessions"}'
 "$AD" invoke telemetry.summary --input '{"channel":"gateway"}'
 "$AD" quota status
 ```
+
+需要核对在线节点时，在中心另外运行 `"$AD" fleet`。它会向在线节点请求快照，按授权查询进程和登录状态，并在本机更新观测缓存。离线节点只显示历史，核对时请留意观测时间。
 
 - 进程协议仍使用 v1。新版账本也能读取旧记录，v1 投递保留原始摘要。含新归属、分项报价或目标引用的 v2 投递，要求中心明确支持该版本，且应答须匹配批次、摘要和条数。看到 `upgrade_hub` 时保留队列，升级接收端后再查。旧中心接入测试不能代替所有插件组合的互操作验证。
 - 新建目录采用离线 LiteLLM 目录，旧目录继续使用原价目表和显式绑定。要更换，先[比较价目表和补价范围](../../plugins/pricing/README.md)。仅有价目表变化时，迁入或重扫不会替已入账的记录重新报价。
@@ -48,7 +53,7 @@ Linux 上保留 `data/codex`、`data/antigravity` 原生目录和现有受管实
 
 [本机代理](local-proxy.md)默认关闭，单供应商始终固定。多供应商配置默认采用 `routing-fixed`，升级保留既有绑定。按应用检查 `"$AD" proxy status codex` 和 `"$AD" proxy status agy`，候选或实现修订变化时重新确认。重启使内存中的旧会话失效，需重启代理客户端。停用后可直接普通启动。
 
-新宿主首次有效选路时将两个应用遗留的尝试记为未知，可查 `proxy history`。调用方首次预留时独立记录未知并释放旧并发，可查 `caller.audit`。此前仅查询状态可能仍看到进行中记录。重启不退还已预留的 UTC 当日次数，不会续发请求。请先核对上游是否已计费。
+新宿主首次有效选路时将两个应用遗留的尝试记为未知。分别用 `"$AD" proxy history codex` 和 `"$AD" proxy history agy` 核对。调用方首次预留时独立记录未知并释放旧并发，按[调用方审计示例](local-proxy.md)用 `invoke caller.audit` 查询。此前仅查询状态可能仍看到进行中记录。重启不退还已预留的 UTC 当日次数，不会续发请求。请先核对上游是否已计费。
 
 ## 账本备份和回退
 

@@ -19,7 +19,8 @@ Rust 宿主与独立进程插件在 Linux 上管理 Codex 与 Antigravity。各�
 ```
 
 构建需要 Rust 1.90+、C/C++ 工具链、CMake、Python 3.10+、Node.js 22.12+ 或 24 及 npm。
-默认数据目录是 `~/.local/state/agentdrome`，可用 `--home` 指定。首次体验请先看
+Linux 数据目录依次采用 `--home`、`AGENTDROME_HOME`、绝对路径 `$XDG_STATE_HOME` 下的 `agentdrome`，
+最后回退到 `~/.local/state/agentdrome`。运行 `agentdrome platform --json` 可在初始化前[核对目录](docs/framework/platforms.md)。首次体验请先看
 [快速开始与设备配对](docs/framework/quickstart.md)。控制台链接含私有访问令牌。
 
 首次查看本地统计，在「用量与配额」分别同步 Codex 和 Antigravity，预览后确认。
