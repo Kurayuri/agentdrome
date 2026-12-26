@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use uuid::Uuid;
 
-const FOLDER: &str = "selection-history";
+pub(crate) const FOLDER: &str = "selection-history";
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -32,8 +32,8 @@ impl Change {
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Backup {
-    id: Uuid,
+pub(crate) struct Backup {
+    pub(crate) id: Uuid,
     at_micros: i64,
     app: String,
     selection: Change,
@@ -41,7 +41,25 @@ struct Backup {
 }
 
 impl Backup {
-    fn read(dir: &Path, id: Uuid, app: &str) -> Result<Self> {
+    pub(crate) fn validate(
+        &self,
+        app: &str,
+        patch: impl FnOnce(&Value) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(self.app == app && self.at_micros >= 0, "受管备份来源无效");
+        for item in [&self.selection.before, &self.selection.after]
+            .into_iter()
+            .flatten()
+        {
+            item.validate()?;
+        }
+        if let Some(details) = &self.details {
+            patch(details)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read(dir: &Path, id: Uuid, app: &str) -> Result<Self> {
         let folder = dir.join(FOLDER);
         ensure!(folder.canonicalize()? == folder, "备份目录无效");
         let file = folder.join(format!("{id}.json"));
@@ -59,7 +77,7 @@ impl Backup {
 
 pub fn history(ctx: &Context, call: &Call) -> Result<Value> {
     ensure!(call.instance == "default", "请选择默认实例");
-    let dir = ctx.data_dir();
+    let dir = &crate::managed::state(ctx.data_dir())?;
     let active = Binding::read(dir)?;
     let folder = dir.join(FOLDER);
     let mut backups = Vec::new();
@@ -88,7 +106,7 @@ pub fn history(ctx: &Context, call: &Call) -> Result<Value> {
 }
 
 pub fn describe(ctx: &Context, plan: &mut Value, next: Option<&Provider>) -> Result<()> {
-    plan["selection"] = json!(Change::read(ctx.data_dir(), next)?);
+    plan["selection"] = json!(Change::read(&crate::managed::state(ctx.data_dir())?, next)?);
     Ok(())
 }
 
@@ -103,7 +121,7 @@ pub fn save(
         call.phase == Phase::Apply && call.preview.as_ref() == Some(plan),
         "选择或供应商已改变，请重新预览"
     );
-    let dir = ctx.data_dir();
+    let dir = &crate::managed::state(ctx.data_dir())?;
     let selection = Change::read(dir, next)?;
     ensure!(
         plan["selection"] == json!(selection),
@@ -134,8 +152,9 @@ impl Rollback {
     pub fn load(ctx: &mut Context, call: &Call) -> Result<Self> {
         ensure!(call.instance == "default", "请选择默认实例");
         let id = Uuid::parse_str(call.input["id"].as_str().context("缺少备份 ID")?)?;
-        let saved = Backup::read(ctx.data_dir(), id, &call.app)?;
-        let active = Binding::read(ctx.data_dir())?;
+        let dir = crate::managed::state(ctx.data_dir())?;
+        let saved = Backup::read(&dir, id, &call.app)?;
+        let active = Binding::read(&dir)?;
         ensure!(
             active == saved.selection.after,
             "受管选择已改变，不能覆盖后续变更"

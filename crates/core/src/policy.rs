@@ -29,6 +29,12 @@ impl Group {
     }
 }
 
+pub(crate) struct DefaultBinding {
+    pub initial: &'static str,
+    pub members: &'static [&'static str],
+    pub application: Option<&'static str>,
+}
+
 /// Private calls need a host grant as well as a declared dependency.
 /// Policies are provided by the application composition root.
 #[derive(Default)]
@@ -39,12 +45,13 @@ pub struct Grants {
     pub(crate) suites: &'static [crate::registry::Suite],
     pub(crate) groups: Vec<Group>,
     pub(crate) reviews: Vec<(&'static str, &'static str)>,
-    pub(crate) defaults: Vec<(&'static str, &'static [&'static str])>,
+    pub(crate) defaults: Vec<DefaultBinding>,
     pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
     parallel: Vec<(&'static str, &'static str, usize)>,
     pub(crate) calls: Vec<(String, String)>,
     environment: Vec<(&'static str, &'static str)>,
     pub(crate) owners: Vec<(&'static str, Vec<&'static str>)>,
+    pub(crate) builtin_only: std::collections::BTreeMap<&'static str, &'static str>,
 }
 impl Grants {
     /// A target has durable local data owned by this entire implementation.
@@ -91,7 +98,26 @@ impl Grants {
     /// Seed one ordinary binding per member of a group on first discovery.
     /// Explicit choices, including a later unbind, always take precedence.
     pub fn default_group(mut self, initial: &'static str, group: &'static [&'static str]) -> Self {
-        self.defaults.push((initial, group));
+        self.defaults.push(DefaultBinding {
+            initial,
+            members: group,
+            application: None,
+        });
+        self
+    }
+    /// Seed independently per application. Upgrades preserve previously
+    /// selected implementations, including older wildcard bindings.
+    pub fn default_application_group(
+        mut self,
+        initial: &'static str,
+        members: &'static [&'static str],
+        application: &'static str,
+    ) -> Self {
+        self.defaults.push(DefaultBinding {
+            initial,
+            members,
+            application: Some(application),
+        });
         self
     }
     /// A stateful family is bound atomically, including optional operations.
@@ -99,6 +125,12 @@ impl Grants {
     pub fn own(mut self, initial: &'static str, ids: &[&'static str]) -> Self {
         self.owners.push((initial, ids.to_vec()));
         self
+    }
+    /// Host admission must be decided by a known bundled implementation.
+    /// Preserve legacy bindings for diagnosis, but never trust another owner.
+    pub fn builtin_only(mut self, owner: &'static str, ids: &[&'static str]) -> Self {
+        self.builtin_only.extend(ids.iter().map(|&id| (id, owner)));
+        self.own(owner, ids)
     }
     pub fn inherit(mut self, names: &[&'static str]) -> Self {
         self.environment

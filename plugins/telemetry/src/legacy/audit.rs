@@ -47,6 +47,7 @@ pub(super) fn evidence(entry: &Entry) -> Value {
             "latency_ms":u.latency_ms,"first_token_ms":u.first_token_ms,
             "avg_latency_ms":u.avg_latency_ms,"success_count":u.success_count
         }),
+        Metric::Retired(m) => json!({"day":m.day,"retired":true}),
         Metric::Quota(q) => json!({"at":q.at,"provider":q.provider,"status":q.status,
             "windows":q.metrics.len(),"sample":q.metrics.first()}),
     };

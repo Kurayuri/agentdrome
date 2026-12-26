@@ -13,6 +13,7 @@ const BUNDLED: &[&str] = &[
     "providers",
     "presets",
     "models",
+    "routing-fixed",
     #[cfg(target_os = "linux")]
     "codex",
     #[cfg(target_os = "linux")]
@@ -22,6 +23,7 @@ const BUNDLED: &[&str] = &[
     "usage",
     "quota",
     "balance",
+    "callers",
     "telemetry",
     "analysis",
     "display",
@@ -49,6 +51,7 @@ pub const LEDGER_OPTIONAL: &[&str] = &[
     "telemetry.backup",
     "telemetry.backups",
     "telemetry.recover",
+    "telemetry.maintain",
 ];
 
 pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
@@ -105,10 +108,35 @@ pub const SYNC: &[&str] = &[
 ];
 
 pub const PRICING: &[&str] = &["pricing.list", "pricing.save", "pricing.quote"];
+pub const MANAGED: &[&str] = &[
+    "provider.activate",
+    "provider.deactivate",
+    "provider.selection",
+    "provider.rollback",
+    "instance.list",
+    "instance.save",
+    "instance.remove",
+    "runtime.launch",
+    "runtime.transcripts",
+];
+
+const CALLERS: &[&str] = &[
+    "caller.list",
+    "caller.save",
+    "caller.revoke",
+    "caller.audit",
+    "caller.check",
+    "caller.reserve",
+    "caller.finish",
+];
 
 pub fn grants(new_home: bool) -> Grants {
     state::policy(Grants::default())
         .suites(suites::SUITES)
+        .builtin_only("callers", CALLERS)
+        .serialized_service("caller.check")
+        .serialized_service("caller.reserve")
+        .serialized_service("caller.finish")
         .own("telemetry", &[LEDGER, LEDGER_OPTIONAL].concat())
         .global_group(&[
             "account.list",
@@ -122,21 +150,14 @@ pub fn grants(new_home: bool) -> Grants {
             "assignment.history",
         ])
         .global_group(PROVIDERS)
-        .group(&[
-            "provider.activate",
-            "provider.deactivate",
-            "provider.selection",
-            "provider.rollback",
-            "instance.list",
-            "instance.save",
-            "instance.remove",
-            "runtime.launch",
-            "runtime.transcripts",
-        ])
+        .group(MANAGED)
         .serialized_service("runtime.launch")
         .target_owner("runtime.launch", "codex", "codex")
         .target_owner("runtime.launch", "agy", "antigravity")
         .application_group(&["account.suggest"])
+        .application_group(&["routing.select"])
+        .default_application_group("routing-fixed", &["routing.select"], "codex")
+        .default_application_group("routing-fixed", &["routing.select"], "agy")
         .application_group(&["quota.targets", "quota.query"])
         .application_group(SYNC)
         .global_group(&["display.resolve"])
@@ -170,19 +191,22 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("accounts", "provider.references")
         .allow("gateway", "provider.resolve")
         .allow("gateway", "proxy.resolve")
+        .builtin_only("gateway", &["gateway.validate"])
+        .serialized_service("gateway.validate")
         .allow("proxy", "routing.select")
         .serialized_service("proxy.dispatch")
         .serialized_service("proxy.finish")
-        .group(&[
-            "proxy.configure",
-            "proxy.status",
-            "proxy.resolve",
-            "proxy.history",
-            "proxy.dispatch",
-            "proxy.finish",
-        ])
-        .target_owner("proxy.configure", "codex", "proxy")
-        .target_owner("proxy.configure", "agy", "proxy")
+        .builtin_only(
+            "proxy",
+            &[
+                "proxy.configure",
+                "proxy.status",
+                "proxy.resolve",
+                "proxy.history",
+                "proxy.dispatch",
+                "proxy.finish",
+            ],
+        )
         .application_group(&["gateway.local.responses"])
         .application_group(&["gateway.local.gemini"])
         .application_group(&["gateway.local.chat"])

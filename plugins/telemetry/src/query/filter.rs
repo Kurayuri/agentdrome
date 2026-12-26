@@ -106,6 +106,7 @@ impl Filter {
         let account = match &entry.metric {
             Metric::Usage(u) => u.metadata.as_ref()?.account_ref.as_deref()?,
             Metric::Quota(q) => q.target.as_ref()?.account_ref.as_deref()?,
+            Metric::Retired(_) => return None,
         };
         self.account_map
             .iter()

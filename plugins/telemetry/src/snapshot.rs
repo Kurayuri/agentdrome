@@ -1,6 +1,7 @@
 //! Portable, ordered snapshot pages. A source generation change invalidates
 //! outstanding cursors. The target remains queryable until the final commit.
 use super::ledger::{Entry, Metric, stamp};
+use crate::retention;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,9 @@ use sha2::{Digest, Sha256};
 fn schema(db: &Connection) -> Result<u16> {
     // Inspect the entire snapshot, not just the first page. v1 databases
     // opened read-only do not need a schema migration to export.
+    if retention::present(db)? {
+        return Ok(3);
+    }
     Ok(db.query_row(
         r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM entries WHERE
         instr(body, '"metadata_v2":') OR instr(body, '"quote_v2":') OR instr(body, '"target_v2":')
@@ -72,7 +76,7 @@ impl Page {
     }
     fn check(&self) -> Result<()> {
         ensure!(
-            matches!(self.schema, 1 | 2)
+            matches!(self.schema, 1..=3)
                 && self.snapshot.len() == 32
                 && self.snapshot.bytes().all(|b| b.is_ascii_hexdigit()),
             "unsupported or invalid snapshot"
@@ -103,10 +107,15 @@ impl Page {
         );
         for row in &self.rows {
             row.validate()?;
+            ensure!(
+                self.schema == 3 || row.rank < retention::RANK,
+                "retained rows require schema 3"
+            );
             if self.schema == 1 {
                 let v1 = match &row.metric {
                     Metric::Usage(u) => u.metadata.is_none() && u.quote.is_none(),
                     Metric::Quota(q) => q.target.is_none(),
+                    Metric::Retired(_) => false,
                 };
                 ensure!(v1, "v2 extensions inside v1 snapshot");
             }
@@ -119,6 +128,9 @@ pub fn export(db: &Connection, input: Value) -> Result<Value> {
     let Request { cursor, limit } = serde_json::from_value(input)?;
     let limit = limit.unwrap_or(50);
     ensure!((1..=500).contains(&limit), "limit must be 1..500");
+    if cursor.is_none() {
+        retention::check_ledger(db)?;
+    }
     let snapshot = stamp(db)?;
     let total: usize = db.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?;
     let (offset, previous) = if let Some(cursor) = cursor {
@@ -251,6 +263,7 @@ pub fn restore(db: &Connection, input: Value) -> Result<Value> {
     if page.next.is_none() {
         let count: usize = db.query_row("SELECT count(*) FROM staged", [], |r| r.get(0))?;
         ensure!(count == page.total, "incomplete snapshot");
+        retention::verify_replacement(db)?;
         db.execute("DELETE FROM entries", [])?;
         {
             let mut read = db.prepare("SELECT body FROM staged")?;
@@ -264,6 +277,7 @@ pub fn restore(db: &Connection, input: Value) -> Result<Value> {
             schema(db)? == page.schema,
             "snapshot schema does not match records"
         );
+        retention::verify(db)?;
         db.execute("UPDATE metadata SET stamp=?1", [&page.snapshot])?;
         db.execute("DELETE FROM staged", [])?;
     }

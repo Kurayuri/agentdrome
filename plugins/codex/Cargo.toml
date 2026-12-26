@@ -1,5 +1,6 @@
 [package]
 name = "agentdrome-codex"
+default-run = "agentdrome-codex"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

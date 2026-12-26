@@ -13,6 +13,7 @@ use std::{
 };
 
 const FORMAT: &str = "agentdrome-ledger-v1";
+const RETAINED: &str = "agentdrome-ledger-v2";
 const MAX_LINE: usize = 3 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -32,6 +33,8 @@ pub(super) struct Counts {
     gateway: u64,
     days: u64,
     observations: u64,
+    #[serde(default, skip_serializing_if = "zero")]
+    retired: u64,
     recorded: u64,
     estimated: u64,
     unknown: u64,
@@ -49,6 +52,10 @@ pub(super) struct Summary {
 pub(super) struct Archive {
     pub header: Header,
     pub summary: Summary,
+}
+
+fn zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Default)]
@@ -100,6 +107,7 @@ impl Order {
                 }
                 counts.v2 += u64::from(u.metadata.is_some() || u.quote.is_some());
             }
+            Metric::Retired(_) => counts.retired += 1,
             Metric::Quota(q) => {
                 counts.observations += 1;
                 counts.v2 += u64::from(q.target.is_some());
@@ -110,19 +118,7 @@ impl Order {
 }
 
 pub(super) fn query(db: &Connection) -> Result<Statement<'_>> {
-    // A future durable table (e.g. explicit deletion markers) must extend
-    // the format before this version can claim a complete recovery.
-    let supported: bool = db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
-         AND name NOT GLOB 'sqlite_*' AND name NOT IN
-         ('metadata','entries','transfer','staged','restore_format'))",
-        [],
-        |r| r.get(0),
-    )?;
-    ensure!(
-        supported,
-        "unsupported ledger tables, upgrade backup tooling"
-    );
+    ledger::supported(db)?;
     Ok(db.prepare("SELECT * FROM entries ORDER BY node,kind,app,id")?)
 }
 
@@ -138,8 +134,14 @@ pub(super) fn encoded(body: &impl Serialize) -> Result<Vec<u8>> {
 }
 
 pub(super) fn write(db: &Connection, node: &str, mut out: impl Write) -> Result<Archive> {
+    crate::retention::check_ledger(db)?;
     let header = Header {
-        format: FORMAT.into(),
+        format: if crate::retention::present(db)? {
+            RETAINED
+        } else {
+            FORMAT
+        }
+        .into(),
         node: node.to_owned(),
         snapshot: ledger::stamp(db)?,
         records: db.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?,
@@ -184,7 +186,7 @@ pub(super) fn read(file: &mut File, mut visit: impl FnMut(Entry) -> Result<()>) 
     let line = read_line(&mut reader)?;
     let header: Header = serde_json::from_slice(&line).context("invalid backup header")?;
     ensure!(
-        header.format == FORMAT
+        matches!(header.format.as_str(), FORMAT | RETAINED)
             && header.snapshot.len() == 32
             && header.snapshot.bytes().all(|b| b.is_ascii_hexdigit()),
         "unsupported backup header"
@@ -197,13 +199,18 @@ pub(super) fn read(file: &mut File, mut visit: impl FnMut(Entry) -> Result<()>) 
         let line = read_line(&mut reader)?;
         hash.update(&line);
         let row: Entry = serde_json::from_slice(&line).context("invalid backup record")?;
+        ensure!(
+            row.rank < crate::retention::RANK || header.format == RETAINED,
+            "retained rows require a v2 backup"
+        );
         order.accept(&row)?;
         visit(row)?;
     }
     let summary: Summary =
         serde_json::from_slice(&read_line(&mut reader)?).context("invalid backup footer")?;
     ensure!(
-        summary.counts == order.counts
+        (header.format == RETAINED) == (order.counts.retired > 0)
+            && summary.counts == order.counts
             && summary.sha256 == format!("{:x}", hash.finalize())
             && reader.fill_buf()?.is_empty(),
         "backup verification failed"

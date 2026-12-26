@@ -78,14 +78,14 @@ class ProxyCase(unittest.TestCase):
         self.addCleanup(h.stop)
         return h.start()
 
-    def provider(self, wire="responses"):
+    def provider(self, wire="responses", model="demo"):
         h = self.host
         app = "agy" if wire == "gemini" else "codex"
         account = h.invoke("account.save", {"name": wire, "app": app, "kind": "api_key",
             "custody": "local", "api_key": self.server.key}, apply=True)
         root = f"http://127.0.0.1:{self.server.server_port}/team"
         return h.invoke("provider.save", {"name": wire, "app": app, "account_id": account["id"],
-            "protocol": wire, "model": "demo", "base_url": root if app == "agy" else root + "/v1"}, apply=True)
+            "protocol": wire, "model": model, "base_url": root if app == "agy" else root + "/v1"}, apply=True)
 
     def enable(self, p):
         return self.host.json("proxy", "enable", p["app"], "--provider", p["id"], "--apply")["result"]["after"]
@@ -135,7 +135,7 @@ class LocalProxy(ProxyCase):
     def test_distinct_wires_forward_body_once_and_measure_on_local_node(self):
         keys = []
         for wire, message in REPLIES.items():
-            p = self.provider(wire)
+            p = self.provider(wire, "models/demo" if wire == "gemini" else "demo")
             self.enable(p)
             self.lease(p["app"], "web", fail=True)
             key = self.lease(p["app"])
@@ -197,7 +197,7 @@ class LocalProxy(ProxyCase):
             {"path": "/v1/responses?key=other"}, {"path": "/v1/%72esponses"},
             {"path": "/v1/chat/completions"}, {"path": "/v1/responses/../files"},
         ]:
-            self.assertGreaterEqual(self.request(key, **kwargs)[0], 400)
+            self.assertIn(self.request(key, **kwargs)[0], (400, 401))
         for wrong in ["", self.host.endpoint["cli"], self.host.endpoint["web"]]:
             self.assertEqual(self.request(wrong)[0], 401)
         self.enable(self.provider("gemini"))

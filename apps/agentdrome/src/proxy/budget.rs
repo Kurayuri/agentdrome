@@ -40,6 +40,8 @@ impl Checked {
     fn admits(&self, app: &str, caller: &Caller, route: &Value) -> bool {
         let mut ids = BTreeSet::new();
         self.allowed
+            && route["adapter"]["id"] == "gateway"
+            && route["adapter"]["digest"].is_null()
             && self.app == app
             && self.caller == caller.name
             && self.revision > 0
@@ -154,7 +156,7 @@ mod tests {
             name: "worker".into(),
             revision: 5,
         };
-        let route = json!({"provider_id":provider,"provider_revision":3,"model":"demo"});
+        let route = json!({"provider_id":provider,"provider_revision":3,"model":"demo","adapter":{"id":"gateway","digest":null}});
         let input = json!({"app":"codex","caller":"worker","revision":5,"allowed":true,
             "models":["demo"],"providers":[{"id":provider,"revision":3}]});
         let check = |v: Value| {

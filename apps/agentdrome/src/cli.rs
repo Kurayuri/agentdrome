@@ -97,7 +97,7 @@ enum Command {
         #[command(subcommand)]
         command: proxy::Proxy,
     },
-    /// Back up this host's ledger or merge missing entries from a local backup
+    /// Maintain this host's ledger, back up or recover missing entries
     Ledger {
         #[command(subcommand)]
         command: ledger::Ledger,
@@ -252,8 +252,11 @@ enum PluginCommand {
     },
     /// Migrate one data store, verify all rows and switch its capabilities together
     Replace {
-        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing","providers","sync"])]
+        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing","providers","sync","managed"])]
         group: String,
+        /// Select one application's entire managed profile group
+        #[arg(long, value_parser=["codex","agy"], required_if_eq("group","managed"))]
+        app: Option<String>,
         /// Require that this operation still matches the reviewed plan_sha256
         #[arg(long)]
         expect: Option<String>,
@@ -407,7 +410,7 @@ impl Cli {
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
                     Command::Fleet => client.rpc("fleet", json!({})).await?,
                     Command::Quota { command } => command.run(&client, node).await?,
-                    Command::Suite{command}=>command.run(&client).await?,
+                    Command::Suite { command } => command.run(&client).await?,
                     Command::Capabilities => client.rpc("snapshot", json!({"node":node})).await?,
                     Command::Status { app } => client.status(node, app).await?,
                     Command::Audit => client.rpc("audit", json!({"node":node})).await?,
@@ -431,10 +434,12 @@ impl Cli {
                         PluginCommand::List => {
                             client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
                         }
-                        PluginCommand::Doctor => client.rpc("doctor",json!({})).await?,
-                        PluginCommand::Inspect{path,trust}=>{
+                        PluginCommand::Doctor => client.rpc("doctor", json!({})).await?,
+                        PluginCommand::Inspect { path, trust } => {
                             ensure!(trust, "pass --trust only for an executable you trust");
-                            client.rpc("inspect",json!({"path":path.canonicalize()?})).await?
+                            client
+                                .rpc("inspect", json!({"path":path.canonicalize()?}))
+                                .await?
                         }
                         PluginCommand::Install { path, trust, allow } => {
                             ensure!(trust, "pass --trust only for an executable you trust");
@@ -446,17 +451,23 @@ impl Cli {
                                 .await?
                         }
                         PluginCommand::Replace {
-                            group,expect,
+                            group,
+                            app,
+                            expect,
                             from,
                             to,
                             apply,
                             overwrite,
-                        } => client
-                            .rpc(
+                        } => {
+                            ensure!(
+                                group == "managed" || app.is_none(),
+                                "--app 只适用于 --group managed"
+                            );
+                            client.rpc(
                                 "replace",
-                                json!({"from":from,"to":to,"group":group,"expect":expect,"apply":apply,"overwrite":overwrite}),
-                            )
-                            .await?,
+                                json!({"from":from,"to":to,"group":group,"app":app,"expect":expect,"apply":apply,"overwrite":overwrite}),
+                            ).await?
+                        }
                         other => {
                             let (req, apply) = plugin_action(other)?;
                             client.action(req, node, apply).await?
@@ -469,9 +480,17 @@ impl Cli {
                     } => {
                         return native::credential(&client, &app, &provider, revision).await;
                     }
-                    Command::Launch { app, account, instance, proxy, caller, args } => {
+                    Command::Launch {
+                        app,
+                        account,
+                        instance,
+                        proxy,
+                        caller,
+                        args,
+                    } => {
                         if proxy {
-                            return native::proxy::run(&client, &dir, &app, caller, None, args).await;
+                            return native::proxy::run(&client, &dir, &app, caller, None, args)
+                                .await;
                         }
                         return native::launch(client, &app, account, instance, args).await;
                     }

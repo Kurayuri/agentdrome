@@ -59,6 +59,7 @@
 | accounts / account-manual | `account.*`、`assignment.history`、`account.suggest` | 账号信息、API Key、节点授权和分配历史由账号目录管理。建议策略不直接切号 |
 | providers / presets / models | `provider.*`、`model.*` | 供应商目录和修订、预设、探测及模型映射。发现模型不改变当前路由 |
 | gateway | `gateway.forward` | 一次授权转发及交给宿主的响应计量。请求和响应原文不进入用量看板 |
+| [callers](../../plugins/callers/README.md) | `caller.list/save/revoke/audit` | 本机调用方、精确路由授权和按 UTC 日计的尝试预算。只有宿主可预留次数或结束尝试 |
 | usage | `usage.collect` | 会话扫描缓存和来源代际。原生适配器只提供受管目录和归属证据，停用时仍能扫描默认目录并报告缺口 |
 | quota / balance | `quota.targets`、`quota.query`、`quota.balance` | 目标发现、版本校验和获授权的余额查询。保留原生 `quota.collect` 语义 |
 | litellm / pricing | `pricing.list/save/quote` | 新目录采用离线种子和手工覆盖，已有目录保留原选择。报价不能更改事件 ID、原始计量和归属 |

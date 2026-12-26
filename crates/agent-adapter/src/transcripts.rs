@@ -1,14 +1,15 @@
 //! The adapter owns the correspondence between managed directories and local
 //! selections. These are historical configuration facts, never proof of login.
-use crate::provider::Provider;
+use crate::{managed, provider::Provider};
 use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
-use anyhow::{Context, Result, ensure};
+use agentdrome_plugin_sdk::Context;
+use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 
-const INDEX: &str = "transcript-bindings";
+pub(crate) const INDEX: &str = "transcript-bindings";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,19 +61,20 @@ impl Binding {
 
 /// Cache the selected launch target outside the application's profile. In
 /// particular, do not create an OAuth profile or inspect its credentials.
-pub fn launch(data: &Path, plan: Value, provider: Option<&Provider>) -> Result<Value> {
+pub fn launch(ctx: &Context, app: &str, plan: Value, provider: Option<&Provider>) -> Result<Value> {
     let home = Path::new(plan["home"].as_str().context("missing managed home")?);
     let profile = home
         .file_name()
         .and_then(|p| p.to_str())
         .context("invalid managed home")?;
-    ensure!(home.parent() == Some(data), "invalid profile location");
+    let root = managed::profiles(ctx, app)?;
+    ensure!(home.parent() == Some(&root), "invalid profile location");
     let account = provider
         .map(|p| p.account_id.as_str())
         .or_else(|| plan["account_id"].as_str())
         .context("missing selected account")?;
     Binding::new(account, provider, None)
-        .record(data, profile)
+        .record(&managed::state(ctx.data_dir())?, profile)
         .context("cannot record the managed profile selection")?;
     Ok(plan)
 }
@@ -80,16 +82,61 @@ pub fn launch(data: &Path, plan: Value, provider: Option<&Provider>) -> Result<V
 /// A default Codex home is shared. Only an explicit provider alias in the
 /// corresponding session can link it to a verified configuration write.
 pub fn route(data: &Path, provider: &Provider, alias: &str) -> Result<()> {
-    Binding::new(&provider.account_id, Some(provider), Some(alias)).record(data, "")
+    Binding::new(&provider.account_id, Some(provider), Some(alias))
+        .record(&managed::state(data)?, "")
 }
 
 type History = BTreeMap<String, Vec<Value>>;
 
-fn history(data: &Path, app: &str) -> Result<History> {
-    let mut entries = History::new();
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Source(String, Binding);
+
+impl Source {
+    pub(crate) fn revision(&self) -> Result<String> {
+        self.1.revision(&self.0)
+    }
+
+    /// A transfer must preserve the original derivation, not just a hash
+    /// consistent with an arbitrary directory supplied in the snapshot.
+    pub(crate) fn validate(&self, app: &str) -> Result<()> {
+        let Self(key, b) = self;
+        let valid_provider = match (&b.provider_ref, b.provider_revision) {
+            (Some(id), Some(1..)) => uuid::Uuid::parse_str(id).is_ok(),
+            (None, None) => true,
+            _ => false,
+        };
+        ensure!(
+            uuid::Uuid::parse_str(&b.account_ref).is_ok() && b.since >= 0 && valid_provider,
+            "受管目录索引引用无效"
+        );
+        let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+        let provider = b.provider_ref.as_deref().map(hash);
+        let valid = if key.is_empty() {
+            app == "codex"
+                && provider.is_some_and(|id| {
+                    b.alias.as_ref() == Some(&format!("agentdrome_{}", &id[..20]))
+                })
+        } else {
+            b.alias.is_none()
+                && (*key == format!("account-{}", hash(&b.account_ref))
+                    || app == "agy"
+                        && provider
+                            .zip(b.provider_revision)
+                            .is_some_and(|(id, revision)| {
+                                *key == format!("profile-{}-{revision}", &id[..24])
+                            }))
+        };
+        ensure!(valid, "受管目录与历史选择不匹配");
+        Ok(())
+    }
+}
+
+pub(crate) fn sources(data: &Path, app: &str) -> Result<Vec<Source>> {
+    let mut entries = BTreeMap::new();
     let dir = data.join(INDEX);
+    ensure!(!dir.is_symlink(), "invalid selection index");
     if !dir.try_exists()? {
-        return Ok(entries);
+        return Ok(Vec::new());
     }
     ensure!(dir.is_dir() && !dir.is_symlink(), "invalid selection index");
     for entry in fs::read_dir(dir)? {
@@ -98,7 +145,7 @@ fn history(data: &Path, app: &str) -> Result<History> {
         if path.extension().is_none_or(|s| s != "json") {
             continue;
         }
-        let (key, binding): (String, Binding) = serde_json::from_slice(&read_owned(&path, 4096)?)?;
+        let Source(key, binding) = serde_json::from_slice(&read_owned(&path, 4096)?)?;
         let revision = binding.revision(&key)?;
         ensure!(
             path.file_stem().and_then(|s| s.to_str()) == Some(&revision)
@@ -106,22 +153,24 @@ fn history(data: &Path, app: &str) -> Result<History> {
                     || key.is_empty() && app == "codex" && binding.alias.is_some()),
             "inconsistent selection index"
         );
+        entries.insert(revision, Source(key, binding));
+    }
+    Ok(entries.into_values().collect())
+}
+
+fn history(data: &Path, app: &str) -> Result<History> {
+    let mut entries = History::new();
+    for Source(key, binding) in sources(data, app)? {
+        let revision = binding.revision(&key)?;
         let mut item = json!(binding);
         item["config_revision"] = json!(revision);
         item["evidence"] = json!("selected");
         entries.entry(key).or_default().push(item);
     }
-    for bindings in entries.values_mut() {
-        bindings.sort_by(|a, b| {
-            a["config_revision"]
-                .as_str()
-                .cmp(&b["config_revision"].as_str())
-        });
-    }
     Ok(entries)
 }
 
-fn profile(name: &str, app: &str) -> bool {
+pub(crate) fn profile(name: &str, app: &str) -> bool {
     let hash = |s: &str, n| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit());
     if let Some(id) = name.strip_prefix("account-") {
         return hash(id, 64);
@@ -134,14 +183,16 @@ fn profile(name: &str, app: &str) -> bool {
             .is_some_and(|(id, revision)| hash(id, 24) && revision.parse::<u64>().is_ok())
 }
 
-pub fn list(data: &Path, app: &str) -> Result<Value> {
+pub fn list(ctx: &Context, app: &str) -> Result<Value> {
     ensure!(matches!(app, "codex" | "agy"), "unsupported application");
-    let (mut entries, deferred) = match history(data, app) {
-        Ok(history) => (history, 0),
-        // A corrupt or partial index must not hide valid log directories or
-        // let a remaining binding win merely because its rival is missing.
-        Err(_) => (History::new(), 1),
-    };
+    let data = managed::profiles(ctx, app)?;
+    let (mut entries, deferred) =
+        match managed::state(ctx.data_dir()).and_then(|path| history(&path, app)) {
+            Ok(history) => (history, 0),
+            // A corrupt or partial index must not hide valid log directories or
+            // let a remaining binding win merely because its rival is missing.
+            Err(_) => (History::new(), 1),
+        };
     let mut sources = BTreeMap::new();
     for entry in fs::read_dir(data.canonicalize()?)? {
         let entry = entry?;
@@ -189,8 +240,9 @@ mod tests {
         let linked = temp.join(format!("profile-{}-18", "b".repeat(24)));
         fs::create_dir(&linked).unwrap();
         symlink(&account, linked.join(".gemini")).unwrap();
-        let codex = list(&temp, "codex").unwrap();
-        let agy = list(&temp, "agy").unwrap();
+        let ctx = Context::for_test(&temp);
+        let codex = list(&ctx, "codex").unwrap();
+        let agy = list(&ctx, "agy").unwrap();
         assert_eq!(codex["roots"], json!([account]));
         assert_eq!(
             agy["roots"],

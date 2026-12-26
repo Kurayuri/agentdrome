@@ -2,6 +2,7 @@
 mod backups;
 mod migration;
 mod queries;
+mod retention;
 use super::*;
 use tempfile::tempdir;
 

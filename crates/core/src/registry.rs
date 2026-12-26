@@ -2,6 +2,7 @@ mod diagnostics;
 mod management;
 mod release;
 mod suite;
+mod target;
 pub use suite::{Member, Suite};
 #[cfg(test)]
 mod tests;
@@ -138,6 +139,7 @@ pub struct Registry {
     serialized: BTreeSet<&'static str>,
     direct: BTreeSet<&'static str>,
     stateful: BTreeSet<&'static str>,
+    builtin_only: BTreeMap<&'static str, &'static str>,
     groups: Vec<Group>,
     suites: &'static [Suite],
     pub generation: u64,
@@ -218,6 +220,19 @@ impl Registry {
                     "Stateful capability families must be non-empty and disjoint",
                 ));
             }
+            if policy.builtin_only.contains_key(members[0]) {
+                // Seed a fresh family once. Never complete a pre-existing
+                // external family, or recreate a missing admission binding.
+                if config.name_conflicts.contains(*initial)
+                    || config
+                        .bindings
+                        .iter()
+                        .any(|b| members.contains(&b.capability.as_str()))
+                    || !config.initialized.insert(format!("builtin@{}", members[0]))
+                {
+                    continue;
+                }
+            }
             seeded |= config.extend_family(initial, members)?;
         }
         let mut grouped = stateful.clone();
@@ -231,30 +246,47 @@ impl Registry {
                 return Err(bad("Capability groups must be non-empty and disjoint"));
             }
         }
-        for &(initial, members) in &policy.defaults {
-            if !policy
-                .groups
-                .iter()
-                .any(|g| g.scope == Scope::Global && g.members == members)
+        let mut defaults = BTreeSet::new();
+        for default in &policy.defaults {
+            let (initial, members) = (default.initial, default.members);
+            let (scope, app, instance) = match default.application {
+                Some(app) if valid_id(app) => (Scope::Application, app, "default"),
+                Some(_) => return Err(bad("Invalid default application")),
+                None => (Scope::Global, "", ""),
+            };
+            if !valid_id(initial)
+                || !policy
+                    .groups
+                    .iter()
+                    .any(|g| g.scope == scope && g.members == members)
             {
-                return Err(bad("Default binding requires a complete global group"));
+                return Err(bad(
+                    "Default binding requires a complete group of matching scope",
+                ));
             }
-            if config.name_conflicts.contains(initial)
-                || !config.initialized.insert(members[0].to_owned())
-            {
+            if !defaults.insert((members[0], app)) {
+                return Err(bad("Duplicate default binding"));
+            }
+            // Keep the original marker for global groups. Neither an app nor
+            // a capability name can contain the separator.
+            let marker = if app.is_empty() {
+                members[0].to_owned()
+            } else {
+                format!("{}@{app}", members[0])
+            };
+            if config.name_conflicts.contains(initial) || !config.initialized.insert(marker) {
                 continue;
             }
             seeded = true;
-            if !config
-                .bindings
-                .iter()
-                .any(|b| members.contains(&b.capability.as_str()))
-            {
+            if !config.bindings.iter().any(|b| {
+                members.contains(&b.capability.as_str())
+                    && (app.is_empty() || b.app.is_empty() || b.app == app)
+            }) {
                 config.bindings.extend(members.iter().map(|id| Binding {
                     capability: (*id).into(),
                     plugin: initial.into(),
-                    app: String::new(),
-                    instance: String::new(),
+                    app: app.into(),
+                    instance: instance.into(),
                 }));
             }
         }
@@ -278,6 +310,7 @@ impl Registry {
             target_owners,
             serialized: policy.serialized.clone(),
             stateful,
+            builtin_only: policy.builtin_only.clone(),
             direct: policy.direct.clone(),
             suites: policy.suites,
             groups: policy.groups.clone(),
@@ -537,12 +570,34 @@ impl Registry {
             ));
         }
         let group = self.group(&req.capability);
+        if req.app.is_empty()
+            && let Some(group) = group
+            && self
+                .target_owners
+                .keys()
+                .any(|(member, _)| *member == group.members[0])
+        {
+            // Disabling a protected owner must not make an unscoped call
+            // eligible for a previous owner or a different application's store.
+            return Err(bad(
+                "Specify the application for this protected target group",
+            ));
+        }
         let eligible = |p: &Plugin| {
             p.info.status == "ready"
                 && p.supports(req)
                 && group.is_none_or(|g| g.incompatibility(&p.info.manifest).is_none())
         };
-        if let Some(id) = self.owner(req, group)? {
+        let owner = self.owner(req, group)?;
+        if let Some(&expected) = self.builtin_only.get(req.capability.as_str())
+            && (owner != Some(expected) || !self.plugin(expected)?.info.builtin)
+        {
+            return Err(Fault::new(
+                "unavailable",
+                "The trusted built-in owner is missing or the binding differs",
+            ));
+        }
+        if let Some(id) = owner {
             let p = self.plugin(id)?;
             if !eligible(p) {
                 return Err(Fault::new(

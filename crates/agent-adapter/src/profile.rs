@@ -55,7 +55,7 @@ impl Native {
             "select a local native account for this application"
         );
         let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
-        let home = ctx.data_dir().join(format!("account-{hash}"));
+        let home = crate::managed::profiles(ctx, app)?.join(format!("account-{hash}"));
         ensure!(
             home.is_absolute() && !home.is_symlink(),
             "invalid native profile directory"

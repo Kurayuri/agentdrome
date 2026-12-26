@@ -83,6 +83,7 @@ pub fn history(db: &Connection, filter: &Filter, quota: bool) -> Result<Value> {
                     serde_json::to_value(u)?
                 }
                 Metric::Quota(q) => serde_json::to_value(q)?,
+                Metric::Retired(_) => anyhow::bail!("unexpected retention marker"),
             };
             if let Some(alias) = alias {
                 item["account_alias"] = json!(alias);

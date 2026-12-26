@@ -2,6 +2,7 @@
 //! Re-read the entire ledger before commit to catch changes to old rows too.
 use super::format::{self, Archive};
 use crate::ledger::{self, Entry, Metric};
+use crate::retention;
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -17,6 +18,14 @@ pub(super) struct Plan {
 
 fn previous(db: &Connection, row: &Entry) -> Result<Option<Entry>> {
     let (node, kind, app, id) = row.key();
+    if let Metric::Usage(u) = &row.metric
+        && row.rank < retention::RANK
+    {
+        if let Some(retired) = retention::prior(db, node, app, id)? {
+            return Ok(Some(retired));
+        }
+        retention::check_overlap(db, node, u)?;
+    }
     if kind == "usage" && id.starts_with("codex_session:") {
         let id = ledger::stored_id(db, node, app, id)?;
         ledger::lookup(db, (node, kind, app, &id))
@@ -49,6 +58,17 @@ pub(super) fn preview(db: &Connection, file: &mut File) -> Result<(Archive, Plan
             } else {
                 plan.conflicts += 1;
             }
+            return Ok(());
+        }
+        // Merging previously unseen markers into a populated source could
+        // remove an existing request or add its cost twice. A clean ledger
+        // or unrelated source can safely receive a full archived set.
+        if matches!(incoming.metric, Metric::Retired(_))
+            && db
+                .prepare_cached("SELECT 1 FROM entries WHERE node=?1 AND app=?2 AND kind='usage'")?
+                .exists((&incoming.node, incoming.key().2))?
+        {
+            plan.conflicts += 1;
             return Ok(());
         }
         while let Some(old) = &current
@@ -88,6 +108,7 @@ pub(super) fn apply(db: &Connection, file: &mut File, original: Archive, plan: P
         archive == original && inserted == plan.inserted,
         "backup or ledger changed"
     );
+    retention::verify(db)?;
     if inserted > 0 {
         ledger::bump(db)?;
     }

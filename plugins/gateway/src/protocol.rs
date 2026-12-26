@@ -70,11 +70,14 @@ pub fn check_model(protocol: &str, path: &str, payload: &Value, expected: &str) 
     );
     if Protocol::parse(protocol)? == Protocol::Gemini {
         let (model, _) = gemini_route(path).context("invalid Gemini route")?;
+        // Discovery retains the resource name. The URL already contains models/.
+        let expected = expected.strip_prefix("models/").unwrap_or(expected);
         ensure!(model == expected, "gateway model mismatch");
         // countTokens may additionally include a full generateContentRequest.
         for id in [
             payload.get("model"),
             payload.pointer("/generateContentRequest/model"),
+            payload.pointer("/generate_content_request/model"),
         ]
         .into_iter()
         .flatten()
@@ -113,7 +116,15 @@ pub fn url(protocol: &str, base: &str, path: &str, sse: bool) -> Result<Url> {
     // OpenAI-compatible and Anthropic base URLs include their version.
     // Gemini selects v1 or v1beta on the individual request.
     let suffix = if protocol == "gemini" {
-        path
+        // A catalog may already include the granted API version.
+        let version = url.path().trim_end_matches('/').rsplit('/').next();
+        if let Some(prefix @ ("v1beta" | "v1")) = version {
+            path.strip_prefix(prefix)
+                .and_then(|tail| tail.strip_prefix('/'))
+                .context("Gemini API version does not match the endpoint")?
+        } else {
+            path
+        }
     } else {
         path.strip_prefix("v1/")
             .context("invalid gateway version")?
@@ -211,6 +222,9 @@ mod tests {
         let path = "v1beta/models/demo:countTokens";
         let count = json!({"generateContentRequest":{"model":"models/demo"}});
         assert!(check_model("gemini", path, &count, "demo").is_ok());
+        assert!(check_model("gemini", path, &count, "models/demo").is_ok());
+        let other = json!({"generate_content_request":{"model":"models/other"}});
+        assert!(check_model("gemini", path, &other, "demo").is_err());
         assert!(check_model("gemini", path, &json!({}), "different").is_err());
         assert!(check_model("gemini", path, &json!({"model":"other"}), "demo").is_err());
         assert!(
@@ -242,6 +256,13 @@ mod tests {
             }
         }
         let path = "v1beta/models/demo:streamGenerateContent";
+        assert_eq!(
+            url("gemini", "http://127.0.0.1/tenant/v1beta", path, true)
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1/tenant/v1beta/models/demo:streamGenerateContent?alt=sse"
+        );
+        assert!(url("gemini", "http://127.0.0.1/tenant/v1", path, true).is_err());
         assert_eq!(
             url("gemini", "http://[::1]:1234/tenant/", path, true)
                 .unwrap()

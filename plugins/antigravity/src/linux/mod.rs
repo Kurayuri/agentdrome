@@ -4,7 +4,7 @@ mod hub;
 mod profile;
 
 use agentdrome_agent_adapter::{
-    manifest,
+    managed, manifest,
     profile::Native,
     runtime::{Desktop, Runtime},
 };
@@ -14,14 +14,17 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf, process::Command};
 
-pub(super) fn run() -> Result<()> {
+pub(super) fn run(standalone: bool) -> Result<()> {
     serve(
-        hub::update::capabilities(manifest(
-            "antigravity",
-            "agy",
-            "Antigravity",
-            "配置独立的 Antigravity CLI，启动时使用 agentdrome launch agy。桌面和 SSH Hub 仍使用各自的原生登录。",
-        )),
+        managed::capabilities(
+            hub::update::capabilities(manifest(
+                "antigravity",
+                "agy",
+                "Antigravity",
+                "配置独立的 Antigravity CLI，启动时使用 agentdrome launch agy。桌面和 SSH Hub 仍使用各自的原生登录。",
+            )),
+            standalone,
+        ),
         handle,
     )
 }
@@ -55,6 +58,16 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         call.app == "agy" && matches!(call.instance.as_str(), "default" | "desktop"),
         "invalid Antigravity target"
     );
+    if call.capability.starts_with("managed.") {
+        return managed::handle(
+            ctx,
+            call,
+            managed::Rules {
+                provider: profile::verify_active,
+                ..Default::default()
+            },
+        );
+    }
     if call.capability == "runtime.diagnostics" {
         return hub::diagnostics::check(call);
     }
@@ -88,7 +101,8 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             "quota.native" => json!({"status":"unverified","metrics":[]}),
             "account.status" => profile.status(call, |home| cli::check_login(Some(home))),
             "runtime.launch" => agentdrome_agent_adapter::transcripts::launch(
-                ctx.data_dir(),
+                ctx,
+                &call.app,
                 profile.launch(),
                 None,
             )?,
@@ -96,7 +110,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         });
     }
     match call.capability.as_str() {
-        "runtime.transcripts" => agentdrome_agent_adapter::transcripts::list(ctx.data_dir(), "agy"),
+        "runtime.transcripts" => agentdrome_agent_adapter::transcripts::list(ctx, "agy"),
         "runtime.launch" => profile::launch(ctx),
         "account.status" if call.input["quota"] == true => Ok(cli::quota_status(&call.instance)),
         "account.status" => account::status(&call.instance),

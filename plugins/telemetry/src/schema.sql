@@ -19,20 +19,24 @@ CREATE INDEX IF NOT EXISTS proxy ON entries(node,app,signature,model,at) WHERE o
 -- individual requests and never add a second source's details on top of it.
 CREATE VIEW IF NOT EXISTS active_days AS
 SELECT d.* FROM entries d
- WHERE d.until IS NOT NULL
+ WHERE d.until IS NOT NULL AND d.rank<4
  AND NOT EXISTS (
      SELECT 1 FROM entries x WHERE x.node=d.node AND x.app=d.app
-       AND x.kind='usage' AND x.rank>d.rank AND x.at>=d.at AND x.at<d.until
+       AND x.kind='usage' AND x.rank<4 AND x.rank>d.rank AND x.at>=d.at AND x.at<d.until
  )
  AND NOT EXISTS (
-     SELECT 1 FROM entries x WHERE x.node=d.node AND x.app=d.app AND x.rank>d.rank
+     SELECT 1 FROM entries x WHERE x.node=d.node AND x.app=d.app AND x.rank<4 AND x.rank>d.rank
        AND x.until IS NOT NULL AND x.at<d.until AND x.until>d.at
  );
 
 CREATE VIEW IF NOT EXISTS reported AS
 SELECT * FROM active_days
 UNION ALL
-SELECT e.* FROM entries e WHERE e.until IS NULL AND
+-- Retained daily rows are additive, not authoritative imports. A new, late
+-- event in a compacted day stays visible unless its own ID was retired.
+SELECT * FROM entries WHERE kind='usage' AND rank=4
+UNION ALL
+SELECT e.* FROM entries e WHERE e.until IS NULL AND e.kind<>'retired' AND
  (e.kind='quota' OR (
     NOT EXISTS (
         SELECT 1 FROM active_days d WHERE d.node=e.node AND d.app=e.app
@@ -42,6 +46,8 @@ SELECT e.* FROM entries e WHERE e.until IS NULL AND
           AND p.signature=e.signature AND p.model=e.model AND p.at BETWEEN e.at-600 AND e.at+600
     ))
  ));
+
+CREATE INDEX IF NOT EXISTS retained_days ON entries(node,app,origin,at) WHERE rank=4;
 
 CREATE TABLE IF NOT EXISTS transfer(
     id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL,

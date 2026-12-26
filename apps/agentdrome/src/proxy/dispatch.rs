@@ -117,6 +117,7 @@ impl Attempt<'_> {
             }
             (Some(200..=299), _) => match reply["outcome"].as_str() {
                 Some("failed") => ("failed", None),
+                Some("cancelled") => ("cancelled", None),
                 Some("unknown") => ("unknown", None),
                 _ => ("success", None),
             },
@@ -154,6 +155,21 @@ impl Request {
                     .authorized(host, &self.app, &self.primary)
                     .await
                     .map_err(|_| StatusCode::FORBIDDEN)?;
+                if seen.is_empty() {
+                    // Reject invalid commands before reserving scarce slots.
+                    // No credential or upstream call is needed for this check.
+                    let mut body = self.input.clone();
+                    body["protocol"] = self.primary["protocol"].clone();
+                    body["model"] = self.primary["model"].clone();
+                    let validation = Invoke::new("gateway.validate", body).app(&self.app);
+                    let checked = host
+                        .local_service(&validation)
+                        .await
+                        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+                    if checked["valid"] != true {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                }
                 input["authorized"] = json!(authorized);
                 Some(authorized)
             } else {
@@ -188,6 +204,7 @@ impl Request {
             let message = match status {
                 StatusCode::TOO_MANY_REQUESTS => "Request limit reached",
                 StatusCode::FORBIDDEN => "Request not authorized",
+                StatusCode::BAD_REQUEST => "Invalid request or model",
                 _ => "No route available",
             };
             let error = json!({"error":{"message":message}});
