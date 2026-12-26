@@ -61,15 +61,13 @@ impl Provider {
             provider.id == id && provider.app == app,
             "provider identity mismatch"
         );
-        if provider.protocol == "native" {
-            agentdrome_platform::launch::validate_provider_model(&provider.model)?;
-        }
         ensure!(
             !provider.model.trim().is_empty() && !provider.model.chars().any(char::is_control),
             "invalid provider model"
         );
         match crate::spec(app)?.route(&provider.protocol) {
             Some(Route::Native) => {
+                agentdrome_platform::launch::validate_provider_model(&provider.model)?;
                 ensure!(provider.base_url.is_empty(), "原生账号不能覆盖官方服务地址")
             }
             Some(Route::Direct(_)) => Self::validate_endpoint(&provider.base_url)?,

@@ -41,6 +41,9 @@ fn inspect(home: &Path) -> Observation {
     }
     read_owned(&file, 4096)
         .ok()
+        // Serde can also deserialize a struct from a positional array. Require
+        // the documented object shape, then let Record reject duplicate keys.
+        .filter(|bytes| bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{'))
         .and_then(|data| serde_json::from_slice::<Record>(&data).ok())
         .map_or(Observation::Unknown, |record| {
             Observation::Authenticated(record.account_id)
@@ -104,17 +107,19 @@ mod tests {
         assert_eq!(inspect(&home), Observation::Unavailable);
         fs::create_dir(&home).unwrap();
         assert_eq!(inspect(&home), Observation::SignedOut);
+        let id = Uuid::new_v4();
         for data in [
             "not-json".to_owned(),
             json!({"account_id":"not-an-id"}).to_string(),
             json!({"account_id":Uuid::new_v4(),"extra":true}).to_string(),
+            json!([id]).to_string(),
+            format!(r#"{{"account_id":"{id}","account_id":"{id}"}}"#),
             " ".repeat(4097),
         ] {
             fs::write(&path, data).unwrap();
             assert_eq!(inspect(&home), Observation::Unknown);
         }
-        let id = Uuid::new_v4();
-        fs::write(&path, json!({"account_id":id}).to_string()).unwrap();
+        fs::write(&path, format!(" \n\t{}", json!({"account_id":id}))).unwrap();
         assert_eq!(inspect(&home), Observation::Authenticated(id));
         let link = temp.path().join("link");
         symlink(&home, &link).unwrap();

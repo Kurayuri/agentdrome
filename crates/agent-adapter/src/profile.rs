@@ -2,10 +2,10 @@
 use crate::account;
 use crate::provider::Provider;
 use agentdrome_native_spec::{Adapter, Identity};
+use agentdrome_platform::launch::account_dir;
 use agentdrome_plugin_sdk::{Call, Context};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 pub struct Native {
@@ -56,8 +56,7 @@ impl Native {
                 && metadata["custody"] == "local",
             "select a local native account for this application"
         );
-        let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
-        let home = crate::managed::profiles(ctx, app)?.join(format!("account-{hash}"));
+        let home = account_dir(&crate::managed::profiles(ctx, app)?, id);
         ensure!(
             home.is_absolute() && !home.is_symlink(),
             "invalid native profile directory"
