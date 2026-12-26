@@ -118,6 +118,7 @@ export interface Diagnostics {
 
 export interface Snapshot {
   host_version?: string
+  supports_expected_plugin?: boolean
   suites?: Suite[]
   node: Host
   nodes: Host[]
@@ -166,6 +167,9 @@ export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
   [appName(app), instance && instance !== 'default' ? instance : ''].filter(Boolean).join(' · ')
 
 export function visible(cap: Capability, local: boolean, role?: Host['role']) {
+  // Account snapshots are exchanged by the local CLI only. A misdeclared
+  // manifest must not expose a transfer action in the command palette.
+  if (['account.snapshot', 'account.restore', 'plugin.replace'].includes(cap.id)) return false
   const roles = cap.input_schema?.['x-host-roles']
   if (roles !== undefined && (!Array.isArray(roles) || !role || !roles.includes(role))) return false
   return cap.visibility === 'public' || (cap.visibility === 'local' && local)

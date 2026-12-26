@@ -93,6 +93,33 @@ impl Registry {
         if targets.len() >= 4096 {
             issues.push(json!({"code":"diagnostic_limit","repair":"仅检查了前 4096 个候选目标，请按能力和目标逐项检查其余绑定"}));
         }
+        for group in &self.groups {
+            let member = group.members[0];
+            if group.scope == BindingScope::Global
+                && self.stateful.contains(member)
+                && !self
+                    .config
+                    .bindings
+                    .iter()
+                    .any(|b| group.members.contains(&b.capability.as_str()))
+            {
+                let advice = if self.config.initialized.contains(member)
+                    || group
+                        .members
+                        .iter()
+                        .any(|id| self.config.migrated.contains(*id))
+                {
+                    "受保护的绑定缺失，请停机核对完整状态备份后恢复。".to_owned()
+                } else {
+                    format!(
+                        "旧目录未指定唯一实现。核对原数据位置，使用 plugin bind {member} <原实现> 预演首次全局绑定。"
+                    )
+                };
+                issues.push(
+                    json!({"code":"missing_global_owner","capability":member,"repair":advice}),
+                );
+            }
+        }
         let mut checked = BTreeSet::new();
         for b in &self.config.bindings {
             let group = self.group(&b.capability);
@@ -104,7 +131,8 @@ impl Registry {
             if !b.instance.is_empty() {
                 request.instance.clone_from(&b.instance);
             }
-            let optional = self.stateful.contains(first)
+            let optional = group.is_none()
+                && self.stateful.contains(first)
                 && self.plugins.get(&b.plugin).is_some_and(|p| {
                     p.info.status == "ready" && p.info.manifest.find(first).is_none()
                 });

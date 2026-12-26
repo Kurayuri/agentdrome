@@ -138,6 +138,14 @@ class HostTests(unittest.TestCase):
             for target in [("--app", "codex"), ("--instance", "default")]:
                 failure = host.run(*args, *target, "--apply", fail=True)
                 self.assertIn("invalid_request", failure.stderr)
+            if plugin == "accounts":
+                host.run(*args, "--apply", fail=True)
+                host.run("plugin", "unbind", member, plugin, "--apply", fail=True)
+                caps = host.json("capabilities")
+                self.assertLessEqual(set(family["members"]), set(caps["requires_transfer"]))
+                bindings = [b for b in caps["bindings"] if b["plugin"] == plugin]
+                self.assertEqual({b["capability"] for b in bindings}, set(family["members"]))
+                continue
             preview = host.json(*args)["result"]
             self.assertEqual(preview, host.json(*args, "--apply")["result"])
             self.assertEqual({b["capability"] for b in preview["bindings"]}, set(family["members"]))

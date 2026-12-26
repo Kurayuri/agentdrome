@@ -55,6 +55,7 @@ export function Accounts() {
   const {
     actions,
     launch,
+    local,
     nodes,
     snapshot: { node },
   } = useDashboard()
@@ -86,7 +87,8 @@ export function Accounts() {
   if (order === 'revision') filtered.sort((a, b) => b.revision - a.revision)
   if (order === 'name' || order === 'model' || order === 'app')
     filtered.sort((a, b) => a[order].localeCompare(b[order], 'zh-CN'))
-  const saveAccount = findAction(actions, 'account.save')
+  const saveAccount = node.id === local.id && node.online ? findAction(actions, 'account.save') : undefined
+  const missing = people.filter((a) => a.kind === 'api_key' && a.status === 'unavailable').length
   const importer = findAction(actions, 'migration.providers')
   const saveProvider = findAction(actions, 'provider.save')
   const removeAccount = findAction(actions, 'account.remove')
@@ -101,7 +103,11 @@ export function Accounts() {
       }
     launch({
       action: saveAccount,
-      title: input ? '编辑账号' : '添加账号',
+      title: !input
+        ? '添加账号'
+        : input.kind === 'api_key' && input.status === 'unavailable'
+          ? '补录 API Key · ' + input.name
+          : '编辑账号',
       input: input ?? { custody: 'local', kind: 'native' },
       options: {
         custody: [
@@ -173,6 +179,14 @@ export function Accounts() {
           )
         }
       >
+        {missing > 0 && (
+          <p className="panel-note">
+            {missing} 个 API 账号待补录密钥。
+            {saveAccount
+              ? '在原账号上逐个补录，核对原有节点授权和到期时间。保存后请重新核实关联路由。'
+              : '请在托管账号的本机控制台编辑原账号。'}
+          </p>
+        )}
         {!!people.length && (
           <div className="toolbar px-5 pb-3">
             <label className="filter">
@@ -215,6 +229,7 @@ export function Accounts() {
           <Table columns={['账号', '应用', '认证类型', '托管位置', '状态', '操作']}>
             {matches.map((account) => {
               const login = account.kind === 'native' && findAction(actions, 'account.login', account.app)
+              const reauthorize = account.kind === 'api_key' && account.status === 'unavailable'
               return (
                 <tr key={account.id}>
                   <td>
@@ -234,7 +249,7 @@ export function Accounts() {
                     </span>
                   </td>
                   <td>
-                    {account.kind === 'api_key' && account.status === 'unavailable' ? (
+                    {reauthorize ? (
                       <span className="badge wait">
                         <i />
                         待补录密钥
@@ -254,8 +269,13 @@ export function Accounts() {
                         登录指引
                       </button>
                     )}
+                    {reauthorize && saveAccount && (
+                      <button className="link mr-2" onClick={() => accountForm(account)}>
+                        补录密钥
+                      </button>
+                    )}
                     <EntryButtons
-                      edit={saveAccount && (() => accountForm(account))}
+                      edit={saveAccount && !reauthorize ? () => accountForm(account) : undefined}
                       remove={
                         removeAccount &&
                         (() =>

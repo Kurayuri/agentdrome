@@ -253,6 +253,9 @@ pub struct Snapshot {
     /// Set by the serving application. Older hosts do not publish a version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_version: Option<String>,
+    /// Local callers can pin forms to the selected implementation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_expected_plugin: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires_transfer: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -269,6 +272,7 @@ impl Snapshot {
     /// Discovery metadata must use the same visibility as the operations
     /// themselves, including references to them in bindings and groups.
     pub fn retain_public(&mut self) {
+        self.supports_expected_plugin = None;
         self.requires_transfer.clear();
         self.suites.clear();
         let public = self
@@ -327,6 +331,10 @@ impl Snapshot {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invoke {
+    /// Optional precondition, never a selector. Refuse to send the input to a
+    /// different implementation if a local form outlives its binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_plugin: Option<String>,
     #[serde(default)]
     pub node: String,
     pub capability: String,
@@ -341,6 +349,7 @@ impl Invoke {
     pub fn new(capability: impl Into<String>, input: Value) -> Self {
         Self {
             node: String::new(),
+            expected_plugin: None,
             capability: capability.into(),
             app: String::new(),
             instance: default_instance(),

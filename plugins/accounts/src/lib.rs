@@ -1,6 +1,7 @@
-//! Independent read-only recommendation policies. No capability to launch a
-//! client, refresh quota, resolve a secret, or change a selection is requested.
+//! Account management and independent, read-only recommendation policies.
+//! Only the registry binaries request vault access.
 mod evidence;
+pub mod registry;
 
 use agentdrome_plugin_sdk::{Call, Capability, Context, Effect, Manifest, Visibility};
 use anyhow::{Context as _, Result, ensure};

@@ -7,7 +7,8 @@ pub fn manifest() -> Manifest {
     let edit = json!({"type":"object","required":["name","app","kind","custody"],"additionalProperties":false,
     "properties":{
         "id":{"type":"string","description":"编辑时填写现有账号 ID"},
-        "name":{"type":"string","minLength":1,"maxLength":128},
+        "if_revision":{"type":"integer","minimum":1,"description":"仅在账号修订号仍一致时保存"},
+        "name":{"type":"string","minLength":1,"maxLength":256,"description":"新名称最多 128 字节，可保留较长的旧名称"},
         "group":{"type":"string","maxLength":64,"description":"选填。留空清除分组。"},
         "tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64},
             "maxItems":32,"description":"选填。公开标签，使用逗号或换行分隔。"},
@@ -44,6 +45,13 @@ pub fn manifest() -> Manifest {
                 "before":{"type":"integer","minimum":1}}}),
                 ),
         )
+        .capability(Capability::new("account.snapshot", "迁出本机账号公开信息", Read)
+            .visibility(Visibility::Private)
+            .input(json!({"type":"object","additionalProperties":false,"properties":{
+                "limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["string","null"]}}})))
+        .capability(Capability::new("account.restore", "恢复待授权账号", Write)
+            .visibility(Visibility::Private)
+            .input(json!({"type":"object","additionalProperties":false,"required":["page"],"properties":{"page":{"type":"object"}}})))
         .capability(
             Capability::new("account.import", "接收待授权账号", Write)
                 .visibility(Visibility::Private),

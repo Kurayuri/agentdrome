@@ -1,3 +1,4 @@
+mod defaults;
 mod diagnostics;
 mod management;
 mod release;
@@ -246,49 +247,8 @@ impl Registry {
                 return Err(bad("Capability groups must be non-empty and disjoint"));
             }
         }
-        let mut defaults = BTreeSet::new();
-        for default in &policy.defaults {
-            let (initial, members) = (default.initial, default.members);
-            let (scope, app, instance) = match default.application {
-                Some(app) if valid_id(app) => (Scope::Application, app, "default"),
-                Some(_) => return Err(bad("Invalid default application")),
-                None => (Scope::Global, "", ""),
-            };
-            if !valid_id(initial)
-                || !policy
-                    .groups
-                    .iter()
-                    .any(|g| g.scope == scope && g.members == members)
-            {
-                return Err(bad(
-                    "Default binding requires a complete group of matching scope",
-                ));
-            }
-            if !defaults.insert((members[0], app)) {
-                return Err(bad("Duplicate default binding"));
-            }
-            // Keep the original marker for global groups. Neither an app nor
-            // a capability name can contain the separator.
-            let marker = if app.is_empty() {
-                members[0].to_owned()
-            } else {
-                format!("{}@{app}", members[0])
-            };
-            if config.name_conflicts.contains(initial) || !config.initialized.insert(marker) {
-                continue;
-            }
-            seeded = true;
-            if !config.bindings.iter().any(|b| {
-                members.contains(&b.capability.as_str())
-                    && (app.is_empty() || b.app.is_empty() || b.app == app)
-            }) {
-                config.bindings.extend(members.iter().map(|id| Binding {
-                    capability: (*id).into(),
-                    plugin: initial.into(),
-                    app: app.into(),
-                    instance: instance.into(),
-                }));
-            }
+        for members in &policy.protected_global {
+            stateful.extend(members.iter().copied());
         }
         let mut target_owners = BTreeMap::new();
         for &(member, app, id) in &policy.target_owners {
@@ -397,6 +357,7 @@ impl Registry {
             };
             registry.plugins.insert(id, Plugin { info, exe: path });
         }
+        seeded |= registry.seed_defaults(policy)?;
         if seeded {
             store
                 .set("registry", &registry.config)
@@ -457,6 +418,7 @@ impl Registry {
     pub fn snapshot(&self, node: Node, nodes: Vec<Node>) -> Snapshot {
         Snapshot {
             host_version: None,
+            supports_expected_plugin: Some(true),
             requires_transfer: self
                 .config
                 .bindings
@@ -589,6 +551,15 @@ impl Registry {
                 && group.is_none_or(|g| g.incompatibility(&p.info.manifest).is_none())
         };
         let owner = self.owner(req, group)?;
+        if owner.is_none()
+            && group.is_some_and(|g| g.scope == Scope::Global)
+            && self.stateful.contains(req.capability.as_str())
+        {
+            return Err(Fault::new(
+                "unavailable",
+                "Missing owner of a protected global store",
+            ));
+        }
         if let Some(&expected) = self.builtin_only.get(req.capability.as_str())
             && (owner != Some(expected) || !self.plugin(expected)?.info.builtin)
         {

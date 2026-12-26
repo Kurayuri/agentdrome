@@ -57,7 +57,7 @@
 | --- | --- | --- |
 | codex / antigravity | 进程管理、`account.verify`、`quota.native`，默认提供受管组 | 原生目录、官方登录和[本机诊断](native-diagnostics.md)留在原应用 |
 | codex-managed / agy-managed | 可接管 `instance.*`、供应商选择及回滚、`runtime.launch/transcripts` | 按应用[迁移受管元数据](managed-transfer.md)，包括默认选择、具名实例、配置备份和来源索引，原目录和运行中的会话保持原位 |
-| accounts / account-manual | `account.*`、`assignment.history`、`account.suggest` | 账号信息、API Key、节点授权和分配历史由账号目录管理。建议策略不直接切号 |
+| accounts / accounts-reauth / account-manual | `account.*`、`assignment.history`、`account.suggest` | 账号信息、API Key、节点授权和分配历史由账号目录管理。[交接](account-transfer.md)后逐个补录密钥。建议策略不直接切号 |
 | providers / presets / models | `provider.*`、`model.*` | 供应商目录和修订、预设、探测及模型映射。发现模型不改变当前路由 |
 | gateway | `gateway.forward`、`gateway.local.*` | 分别处理中心固定转发和本机代理的协议请求，向实际发送端报告计量。请求和响应原文不进入账本 |
 | [proxy](local-proxy.md) | `proxy.configure/status/history`、私有选路与收尾 | 固定候选及其修订、记录实际尝试和健康状态。临时会话凭据仅在宿主内存中有效 |

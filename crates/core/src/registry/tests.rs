@@ -268,3 +268,99 @@ async fn contradictory_stateful_owners_do_not_persist_a_guessed_upgrade() {
     let saved: Settings = store.get("registry").unwrap().unwrap();
     assert_eq!(saved.bindings, old.bindings);
 }
+
+#[tokio::test]
+async fn protected_global_repair_preserves_one_owner_or_fails_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("state")).unwrap();
+    let policy = Grants::default().protected_global_group("initial", &["list", "edit"]);
+    let mut registry = Registry::load(&store, vec![], &policy).await.unwrap();
+    for name in ["initial", "alternate"] {
+        registry.plugins.insert(
+            name.into(),
+            Plugin {
+                info: PluginInfo {
+                    manifest: Manifest::new(name, "Global catalog", "")
+                        .capability(Capability::new("list", "List", Effect::Read))
+                        .capability(Capability::new("edit", "Edit", Effect::Write)),
+                    builtin: name == "initial",
+                    enabled: true,
+                    status: "ready".into(),
+                    error: None,
+                    grants: vec![],
+                    missing_grants: vec![],
+                },
+                exe: PathBuf::new(),
+            },
+        );
+    }
+    let bind =
+        |plugin: &str| Invoke::new("plugin.bind", json!({"capability":"list","plugin":plugin}));
+    let read = Invoke::new("list", json!({})).app("one");
+    assert_eq!(registry.select(&read).unwrap().id(), "initial");
+    // During upgrade, only a unique implicit choice may be persisted.
+    let mut legacy = registry.clone();
+    legacy.config.initialized.clear();
+    legacy.config.bindings.clear();
+    assert!(!legacy.seed_defaults(&policy).unwrap());
+    assert!(legacy.select(&read).is_err());
+    assert!(
+        legacy.diagnostics()["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["code"] == "missing_global_owner" && issue["capability"] == "list")
+    );
+    let mut explicit = legacy.clone();
+    explicit.manage(&store, &bind("alternate"), true).unwrap();
+    assert_eq!(explicit.select(&read).unwrap().id(), "alternate");
+    assert!(explicit.manage(&store, &bind("initial"), true).is_err());
+    let info = &mut legacy.plugins.get_mut("initial").unwrap().info;
+    info.enabled = false;
+    info.status = "disabled".into();
+    let mut incomplete = legacy.clone();
+    incomplete.config.migrated.insert("edit".into());
+    assert!(!incomplete.seed_defaults(&policy).unwrap());
+    assert!(incomplete.select(&read).is_err());
+    assert!(incomplete.manage(&store, &bind("alternate"), true).is_err());
+    assert!(legacy.seed_defaults(&policy).unwrap());
+    assert_eq!(legacy.select(&read).unwrap().id(), "alternate");
+    legacy.plugins = registry.plugins.clone();
+    assert!(!legacy.seed_defaults(&policy).unwrap());
+    assert_eq!(legacy.select(&read).unwrap().id(), "alternate");
+    legacy.config.bindings.clear();
+    assert!(!legacy.seed_defaults(&policy).unwrap());
+    assert!(legacy.manage(&store, &bind("initial"), true).is_err());
+    assert!(registry.manage(&store, &bind("alternate"), true).is_err());
+    registry.config.bindings = vec![
+        binding("list", "alternate", "one"),
+        binding("edit", "initial", "two"),
+    ];
+    for owner in ["initial", "alternate"] {
+        assert!(registry.manage(&store, &bind(owner), true).is_err());
+    }
+    registry.config.bindings[1].plugin = "alternate".into();
+    assert!(registry.select(&read).is_err());
+    assert!(registry.manage(&store, &bind("initial"), true).is_err());
+    let plan = registry.manage(&store, &bind("alternate"), false).unwrap();
+    assert_eq!(plan["replaced"], json!(registry.config.bindings));
+    assert_eq!(
+        registry.manage(&store, &bind("alternate"), true).unwrap(),
+        plan
+    );
+    assert_eq!(registry.select(&read).unwrap().id(), "alternate");
+    let unbind = Invoke::new("plugin.unbind", json!(binding("edit", "alternate", "")));
+    assert!(registry.manage(&store, &unbind, true).is_err());
+    registry.plugins.remove("alternate");
+    assert!(registry.select(&read).is_err());
+    registry.config.bindings.clear();
+    assert!(registry.select(&read).is_err());
+    let reopened = Registry::load(&store, vec![], &policy).await.unwrap();
+    assert_eq!(
+        reopened.config.bindings,
+        vec![
+            binding("list", "alternate", ""),
+            binding("edit", "alternate", "")
+        ]
+    );
+}

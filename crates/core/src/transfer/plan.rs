@@ -112,6 +112,7 @@ mod tests {
     #[test]
     fn compatibility_and_snapshot_are_checked_before_restore() {
         let mut op = Transfer {
+            checks: None,
             app: None,
             from: "one",
             to: "two",

@@ -80,8 +80,42 @@ impl Registry {
         self.plugins.insert(id, plugin);
         Ok(advertised)
     }
+    // Before the first protected binding, an ambiguous legacy catalog
+    // needs an explicit owner. Once initialized it can never re-enter bootstrap.
+    // A pre-global per-application binding is unreadable until repaired.
+    // Scope normalization may keep the sole owner, never change it, and
+    // must not silently reconcile multiple existing stores.
+    fn repair_global_scope(&self, b: &Binding) -> bool {
+        let Some(group) = self
+            .group(&b.capability)
+            .filter(|g| g.scope == Scope::Global)
+        else {
+            return false;
+        };
+        if !self.stateful.contains(b.capability.as_str())
+            || !self.owns_group(&b.plugin, group.members)
+        {
+            return false;
+        }
+        let mut rows = self
+            .config
+            .bindings
+            .iter()
+            .filter(|row| group.members.contains(&row.capability.as_str()))
+            .peekable();
+        if rows.peek().is_none() {
+            return !self.config.initialized.contains(group.members[0])
+                && !group
+                    .members
+                    .iter()
+                    .any(|id| self.config.migrated.contains(*id));
+        }
+        rows.any(|row| !row.app.is_empty() || !row.instance.is_empty())
+    }
     fn check_binding(&self, b: &Binding) -> Outcome<()> {
-        if self.direct.contains(b.capability.as_str()) || self.migration_required(&b.capability) {
+        if self.direct.contains(b.capability.as_str())
+            || (self.migration_required(&b.capability) && !self.repair_global_scope(b))
+        {
             return Err(bad(
                 "Use plugin replace to migrate the whole capability family",
             ));
@@ -220,6 +254,9 @@ impl Registry {
                 true
             }
         });
+        if scope == Scope::Global && self.stateful.contains(b.capability.as_str()) {
+            settings.initialized.insert(family[0].capability.clone());
+        }
         settings.bindings.extend_from_slice(&family);
         self.preserve_targets(&settings, &b)?;
         let summary = json!({"binding":b,"bindings":family,"replaced":replaced,"missing_grants":missing,"migrates_data":false});

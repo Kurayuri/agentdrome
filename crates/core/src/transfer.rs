@@ -2,7 +2,7 @@
 //! the pagination envelope but never interprets the business rows.
 mod plan;
 use crate::{Core, registry::bad};
-use agentdrome_contracts::{Effect, Invoke, Outcome, Phase, Visibility};
+use agentdrome_contracts::{Effect, Invoke, Outcome, Phase, PluginInfo, Visibility};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -93,7 +93,16 @@ impl Verification {
     }
 }
 
+/// Optional distribution checks execute inside the same mutation gate as
+/// the transfer. The host cannot infer domain requirements from row hashes.
+pub struct TransferChecks {
+    pub endpoint: fn(&PluginInfo) -> Outcome<()>,
+    pub page: fn(&Value) -> Outcome<()>,
+    pub readback: fn(&Value, &Value) -> Outcome<()>,
+}
+
 pub struct Transfer<'a> {
+    pub checks: Option<&'a TransferChecks>,
     /// For a protected target, move its entire single-application store.
     /// None keeps the existing global transfer semantics.
     pub app: Option<&'a str>,
@@ -155,6 +164,9 @@ impl Core {
             }
         }
         for endpoint in [src, dst] {
+            if let Some(checks) = op.checks {
+                (checks.endpoint)(&endpoint.info)?;
+            }
             let export = endpoint.capability(op.export)?;
             let restore = endpoint.capability(op.restore)?;
             if export.effect != Effect::Read
@@ -182,6 +194,10 @@ impl Core {
         };
         let first = executor.call(src, &read(Value::Null), None).await?;
         let existing = executor.call(dst, &read(Value::Null), None).await?;
+        if let Some(checks) = op.checks {
+            (checks.page)(&first)?;
+            (checks.page)(&existing)?;
+        }
         let mut source = Verification::new(&first)?;
         let mut destination = Verification::new(&first)?;
         let mut before = Verification::new(&existing)?;
@@ -213,6 +229,10 @@ impl Core {
             summary["app"] = json!(app);
             summary["all_instances"] = json!(true);
             summary["source_stays_enabled"] = json!(next.plugin(op.from)?.info.enabled);
+        }
+        if draft.is_some() || op.checks.is_some() {
+            summary["source_version"] = json!(src.info.manifest.version);
+            summary["destination_version"] = json!(dst.info.manifest.version);
             summary["source_executable"] = json!(registry.installed_digest(op.from));
             summary["destination_executable"] = json!(registry.installed_digest(op.to));
         }
@@ -249,11 +269,20 @@ impl Core {
                 break;
             }
             page = executor.call(src, &read(page["next"].take()), None).await?;
+            if let Some(checks) = op.checks {
+                (checks.page)(&page)?;
+            }
             source.accept(&page)?;
         }
         let mut cursor = Value::Null;
         loop {
             let mut check = executor.call(dst, &read(cursor), None).await?;
+            if let Some(checks) = op.checks {
+                (checks.page)(&check)?;
+                if destination.received == 0 {
+                    (checks.readback)(&summary["source_summary"], &check["migration"]["summary"])?;
+                }
+            }
             if destination.received == 0
                 && let Some(expected) = &target_proof
                 && &plan::target_proof(&check)? != expected

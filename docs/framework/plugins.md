@@ -41,7 +41,7 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 
 - 目标由 `node`、`app`、`instance` 和 `capability` 定位。先匹配相同应用和实例的绑定，其次应用，再次实例，最后全局。没有显式绑定时必须恰好有一个匹配的已启用实现。发生歧义时先在目标主机绑定。禁用已绑定插件会让对应能力明确不可用。
 - 对共享状态的能力，显式绑定和自动选择都要求同一个插件完整实现整组，包括私有调用。只实现部分成员的插件可以安装，其余独立能力照常使用。安装结果和 `plugin list` 的 `error` 字段会说明缺少的成员或范围限制，返回的能力列表会排除不可路由的组。
-- 普通绑定不复制数据。`plugin replace` 默认迁移账本，另支持价目表、供应商目录、同步队列和[受管选择与索引](managed-transfer.md)。数据仍归各插件的 `data/<插件ID>`。账号库、密钥和重新授权单独处理。
+- 普通绑定不复制数据。`plugin replace` 默认迁移账本，另支持价目表、供应商目录、同步队列和[受管选择与索引](managed-transfer.md)。数据仍归各插件的 `data/<插件ID>`。[账号库交接](account-transfer.md)要求单独确认重新授权，只传公开资料、节点授权和审计，不传 API Key 或密文。
 - 账本必须提供 `telemetry.ingest`、`summary`、`history`、`quota`、`export`、`restore`（均带 `telemetry.` 前缀）。迁入、补价、核账、来源查询、备份、恢复与[维护](ledger-retention.md)（`telemetry.maintain`）等可选能力跟随同一实现。目标缺失相应能力时没有隐式回退。
 - 宿主核对版本、游标、页链、回执与回读内容。失败保留源绑定，目标可能有未启用的暂存或完整副本。切换期间原实现继续提供读取，写入串行等待。参考[完整账本示例](../../examples/alternate-telemetry/README.md)。
 - 同一 ID 的不同程序不能直接覆盖现有文件。重新安装完全相同的文件与摘要可以修复损坏的已安装副本。卸载前先禁用外部插件并解除绑定，保留私有数据。
@@ -56,7 +56,7 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 | 应用 `application` | `usage.collect`、`account.suggest`、`quota.targets/query`、同步和补传、`routing.select`、`gateway.local.*`、`gateway.filter.*` | 按 `--app` 选择，使用默认实例。通用队列无需枚举所有来源应用 |
 | 目标 `target` | `instance.*`、`provider.activate/deactivate/selection/rollback`、`runtime.launch/transcripts` | 按应用和实例定位。Codex 和 AGY 的受管组受保护，更换所有者时按应用一起迁移默认和具名实例 |
 
-如果旧版曾按局部范围绑定全局目录，需要在本机预演并修正整组，例如 `plugin bind account.list accounts`。核对旧记录实际归属后再确认。替换 `usage.collect` 还会执行[采集历史核对](../../plugins/sync/README.md)。当前演示中可为第三个应用单独安装[示例解析器](../../examples/sample-usage/plugin.py)，也可换用[示例分析视图](../../examples/sample-dashboard/README.md)。
+如果旧版曾按局部范围绑定全局目录，需要在本机预演并修正整组，账号组只能修正同一个实现的旧局部绑定，或为没有唯一实现的旧目录指定首次归属。核对原库确由 `accounts` 保管后才使用 `plugin bind account.list accounts`。已经确定的账号库只能经校验交接。替换 `usage.collect` 还会执行[采集历史核对](../../plugins/sync/README.md)。当前演示中可为第三个应用单独安装[示例解析器](../../examples/sample-usage/plugin.py)，也可换用[示例分析视图](../../examples/sample-dashboard/README.md)。
 
 ### 迁移演练
 
