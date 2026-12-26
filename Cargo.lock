@@ -265,6 +265,9 @@ dependencies = [
 [[package]]
 name = "agentdrome-native-spec"
 version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "agentdrome-platform"

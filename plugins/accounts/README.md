@@ -4,6 +4,10 @@
 
 已有目录可按[交接本机账号库](../../docs/framework/account-transfer.md)切换到随附的 `accounts-reauth` 并反向迁回。两个实现分别保管本机密钥。每次交接后逐个补录 API Key，原生身份继续由对应客户端核实。编辑已有账号时可用 `if_revision` 限定原修订，省略 `nodes`、`group` 和 `tags` 时保留当前范围。
 
+`account.save` 和 `provider.save` 的输入清单通过 `x-native-apps` 列出当前构建支持的应用。原生登录只支持本机托管。只有支持直连 API 的应用才能创建中心托管的 API 账号并授权给节点。账号列表和供应商列表仍是公开元数据，跨机查看目录不会获得登录或调用权限。
+
+普通构建不包含 `demo-cli`。启用 `agentdrome-native-spec/example` 的测试构建只允许为它创建 `kind=native`、`custody=local` 的账号。导入公开配置后状态为 `login_required`，须在本机单独核实身份。
+
 ## 分组与检查
 
 ```sh

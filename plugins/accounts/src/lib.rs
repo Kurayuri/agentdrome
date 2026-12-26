@@ -3,6 +3,7 @@
 mod evidence;
 pub mod registry;
 
+use agentdrome_native_spec::{Identity, apps, lookup};
 use agentdrome_plugin_sdk::{Call, Capability, Context, Effect, Manifest, Visibility};
 use anyhow::{Context as _, Result, ensure};
 use chrono::Utc;
@@ -41,10 +42,11 @@ pub fn serve(policy: Policy) -> Result<()> {
         policy.title(),
         "仅提供本机受管原生账号建议，不刷新配额或切换登录",
     )
-    .app("codex")
-    .app("agy")
     .instance("default")
     .requires("account.list");
+    for app in apps() {
+        plugin = plugin.app(app);
+    }
     if policy != Policy::Manual {
         plugin = plugin
             .requires("quota.targets")
@@ -102,11 +104,12 @@ struct Candidate {
 }
 
 fn suggest(ctx: &mut Context, call: &Call, policy: Policy) -> Result<Value> {
+    let adapter = lookup(&call.app).context("请在本机的默认应用实例操作")?;
+    let shared_keyring = adapter.identity == Identity::SharedKeyring;
     ensure!(
         call.capability == "account.suggest"
             && call.node == call.local_node
             && !call.node.is_empty()
-            && matches!(call.app.as_str(), "codex" | "agy")
             && call.instance == "default",
         "请在本机的默认应用实例操作"
     );
@@ -149,7 +152,7 @@ fn suggest(ctx: &mut Context, call: &Call, policy: Policy) -> Result<Value> {
         }
     };
     if policy != Policy::Manual && !rows.is_empty() {
-        if call.app == "agy" {
+        if shared_keyring {
             for row in &mut rows {
                 row.status = "unverified".into();
             }
@@ -174,7 +177,7 @@ fn suggest(ctx: &mut Context, call: &Call, policy: Policy) -> Result<Value> {
     Ok(
         json!({"app":call.app,"policy":policy.name(),"scope":"advice","network":false,"automatic":false,
         "changes_default_login":false,"changes_managed_cli":false,"interrupts_tasks":false,
-        "global_switch":"unsupported","system_keyring_may_be_shared":call.app=="agy",
+        "global_switch":"unsupported","system_keyring_may_be_shared":shared_keyring,
         "min_remaining":if policy==Policy::Threshold{Some(min)}else{None},
         "max_age_seconds":if policy==Policy::Manual{None}else{Some(age)},
         "message":message,"recommended_account_id":recommendation,"candidates":rows}),

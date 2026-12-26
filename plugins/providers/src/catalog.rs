@@ -1,3 +1,4 @@
+use agentdrome_native_spec::{Route, lookup};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,17 @@ pub struct Provider {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_revision: Option<u64>,
 }
+
+/// Revalidate persisted or received rows against this build's adapter set.
+/// An assigned row always represents a hub route, never a local credential.
+impl Provider {
+    pub fn route(&self) -> Option<Route> {
+        lookup(&self.app)?.route(&self.protocol).filter(|route| {
+            route.accepts(&self.custody) && (!self.assigned || self.custody == "hub")
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
@@ -217,6 +229,12 @@ pub fn endpoint(protocol: &str, base: &str) -> Result<String> {
 }
 
 impl Edit {
+    pub fn route(&self) -> Result<Route> {
+        lookup(&self.app)
+            .and_then(|app| app.route(&self.protocol))
+            .context("应用与协议不匹配")
+    }
+
     pub fn prepare(&self, account: &Value, old: Option<&Provider>) -> Result<Provider> {
         ensure!(
             text(&self.name) && text(&self.model),
@@ -226,19 +244,8 @@ impl Edit {
             account["id"] == self.account_id && account["app"] == self.app,
             "供应商与账号不匹配"
         );
-        ensure!(
-            matches!(
-                (self.app.as_str(), self.protocol.as_str()),
-                ("codex", "responses" | "native" | "chat" | "anthropic")
-                    | ("agy", "gemini" | "native")
-            ),
-            "应用与协议不匹配"
-        );
-        let kind = if self.protocol == "native" {
-            "native"
-        } else {
-            "api_key"
-        };
+        let route = self.route()?;
+        let kind = route.kind();
         ensure!(account["kind"] == kind, "账号认证与供应商协议不匹配");
         ensure!(
             self.balance_method.disabled()
@@ -247,8 +254,10 @@ impl Edit {
         );
         let custody = account["custody"].as_str().context("缺少托管位置")?;
         ensure!(matches!(custody, "local" | "hub"), "托管位置无效");
-        if matches!(self.protocol.as_str(), "chat" | "anthropic") {
-            ensure!(custody == "local", "Chat 和 Anthropic 只支持本机代理");
+        if route == Route::ProxyOnly {
+            ensure!(route.accepts(custody), "Chat 和 Anthropic 只支持本机代理");
+        } else {
+            ensure!(route.accepts(custody), "原生账号必须在本机登录");
         }
         if let Some(old) = old {
             ensure!(

@@ -133,6 +133,37 @@ pub fn apps() -> Vec<&'static str> {
     ADAPTERS.iter().map(|a| a.app).collect()
 }
 
+/// Public form hints only. Keep executable targets, environment variables and
+/// login arguments out of account and provider catalogs.
+pub fn form_apps() -> Vec<serde_json::Value> {
+    ADAPTERS
+        .iter()
+        .map(|adapter| {
+            serde_json::json!({
+                "app": adapter.app,
+                "native": adapter.account("native", "local"),
+                "direct": adapter.direct.map(Api::protocol),
+                "proxy_only": adapter.proxy_only,
+            })
+        })
+        .collect()
+}
+
+/// Preserve the established form ordering: native, direct, then proxy only.
+pub fn protocols() -> Vec<&'static str> {
+    let mut names = vec!["native"];
+    for protocol in ADAPTERS
+        .iter()
+        .filter_map(|a| a.direct.map(Api::protocol))
+        .chain(ADAPTERS.iter().flat_map(|a| a.proxy_only.iter().copied()))
+    {
+        if !names.contains(&protocol) {
+            names.push(protocol);
+        }
+    }
+    names
+}
+
 /// The credential variable and endpoint pair understood by a compatible
 /// child command. Callers must still check the app and the selected route.
 pub fn proxy_env(protocol: &str) -> Option<(&'static str, &'static str)> {
@@ -215,5 +246,35 @@ mod tests {
             assert!(!sample.account("api_key", "local"));
             assert!(!sample.account("api_key", "hub"));
         }
+    }
+
+    #[test]
+    fn form_hints_are_a_public_projection_of_enabled_routes() {
+        let hints = form_apps();
+        assert_eq!(hints.len(), ADAPTERS.len());
+        for (hint, adapter) in hints.iter().zip(ADAPTERS) {
+            assert_eq!(hint.as_object().unwrap().len(), 4);
+            assert_eq!(hint["app"], adapter.app);
+            assert_eq!(hint["native"], true);
+            assert_eq!(
+                hint["direct"],
+                serde_json::json!(adapter.direct.map(Api::protocol))
+            );
+            assert_eq!(hint["proxy_only"], serde_json::json!(adapter.proxy_only));
+            for name in protocols() {
+                let visible = name == "native"
+                    || hint["direct"] == name
+                    || hint["proxy_only"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p == name);
+                assert_eq!(visible, adapter.route(name).is_some());
+            }
+        }
+        assert_eq!(
+            protocols(),
+            ["native", "responses", "gemini", "chat", "anthropic"]
+        );
     }
 }

@@ -1,3 +1,4 @@
+use agentdrome_native_spec::{apps, form_apps};
 use agentdrome_plugin_sdk::{Capability, Effect, Manifest, Visibility};
 use serde_json::json;
 
@@ -5,14 +6,14 @@ pub fn manifest() -> Manifest {
     use Effect::*;
     let id = json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}});
     let edit = json!({"type":"object","required":["name","app","kind","custody"],"additionalProperties":false,
-    "properties":{
+    "x-native-apps":form_apps(),"properties":{
         "id":{"type":"string","description":"编辑时填写现有账号 ID"},
         "if_revision":{"type":"integer","minimum":1,"description":"仅在账号修订号仍一致时保存"},
         "name":{"type":"string","minLength":1,"maxLength":256,"description":"新名称最多 128 字节，可保留较长的旧名称"},
         "group":{"type":"string","maxLength":64,"description":"选填。留空清除分组。"},
         "tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64},
             "maxItems":32,"description":"选填。公开标签，使用逗号或换行分隔。"},
-        "app":{"type":"string","enum":["codex","agy"]},
+        "app":{"type":"string","enum":apps()},
         "kind":{"type":"string","enum":["native","api_key"]},
         "custody":{"type":"string","enum":["local","hub"]},
         "api_key":{"type":"string","writeOnly":true,"format":"password","description":"编辑时留空以保留原密钥"},

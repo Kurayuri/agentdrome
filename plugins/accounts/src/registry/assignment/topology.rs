@@ -8,7 +8,14 @@ pub fn providers(ctx: &mut Context) -> Result<BTreeMap<String, Vec<Value>>> {
         .context("无法读取供应商目录")?;
     let mut providers: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for p in values {
-        if p["custody"] != "hub" || p["assigned"] == true {
+        if p["custody"] != "hub"
+            || p["assigned"] == true
+            || !p["app"]
+                .as_str()
+                .and_then(agentdrome_native_spec::lookup)
+                .and_then(|app| app.route(p["protocol"].as_str()?))
+                .is_some_and(|route| route.accepts("hub"))
+        {
             continue;
         }
         let account = p["account_id"].as_str().context("供应商缺少账号绑定")?;
@@ -33,7 +40,7 @@ pub fn read(ctx: &mut Context, db: &Connection, call: &Call) -> Result<Value> {
     let (mut expired, mut expiring) = (0, 0);
     for data in query.query_map([], |row| row.get::<_, String>(0))? {
         let a: Account = serde_json::from_str(&data?)?;
-        if a.custody != "hub" || a.kind != "api_key" || !call.app.is_empty() && call.app != a.app {
+        if !a.delegated() || !call.app.is_empty() && call.app != a.app {
             continue;
         }
         let mut nodes = Vec::new();
