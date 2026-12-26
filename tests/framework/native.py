@@ -326,6 +326,19 @@ class Native(unittest.TestCase):
             self.assertEqual(self.cli("launch", app)["home"], authorized["home"])
         self.assertFalse((self.base / "calls").exists())
 
+    def test_provider_models_stay_literal_and_invalid_options_cannot_displace_a_selection(self):
+        app = "codex"
+        account = self.invoke("account.save", app, {
+            "name": "Synthetic", "app": app, "kind": "native", "custody": "local",
+        }, apply=True)
+        data = {"app": app, "account_id": account["id"], "protocol": "native"}
+        ok = self.invoke("provider.save", app, dict(data, name="Tagged", model="demo@v1"), apply=True)
+        self.invoke("provider.activate", app, {"provider_id": ok["id"]}, apply=True)
+        self.assertEqual(self.cli("launch", app)["args"], ["--model", "demo@v1"])
+        bad = self.invoke("provider.save", app, dict(data, name="Bad", model="--help"), apply=True)
+        self.invoke("provider.activate", app, {"provider_id": bad["id"]}, apply=True, reject="启动参数")
+        self.assertEqual(self.cli("launch", app)["args"], ["--model", "demo@v1"])
+
     def test_service_selects_native_targets_across_shells(self):
         service = Host(self.base, "running", "standalone")
         service.env.update(self.env)

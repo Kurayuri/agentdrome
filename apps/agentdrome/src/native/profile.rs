@@ -5,7 +5,7 @@ use super::LaunchPlan;
 use agentdrome_native_spec::{Adapter, Api, Identity, Profile};
 use agentdrome_platform::{
     files::ensure_private_dir,
-    launch::{Settings, account_dir, provider_dir, validate_model},
+    launch::{Settings, account_dir, provider_dir, validate_provider_model},
 };
 use anyhow::{Context, Result, ensure};
 use rustix::process::geteuid;
@@ -25,14 +25,14 @@ use uuid::Uuid;
 pub(crate) enum Selection {
     Default {},
     Account {
-        account_id: Uuid,
+        account_id: String,
         home: PathBuf,
         instance_id: Option<Uuid>,
         settings: Option<Settings>,
         model: Option<String>,
     },
     Provider {
-        provider_id: Uuid,
+        provider_id: String,
         revision: u64,
         home: PathBuf,
     },
@@ -61,6 +61,14 @@ impl Selection {
         account: Option<&str>,
         instance: Option<Uuid>,
     ) -> Result<Self> {
+        ensure!(
+            value.is_object()
+                && value.get("settings").is_none_or(|s| s.is_null()
+                    || (s.is_object()
+                        && s.get("project")
+                            .is_none_or(|p| p.is_null() || p.is_object()))),
+            "实例设置须为对象"
+        );
         let selected: Self = serde_json::from_value(value).context("不支持的启动描述")?;
         let root = dir.join("data").join(spec.owner);
         let (home, expected) = match &selected {
@@ -75,11 +83,14 @@ impl Selection {
                 settings,
                 model,
             } => {
-                let id = account_id.to_string();
+                // Legacy IDs may be uppercase or compact. The account table
+                // and the original profile hash both use their exact bytes.
+                ensure!(Uuid::parse_str(account_id).is_ok(), "无效账号标识");
                 ensure!(
                     instance_id == &instance
                         && instance.is_some() == settings.is_some()
-                        && account.is_none_or(|requested| requested == id && instance.is_none())
+                        && account
+                            .is_none_or(|requested| requested == account_id && instance.is_none())
                         && !(instance.is_some() && model.is_some()),
                     "启动账号、实例或参数与所选目标不符"
                 );
@@ -87,9 +98,9 @@ impl Selection {
                     s.validate(spec.app)?;
                 }
                 if let Some(m) = model {
-                    validate_model(m)?;
+                    validate_provider_model(m)?;
                 }
-                (home, account_dir(&root, &id))
+                (home, account_dir(&root, account_id))
             }
             Self::Provider {
                 provider_id,
@@ -100,13 +111,11 @@ impl Selection {
                     account.is_none()
                         && instance.is_none()
                         && *revision > 0
+                        && Uuid::parse_str(provider_id).is_ok()
                         && spec.direct == Some(Api::GeminiEnvironment),
                     "不支持此供应商启动描述"
                 );
-                (
-                    home,
-                    provider_dir(&root, &provider_id.to_string(), *revision),
-                )
+                (home, provider_dir(&root, provider_id, *revision))
             }
         };
         ensure!(
@@ -139,7 +148,7 @@ impl Selection {
         {
             let p = provider.context("缺少供应商信息")?;
             ensure!(
-                p["id"] == provider_id.to_string()
+                p["id"] == provider_id.as_str()
                     && p["revision"] == *revision
                     && p["app"] == spec.app
                     && p["protocol"] == Api::GeminiEnvironment.protocol()
@@ -171,6 +180,13 @@ impl Selection {
         }
         match self {
             Self::Default {} => {
+                // A native-only adapter has no reason to inherit API keys.
+                // Existing dual-mode clients keep their default environment.
+                if !spec.account("api_key", "local") {
+                    for key in spec.remove {
+                        command.env_remove(key);
+                    }
+                }
                 if let Some(home) = &plan.default_home {
                     ensure!(home.is_absolute(), "宿主默认配置目录必须是绝对路径");
                     command.env(spec.home_env, home);

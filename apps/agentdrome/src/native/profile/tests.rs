@@ -76,6 +76,8 @@ fn an_instance_rechecks_the_registered_options_and_does_not_accept_a_second_mode
     value["model"] = Value::Null;
     value["settings"]["args"] = json!(["--no-alt-screen"]);
     assert!(!valid(value.clone()));
+    value["settings"] = json!([null, ["--model", "demo"]]);
+    assert!(!valid(value.clone()));
     value["settings"] = Value::Null;
     assert!(!valid(value));
 }
@@ -109,4 +111,50 @@ fn provider_selection_is_revision_scoped_and_credentials_only_come_from_the_host
     assert!(!checked(&plan));
     plan.profile["revision"] = json!(4);
     assert!(!checked(&plan));
+}
+
+#[test]
+fn legacy_uuids_keep_their_database_keys_and_profile_locations() {
+    let (tmp, spec, root) = setup("agy");
+    let raw = "00112233445566778899AABBCCDDEEFF";
+    let canonical = Uuid::parse_str(raw).unwrap().to_string();
+    let value = json!({"mode":"account","account_id":raw,"home":account_dir(&root,raw)});
+    assert!(Selection::parse(spec, tmp.path(), value.clone(), Some(raw), None).is_ok());
+    assert!(Selection::parse(spec, tmp.path(), value, Some(&canonical), None).is_err());
+    let home = provider_dir(&root, raw, 7);
+    ensure_private_dir(&home).unwrap();
+    let plan = LaunchPlan {
+        binary: "/example".into(),
+        default_home: None,
+        user_home: None,
+        profile: json!({"mode":"provider","provider_id":raw,"home":home,"revision":7,
+            "provider":{"id":raw,"app":"agy","revision":7,"protocol":"gemini",
+            "base_url":"https://example.invalid","api_key":"synthetic"}}),
+    };
+    let selected = Selection::from_host(spec, tmp.path(), &plan, None, None).unwrap();
+    assert!(matches!(selected,Selection::Provider{provider_id,..} if provider_id==raw));
+}
+
+#[test]
+fn default_environment_matches_the_clients_authentication_modes() {
+    for spec in agentdrome_native_spec::ADAPTERS {
+        let plan = LaunchPlan {
+            binary: "/example".into(),
+            user_home: None,
+            default_home: Some("/example/home".into()),
+            profile: json!({"mode":"default"}),
+        };
+        let selection =
+            Selection::from_host(spec, Path::new("/example"), &plan, None, None).unwrap();
+        let mut cmd = Command::new(&plan.binary);
+        cmd.env("OPENAI_API_KEY", "synthetic")
+            .env("DEMO_API_KEY", "synthetic");
+        selection.apply(spec, &mut cmd, &plan, false, &[]).unwrap();
+        for key in ["OPENAI_API_KEY", "DEMO_API_KEY"] {
+            let kept = cmd
+                .get_envs()
+                .any(|(name, value)| name == key && value.is_some());
+            assert_eq!(kept, spec.account("api_key", "local"));
+        }
+    }
 }

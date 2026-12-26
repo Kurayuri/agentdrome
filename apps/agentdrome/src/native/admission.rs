@@ -101,9 +101,7 @@ impl App {
             ..
         } = selected
         {
-            launch["provider"] = self
-                .credential(app, &provider_id.to_string(), revision)
-                .await?;
+            launch["provider"] = self.credential(app, &provider_id, revision).await?;
         }
         Ok(launch)
     }
