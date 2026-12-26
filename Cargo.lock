@@ -110,6 +110,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-checks"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-metrics",
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agentdrome-codex"
 version = "0.2.0"
 dependencies = [
