@@ -11,7 +11,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from desktop_bus import Tray, notify
-from desktop_labels import STATUS, lines
+from desktop_labels import STATUS, group_note, lines
 from desktop_model import Alerts
 
 
@@ -83,7 +83,10 @@ class Desktop:
                   ("cost", "费用（USD）"), ("scheduled", "自动采集"), ("last", "最近采集成功"),
                   ("peers", "配对节点")]
         for i, (key, name) in enumerate(fields):
-            grid.attach(label(name, "dim-label"), 0, i, 1, 1)
+            caption = label(name, "dim-label")
+            if key == "requests":
+                self.count_label = caption
+            grid.attach(caption, 0, i, 1, 1)
             style = "primary" if key == "requests" else "strong" if key == "tokens" else None
             value = label("—", style, right=True)
             value.set_hexpand(True)
@@ -91,6 +94,9 @@ class Desktop:
             grid.attach(value, 1, i, 1, 1)
             self.labels[key] = value
         box.add(grid)
+        self.groups = label(style="note")
+        self.groups.set_no_show_all(True)
+        box.add(self.groups)
         box.add(Gtk.Separator())
         row = Gtk.Box(spacing=10, homogeneous=True)
         self.pages = []
@@ -209,6 +215,10 @@ class Desktop:
             button.set_sensitive(report.connected)
         at = datetime.fromtimestamp(report.checked_at).strftime("%H:%M:%S")
         self.title.set_subtitle(f"{STATUS[report.status]} · {at}")
+        note = group_note(report.usage)
+        self.count_label.set_text("计量总数" if note else "请求次数")
+        self.groups.set_text(note)
+        self.groups.set_visible(bool(note))
         for key, value in lines(report).items():
             self.labels[key].set_text(value)
         if self.tray:

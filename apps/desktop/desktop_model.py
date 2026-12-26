@@ -41,26 +41,50 @@ class Usage:
     unknown_token_requests: int | None
     recorded_usd: str
     estimated_usd: str
+    prompt_model_groups: int = 0
+
+    def __post_init__(self):
+        # Shared by the Linux ledger projection and the WSL wire decoder.
+        require(count(self.prompt_model_groups) <= count(self.requests))
+        require(count(self.unknown_requests) <= self.requests)
+        if self.unknown_token_requests is not None:
+            require(count(self.unknown_token_requests) <= self.unknown_requests)
+        tokens = sum(count(n) for n in (self.input, self.output, self.cache_read, self.cache_write))
+        if not self.requests or self.unknown_token_requests == self.requests:
+            require(tokens == 0)
+        recorded = Decimal(money(self.recorded_usd))
+        estimate = Decimal(money(self.estimated_usd))
+        if self.unknown_requests == self.requests:
+            require(recorded == estimate == 0)
 
     @classmethod
     def parse(cls, result, node, window):
         groups = result["groups"]
-        require(isinstance(groups, list) and all(g["node"] == node for g in groups))
-        keys = ("requests", "input", "output", "cache_read", "cache_write", "unknown_requests")
-        totals = {name: count(result[name]) for name in keys}
-        for name, amount in totals.items():
-            require(amount == sum(count(row[name]) for row in groups))
-        unknown = result.get("unknown_token_requests")
-        if unknown is not None:
-            require(count(unknown) <= totals["requests"])
-        require(totals["unknown_requests"] <= totals["requests"])
-        recorded = money(result["recorded_usd"])
-        estimate = money(result["estimated_usd"])
+        require(isinstance(groups, list))
+        counters = ("requests", "input", "output", "cache_read", "cache_write", "unknown_requests")
+
+        def project(row):
+            item = cls(*window, *(row[name] for name in counters), row.get("unknown_token_requests"),
+                       row["recorded_usd"], row["estimated_usd"], row.get("prompt_model_groups", 0))
+            require(Decimal(money(row["cost_usd"])) == Decimal(item.recorded_usd) + Decimal(item.estimated_usd))
+            return item
+
         with localcontext() as ctx:
             ctx.prec = 64
-            require(Decimal(money(result["cost_usd"])) == Decimal(recorded) + Decimal(estimate))
-        return cls(*window, **totals, unknown_token_requests=unknown,
-                   recorded_usd=recorded, estimated_usd=estimate)
+            total = project(result)
+            keys = counters + (("unknown_token_requests",) if total.unknown_token_requests is not None else ())
+            sums = dict.fromkeys(keys, 0)
+            recorded = estimate = Decimal(0)
+            for row in groups:
+                require(row["node"] == node)
+                item = project(row)
+                for key in keys:
+                    sums[key] += count(row[key])
+                recorded += Decimal(item.recorded_usd)
+                estimate += Decimal(item.estimated_usd)
+            require(all(result[key] == value for key, value in sums.items()))
+            require(recorded == Decimal(total.recorded_usd) and estimate == Decimal(total.estimated_usd))
+            return total
 
 
 @dataclass(frozen=True)

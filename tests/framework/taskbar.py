@@ -20,7 +20,7 @@ from desktop_model import Jobs, Peers, Report, Usage
 from desktop_wsl import LIMIT, MAX_AGE, Probe, command, decode, fresh
 
 NOW = 1_800_000_000
-REPORT = Report("online", NOW, Usage(NOW - 3600, NOW + 82800, 31, 22, 3, 1, 0, 2, 3, "1.5", "0"),
+REPORT = Report("online", NOW, Usage(NOW - 3600, NOW + 82800, 31, 22, 3, 1, 0, 2, 1, "1.5", "0"),
                 "both", Jobs(1, 0, 0, NOW - 19), Peers(1, 2))
 
 
@@ -64,6 +64,8 @@ class Taskbar(unittest.TestCase):
 
     def test_strict_projection_and_expiry_including_the_linux_day_boundary(self):
         self.assertEqual(decode(encode(REPORT), 0, NOW), REPORT)
+        grouped = replace(REPORT, usage=replace(REPORT.usage, prompt_model_groups=3))
+        self.assertEqual(decode(encode(grouped), 0, NOW), grouped)
         partial = replace(REPORT, usage=None, status="partial")
         self.assertEqual(decode(encode(partial), 0, NOW), partial)
         for status in ("offline", "expired", "invalid"):
@@ -74,10 +76,16 @@ class Taskbar(unittest.TestCase):
             self.assertEqual(decode(encode(REPORT), 0, at), Report("stale", 0))
         boundary = replace(REPORT, usage=replace(REPORT.usage, start=NOW - 86399, end=NOW + 1))
         self.assertEqual(fresh(boundary, NOW + 1), Report("stale", 0))
+        legacy = asdict(REPORT)
+        legacy["usage"].pop("prompt_model_groups", None)
+        self.assertEqual(decode(json.dumps(legacy).encode(), 0, NOW), REPORT)
+        for key, value in (("unknown_requests", 32), ("recorded_usd", "private"),
+                           ("unknown_token_requests", 3), ("prompt_model_groups", 32),
+                           ("prompt_model_groups", True), ("unknown_requests", 31)):
+            changed = {**legacy, "usage": {**legacy["usage"], key: value}}
+            self.assertEqual(decode(json.dumps(changed).encode(), 0, NOW), Report("invalid", 0))
         for row in (replace(REPORT, schedule="private"), replace(REPORT, status="expired"),
-                    replace(REPORT, jobs=Jobs(False, 0, 0, None)), replace(REPORT, peers=Peers(5, 1)),
-                    replace(REPORT, usage=replace(REPORT.usage, unknown_requests=32)),
-                    replace(REPORT, usage=replace(REPORT.usage, recorded_usd="private"))):
+                    replace(REPORT, jobs=Jobs(False, 0, 0, None)), replace(REPORT, peers=Peers(5, 1))):
             self.assertEqual(decode(encode(row), 0, NOW), Report("invalid", 0))
         raw = encode(REPORT)
         for malformed in (raw + raw, raw.replace(b"{", b'{"status":"online",', 1),
@@ -160,9 +168,15 @@ window.show(replace(valid, status="partial", peers=None))
 root.update_idletasks()
 assert window.brand.winfo_width() < window.badge.winfo_x()
 assert "部分缺失" in root.title()
+window.show(replace(valid, usage=replace(valid.usage, prompt_model_groups=3)))
+root.update_idletasks()
+assert "今日计量 1,234 条" in root.title() and "请求" not in root.title()
+assert "3 条 Grok Build 汇总" in window.groups.cget("text")
+assert window.groups.winfo_ismapped()
 for state in ("offline", "expired", "invalid", "timeout", "stale", "unavailable"):
     window.show(valid)
     root.update_idletasks()
+    assert not window.groups.winfo_ismapped()
     assert "1,234" in root.title() and "采集异常" in root.title()
     assert "67" in window.rows["tokens"].cget("text")
     assert window.brand.winfo_width() < window.badge.winfo_x() and root.winfo_reqheight() < 600

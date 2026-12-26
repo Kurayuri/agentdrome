@@ -8,7 +8,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desktop_labels import lines
+from desktop_labels import group_note, lines
 from desktop_model import Report
 from desktop_wsl import Probe, command, fresh
 
@@ -80,18 +80,19 @@ class Taskbar:
         self.large.configure(size=17, weight="bold")
         self.hero = ttk.Label(frame, font=self.large, wraplength="246p", style="Card.TLabel")
         self.hero.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 8))
+        self.groups = ttk.Label(frame, wraplength="246p", style="Key.Card.TLabel")
         self.rows = {}
         for i, (key, label) in enumerate([("tokens", "Token"), ("cost", "费用"),
-                                          ("scheduled", "自动采集"), ("last", "最近成功")], 2):
+                                          ("scheduled", "自动采集"), ("last", "最近成功")], 3):
             ttk.Label(frame, text=label, style="Key.Card.TLabel").grid(
                 row=i, column=0, sticky="nw", padx=(0, 14), pady=3)
             row = ttk.Label(frame, wraplength="190p", justify="right", anchor="e", style="Card.TLabel")
             row.grid(row=i, column=1, sticky="e", pady=3)
             self.rows[key] = row
         frame.columnconfigure(1, minsize="190p")
-        ttk.Separator(frame).grid(row=6, columnspan=2, sticky="ew", pady=(10, 8))
+        ttk.Separator(frame).grid(row=7, columnspan=2, sticky="ew", pady=(10, 8))
         footer = ttk.Frame(frame, style="Card.TFrame")
-        footer.grid(row=7, columnspan=2, sticky="ew")
+        footer.grid(row=8, columnspan=2, sticky="ew")
         self.note = ttk.Label(footer, wraplength="125p", style="Key.Card.TLabel")
         self.note.pack(side="left")
         ttk.Button(footer, text="退出", width=7, command=self.close).pack(side="right")
@@ -115,8 +116,16 @@ class Taskbar:
         status, note = STATES[report.status]
         title, hero, badge = status, status, "未更新"
         bg, fg = "#ffebe4", "#962d1d"
+        groups = group_note(report.usage)
+        self.groups.configure(text=groups)
+        if groups:
+            self.groups.grid(row=2, columnspan=2, sticky="w", pady=(0, 6))
+        else:
+            self.groups.grid_remove()
         if report.connected:
             hero = "今日用量未知" if report.usage is None else f"今日请求 {data['requests']} 次"
+            if groups:
+                hero = f"今日计量 {data['requests']} 条"
             title = f"{hero} · {task_state(report.jobs)}"
             badge = status
             bg, fg = "#dff5ee", "#116456"

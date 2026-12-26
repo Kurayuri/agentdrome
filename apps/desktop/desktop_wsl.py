@@ -8,7 +8,7 @@ import threading
 import time
 
 from desktop_labels import SCHEDULE
-from desktop_model import Jobs, Peers, Report, Usage, count, money, require
+from desktop_model import Jobs, Peers, Report, Usage, count, require
 
 LIMIT = 4096
 TIMEOUT = 20
@@ -75,13 +75,6 @@ def decode(raw, code, now):
             usage = Usage(**usage)
             require(count(usage.start) <= checked < count(usage.end)
                     and 20 * 3600 <= usage.end - usage.start <= 28 * 3600)
-            for n in (usage.requests, usage.input, usage.output, usage.cache_read, usage.cache_write):
-                count(n)
-            require(count(usage.unknown_requests) <= usage.requests)
-            if usage.unknown_token_requests is not None:
-                require(count(usage.unknown_token_requests) <= usage.requests)
-            money(usage.recorded_usd)
-            money(usage.estimated_usd)
         if jobs is not None:
             jobs = Jobs(**jobs)
             for n in (jobs.failed, jobs.running, jobs.uncertain):

@@ -1,5 +1,5 @@
 """Only synthetic loopback data, isolated home directories and a private GTK session."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 import json
 import os
@@ -108,6 +108,32 @@ class Desktop(unittest.TestCase):
         with self.assertRaises(ValueError):
             View(Report("invalid", 50), 1234).address("usage")
 
+    def test_prompt_groups_and_a_real_zero_quote_survive_the_once_projection(self):
+        from extra_usage import MODELS, PRIVATE, write_lines, write_samples
+
+        host = Host(self.home, "prompt-summary", "standalone")
+        self.addCleanup(host.stop)
+        session = write_samples(host.root)["grokbuild"]
+        entry = json.loads(session.read_text())
+        write_lines(session, {**entry, "timestamp": int(time.time())})
+        host.json("plugin", "install", BIN.with_name("agentdrome-extra-usage"), "--trust")
+        host.json("plugin", "enable", "extra-usage", "--apply")
+        host.invoke("pricing.save", {"model": MODELS["grokbuild"], "input": "0",
+                                    "output": "0", "cache_read": "0"}, apply=True)
+        host.invoke("telemetry.sync", {"quota": False}, app="grokbuild", apply=True)
+        host.start()
+        once = cli(self.home, "--once", "--home", host.home)
+        self.assertEqual(once.returncode, 0, once.stderr)
+        self.assertNotIn(PRIVATE, once.stdout)
+        usage = json.loads(once.stdout)["usage"]
+        totals = host.invoke("telemetry.summary", {"channel": "sessions", "node": host.id,
+                                                   "from": usage["start"], "to": usage["end"]})
+        self.assertEqual(totals["prompt_model_groups"], 1)
+        self.assertEqual(usage.get("prompt_model_groups"), totals["prompt_model_groups"])
+        self.assertEqual((usage["requests"], usage["estimated_usd"], usage["unknown_requests"]),
+                         (1, "0", 0))
+        self.assertIn("$0", lines(refresh(BIN, host.home).report)["cost"])
+
     def test_partial_or_unauthorized_responses_never_retain_a_previous_report(self):
         node = {"id": "n", "online": True}
         snapshot = {"node": node, "nodes": [node], "plugins": [], "bindings": []}
@@ -194,7 +220,17 @@ class Desktop(unittest.TestCase):
         self.assertEqual(missing["tokens"], "未知")
         self.assertEqual(missing["sources"], "无可用计量")
         self.assertNotIn("$0", missing["cost"])
+        empty = replace(unavailable, requests=0, unknown_requests=0, unknown_token_requests=0)
+        self.assertNotIn("$0", lines(Report("online", 11, empty))["cost"])
+        zero = replace(empty, requests=1)
+        self.assertIn("$0", lines(Report("online", 11, zero))["cost"])
+        older = {k: v for k, v in total.items() if k != "unknown_token_requests"}
+        old = Usage.parse({**older, "groups": [{**older, "node": "local"}]}, "local", (1, 10))
+        self.assertIn("覆盖未知", lines(Report("online", 11, old))["tokens"])
         for change in [{"cost_usd": "0.5"}, {"input": False}, {"requests": 4},
+                       {"prompt_model_groups": 4}, {"prompt_model_groups": True},
+                       {"unknown_token_requests": 0},
+                       {"groups": [{**total, "node": "local", "recorded_usd": "0"}]},
                        {"groups": [{**total, "node": "elsewhere"}]}]:
             with self.assertRaises(ValueError):
                 Usage.parse({**result, **change}, "local", (1, 10))
@@ -284,6 +320,14 @@ def private_display():
     check.assertEqual(len(notices), 0)
     check.assertEqual(registrations[0][1], ITEM_PATH)
     check.assertEqual(app.labels["requests"].get_text(), "701,282")
+    check.assertEqual(app.count_label.get_text(), "请求次数")
+    view = replace(issue, report=replace(issue.report, usage=replace(usage, prompt_model_groups=2)))
+    app.refresh()
+    until(lambda: not app.busy)
+    check.assertEqual(app.count_label.get_text(), "计量总数")
+    check.assertIn("2 条 Grok Build 汇总", app.groups.get_text())
+    check.assertTrue(app.groups.get_visible())
+    view = issue
 
     def invoke(path, api, method, args):
         replies = []
@@ -309,6 +353,7 @@ def private_display():
     check.assertNotIn("701", str([registrations, notices, layout, all_props]))
     app.refresh()
     until(lambda: not app.busy)
+    check.assertFalse(app.groups.get_visible())
     check.assertEqual(len(notices), 1)
     app.dismiss()
     check.assertFalse(app.window.get_visible())
