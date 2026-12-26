@@ -1,11 +1,12 @@
 //! Persist only whitelisted measurements. Keep a disk-backed index of copies
 //! instead of retaining all files, messages or duplicate groups in RAM.
+mod gaps;
+
 use super::{files, gemini, lines, opencode};
 use crate::journal;
 use agentdrome_metrics::Usage;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
-use sha2::{Digest, Sha256};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -49,17 +50,20 @@ impl Sink<'_> {
     }
 }
 
-fn version(app: &str, path: &Path) -> Result<String> {
-    let mut version = files::stamp(path)?;
+fn version(app: &str, path: &Path) -> Result<(String, bool)> {
+    // Recheck pre-upgrade parsers once. The journal generation and prior
+    // revisions survive, including for files that are no longer accessible.
+    let (stamp, empty) = files::state(path)?;
+    let mut version = format!("v2:{stamp}");
     if app == "opencode" {
         version.push_str(&opencode::sidecars(path)?);
     }
-    Ok(version)
+    Ok((version, empty))
 }
 
-fn load(db: &Connection, app: &str, path: &Path) -> Result<()> {
-    let key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
-    let stamp = version(app, path)?;
+fn load(db: &Connection, app: &str, home: &Path, path: &Path) -> Result<()> {
+    let key = gaps::key(path);
+    let (stamp, empty) = version(app, path)?;
     let same: bool = db
         .prepare_cached(
             "SELECT EXISTS(
@@ -70,12 +74,7 @@ fn load(db: &Connection, app: &str, path: &Path) -> Result<()> {
         // Track both removed and new IDs across cold-scan checkpoints.
         // A change in one transcript must not reprice or deserialize the
         // entire installation on each tick.
-        let mut touched = db.prepare_cached(
-            "INSERT OR IGNORE INTO extra_pending SELECT id FROM extra_items WHERE file=?1",
-        )?;
-        touched.execute([&key])?;
-        db.prepare_cached("DELETE FROM extra_items WHERE file=?1")?
-            .execute([&key])?;
+        gaps::withdraw(db, &key)?;
         let mut sink = Sink {
             db,
             file: &key,
@@ -86,8 +85,21 @@ fn load(db: &Connection, app: &str, path: &Path) -> Result<()> {
             "opencode" => opencode::parse(path, &mut sink)?,
             _ => lines::parse(app, path, &mut sink)?,
         }
-        ensure!(version(app, path)? == stamp, "source changed during scan");
-        touched.execute([&key])?;
+        ensure!(version(app, path)?.0 == stamp, "source changed during scan");
+        // Truncating a known transcript is also the first step of rewriting
+        // it. A new, empty file has no previous IDs to hold.
+        if empty {
+            sink.deferred |= db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM extra_gaps WHERE file=?1)",
+                [&key],
+                |r| r.get::<_, bool>(0),
+            )?;
+        }
+        gaps::scanned(db, &key, path, home, sink.deferred)?;
+        db.prepare_cached(
+            "INSERT OR IGNORE INTO extra_pending SELECT id FROM extra_items WHERE file=?1",
+        )?
+        .execute([&key])?;
         db.prepare_cached(
             "INSERT OR REPLACE INTO extra_files(file,stamp,deferred) VALUES(?1,?2,?3)",
         )?
@@ -113,6 +125,7 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
          CREATE TABLE IF NOT EXISTS extra_conflicts(id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE seen(file TEXT PRIMARY KEY) WITHOUT ROWID;",
     )?;
+    gaps::init(&tx)?;
     // Earlier extra journals could advance extra_order but skip the matching
     // revision when the winner's event clock went backwards. Reconsider just
     // these cached IDs once, without resetting cursors or rescanning files.
@@ -130,14 +143,20 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
         |db: &Connection| db.query_row("PRAGMA data_version", [], |r| r.get::<_, u64>(0));
     let start = data_version(&tx)?;
     let mut checkpoint = Instant::now();
-    let mut deferred = 0;
-    let inaccessible = files::visit(app, home, |path| {
-        {
-            let save = tx.savepoint()?;
-            match load(&save, app, path) {
-                Ok(()) => save.commit()?,
-                Err(e) if e.is::<rusqlite::Error>() => return Err(e),
-                Err(_) => deferred += 1,
+    files::visit(app, home, |entry| {
+        match entry {
+            files::Visit::Unavailable(path) => gaps::unavailable(&tx, path)?,
+            files::Visit::Replaced(old, new) => gaps::replaced(&tx, old, new)?,
+            files::Visit::File(path) => {
+                let save = tx.savepoint()?;
+                match load(&save, app, home, path) {
+                    Ok(()) => save.commit()?,
+                    Err(e) if e.is::<rusqlite::Error>() => return Err(e),
+                    Err(_) => {
+                        save.finish()?;
+                        gaps::unavailable(&tx, path)?;
+                    }
+                }
             }
         }
         // Only publish a new revision after the complete inventory has
@@ -149,22 +168,7 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
         }
         Ok(())
     })?;
-    deferred += inaccessible;
-    if tx.execute(
-        "DELETE FROM extra_files WHERE file NOT IN (SELECT file FROM seen)",
-        [],
-    )? > 0
-    {
-        tx.execute(
-            "INSERT OR IGNORE INTO extra_pending SELECT id FROM extra_items
-                WHERE file NOT IN (SELECT file FROM seen)",
-            [],
-        )?;
-        tx.execute(
-            "DELETE FROM extra_items WHERE file NOT IN (SELECT file FROM seen)",
-            [],
-        )?;
-    }
+    let mut deferred = gaps::reconcile(&tx)?;
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM extra_pending)", [], |r| {
         r.get(0)
     })? {
@@ -193,6 +197,8 @@ fn merge(db: &Connection) -> Result<()> {
           WHERE a.id IN (SELECT id FROM extra_pending)
             AND NOT EXISTS (SELECT 1 FROM extra_items b
                      WHERE b.id=a.id AND (b.priority,b.updated)>(a.priority,a.updated))
+            AND NOT EXISTS (SELECT 1 FROM extra_gaps g
+                     WHERE g.id=a.id AND (g.priority,g.updated)>=(a.priority,a.updated))
             AND NOT EXISTS (SELECT 1 FROM extra_order o
                      WHERE o.id=a.id AND (o.priority,o.updated)>(a.priority,a.updated))
           GROUP BY a.id;
