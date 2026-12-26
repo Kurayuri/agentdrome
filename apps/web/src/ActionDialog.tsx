@@ -1,6 +1,6 @@
 import { TextDiff, isDiff } from './projects/Diff'
-import { useRef, useState, type FormEvent } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { hashKey, useQueryClient } from '@tanstack/react-query'
 import { Check, CircleCheck, LoaderCircle } from 'lucide-react'
 import {
   appName,
@@ -468,12 +468,27 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
       : options
   const extension = nativeExtension(action)
   const catalog = isProvider || isAccount
-  const current = catalog && findAction(actions, capability.id, action.app, action.instance)
+  const current = findAction(actions, capability.id, action.app, action.instance)
+  const [origin] = useState({ node: node.id, local: local.id, role: node.role })
+  const changedTarget = origin.node !== node.id || origin.local !== local.id || origin.role !== node.role
+  // Requests keep their original form while snapshots refresh independently.
+  // Host management operations have no manifest entry or selectable plugin.
+  const management = !action.plugin && capability.id.startsWith('plugin.')
+  const changedBinding = management ? node.id !== local.id : (
+    !current || current.plugin !== action.plugin || current.app !== action.app ||
+    current.capability.version !== capability.version || current.capability.effect !== capability.effect ||
+    current.capability.visibility !== capability.visibility ||
+    hashKey([current.capability.input_schema, current.capability.output_schema]) !==
+      hashKey([schema, capability.output_schema])
+  )
+  const [retired, setRetired] = useState(false)
+  useEffect(() => {
+    if (changedTarget || changedBinding) setRetired(true)
+  }, [changedTarget, changedBinding])
   const staleCatalog = catalog && (
     !current || node.id !== local.id || current.plugin !== action.plugin ||
     current.capability.effect !== 'write' || current.capability.visibility !== 'local' ||
-    !nativeApps(schema).length || (isAccount && input?.id && !compatibleSave(schema, input, hub)) ||
-    JSON.stringify(current.capability.input_schema) !== JSON.stringify(schema)
+    !nativeApps(schema).length || (isAccount && input?.id && !compatibleSave(schema, input, hub))
   )
   // Keep related fields together even when the wire schema has sorted keys.
   const order = isAccount
@@ -516,6 +531,15 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
       </Modal>
     )
 
+  if (changedTarget || (!done && !uncertain && (changedBinding || retired)))
+    return (
+      <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
+        <div className="modal-body">
+          <Notice>目标节点、插件绑定或操作定义已变化。请关闭窗口并重新打开操作。</Notice>
+        </div>
+      </Modal>
+    )
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (lock.current || !node.online || done || uncertain || blocked || unavailableCaller || pendingGrant)
@@ -540,7 +564,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         if (catalog && !compatibleSave(schema, values, hub, isProvider ? options?.account_id : undefined))
           throw new Error('当前账号、托管位置或协议不适用于所选应用，请重新选择。')
         response =
-          (catalog || project || extension || capability.id === 'telemetry.reprice') && supports_expected_plugin === true
+          (!isRead || project || extension) && supports_expected_plugin === true && node.id === local.id && !management
             ? await api.invoke(node.id, action, values, { localNode: local.id })
             : await api.invoke(node.id, action, values)
         if (capability.id === 'proxy.configure' && response.status === 'preview')

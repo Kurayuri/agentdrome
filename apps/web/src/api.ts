@@ -153,11 +153,12 @@ export function apiClient(token: string, expire: () => void) {
       return Promise.reject(new ApiError('请通过本机会话阅读器访问。', 'forbidden'))
     // A binding may change while a local form is open. Older peers reject
     // unknown envelope fields, so never forward a local guard.
+    const mutation = (capability.effect === 'write' || capability.effect === 'refresh') &&
+      (capability.id !== 'telemetry.reprice' || capability.visibility === 'local')
     const expected_plugin =
       node === options?.localNode &&
-      ((capability.id === 'account.save' && capability.effect === 'write') ||
-        (capability.id === 'provider.save' && capability.effect === 'write') ||
-        (capability.id === 'telemetry.reprice' && capability.effect === 'write' && capability.visibility === 'local') ||
+      action.plugin && !capability.id.startsWith('plugin.') &&
+      (mutation ||
         nativeExtension(action) ||
         (capability.id === 'account.verify_default' && capability.effect === 'read') ||
         (capability.id === 'simulation.compare' && capability.effect === 'read') ||
