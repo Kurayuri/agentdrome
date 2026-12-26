@@ -29,3 +29,9 @@ tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 agentdrome-platform.workspace = true
+ring.workspace = true
+rusqlite.workspace = true
+rustix = { version = "1", features = ["fs", "process"] }
+rustls.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true

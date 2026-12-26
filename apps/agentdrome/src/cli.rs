@@ -6,6 +6,8 @@ mod pair;
 mod proxy;
 mod quota;
 #[cfg(target_os = "linux")]
+mod recovery;
+#[cfg(target_os = "linux")]
 mod service;
 mod suite;
 
@@ -101,6 +103,12 @@ enum Command {
     Ledger {
         #[command(subcommand)]
         command: ledger::Ledger,
+    },
+    /// Back up, verify or restore a stopped local Linux node
+    #[cfg(target_os = "linux")]
+    Recovery {
+        #[command(subcommand)]
+        command: recovery::Recovery,
     },
     /// List or revoke browser sessions remembered on this host
     Session {
@@ -372,6 +380,8 @@ impl Cli {
         );
         let node = &self.node;
         let value = match self.command {
+            #[cfg(target_os = "linux")]
+            Command::Recovery { command } => command.run(&dir)?,
             #[cfg(target_os = "linux")]
             Command::Service { command } => command.run(&dir)?,
             Command::Serve {
