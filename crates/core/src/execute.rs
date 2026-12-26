@@ -12,6 +12,7 @@ pub type Stream = Sender<Value>;
 
 use crate::Grants;
 mod batch;
+mod callbacks;
 
 pub struct Executor<'a> {
     pub store: &'a Store,
@@ -77,11 +78,17 @@ impl Executor<'_> {
                 {
                     resolved[name] = json!({"id":provider.id(),"version":provider.info.manifest.version,
                         "cursor_version":dep.output_schema["x-cursor-version"].as_u64()});
-                    // Let an authorized controller reject an unusable private
-                    // writer during preview, before any stream is submitted.
-                    if dep.effect == Effect::Write && dep.visibility == Visibility::Private {
+                    // Trusted controllers need the effective dependency
+                    // surface before they may disclose any private input.
+                    if dep.visibility == Visibility::Private
+                        && (dep.effect == Effect::Write || plugin.info.builtin)
+                    {
                         resolved[name]["permissions"] = json!(provider.info.manifest.permissions);
                         resolved[name]["grants"] = json!(provider.info.grants);
+                        if plugin.info.builtin {
+                            resolved[name]["requires"] = json!(provider.info.manifest.requires);
+                            resolved[name]["effect"] = json!(dep.effect);
+                        }
                     }
                     if let Some(hash) = self.registry.installed_digest(provider.id()) {
                         resolved[name]["digest"] = json!(hash);
@@ -96,7 +103,13 @@ impl Executor<'_> {
                 }
             }
             process.invoke(call, resolved).await?;
-            let mut calls = 0;
+            let dedicated = self
+                .grants
+                .stream_callbacks
+                .get(plugin.id())
+                .copied()
+                .filter(|_| plugin.info.builtin && stream.is_some());
+            let mut calls = callbacks::Budget::new(dedicated);
             loop {
                 let frame = process.recv().await?;
                 match frame["method"].as_str() {
@@ -110,16 +123,7 @@ impl Executor<'_> {
                     }
                     Some(method @ ("host.call" | "host.call_many")) => {
                         let batch = method == "host.call_many";
-                        calls += if batch {
-                            frame["params"]["inputs"]
-                                .as_array()
-                                .map_or(1, |values| values.len().max(1))
-                        } else {
-                            1
-                        };
-                        if calls > 256 {
-                            return Err(bad("Too many plugin subcalls"));
-                        }
+                        calls.charge(&frame["params"], batch)?;
                         let result = if batch {
                             self.batch(plugin, call, &frame["params"], &stack).await
                         } else {

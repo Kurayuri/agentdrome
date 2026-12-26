@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { verifyFilters } from './filter-browser.mjs'
 
 // A separate local listener proves switching a route never sends a probe or
 // a model request, even when an active profile is visible in the browser.
@@ -16,6 +17,7 @@ export async function verifyProxy({
   capture,
   verifyMobileTables,
   hasWeighted,
+  hasFilters,
 }) {
   let requests = 0
   const upstream = createServer((_, res) => {
@@ -136,6 +138,8 @@ export async function verifyProxy({
         await capture('proxy-weighted')
       }
     }
+    if (hasFilters)
+      await verifyFilters({ page, panel, button, modal, status, preview, confirm, capture, dummy })
     await page.setViewportSize({ width: 360, height: 800 })
     await verifyMobileTables()
     await capture('mobile-proxy')

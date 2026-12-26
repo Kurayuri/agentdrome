@@ -31,6 +31,9 @@ pub(super) enum Proxy {
         /// Permit a new candidate only after a proven connection failure or explicit rate-limit rejection
         #[arg(long, requires = "candidate")]
         allow_retry: bool,
+        /// Approve one raw-content processor per stage, in request, privacy, event order
+        #[arg(long, value_name = "STAGE=PLUGIN_ID", value_parser = parse_filter)]
+        filter: Vec<Value>,
         #[arg(long)]
         apply: bool,
     },
@@ -49,6 +52,14 @@ pub(super) enum Proxy {
         #[arg(last=true,required=true,num_args=1..)]
         command: Vec<OsString>,
     },
+}
+
+fn parse_filter(input: &str) -> std::result::Result<Value, String> {
+    let (stage, id) = input.split_once('=').ok_or("请指定处理阶段和插件 ID")?;
+    if !matches!(stage, "request" | "privacy" | "event") || !agentdrome_contracts::valid_id(id) {
+        return Err("请使用 request、privacy 或 event 和有效的插件 ID".into());
+    }
+    Ok(json!({"stage":stage,"id":id}))
 }
 
 fn parse_candidate(input: &str) -> std::result::Result<Value, String> {
@@ -78,9 +89,13 @@ impl Proxy {
                 weight,
                 candidate,
                 allow_retry,
+                filter,
                 apply,
             } => {
                 let mut input = json!({"enabled":true,"provider_id":provider});
+                if !filter.is_empty() {
+                    input["filters"] = Value::Array(filter);
+                }
                 if !candidate.is_empty() {
                     input["weight"] = json!(weight.unwrap_or(1));
                     input["alternatives"] = Value::Array(candidate);

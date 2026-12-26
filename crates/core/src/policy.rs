@@ -47,6 +47,7 @@ pub struct Grants {
     pub(crate) reviews: Vec<(&'static str, &'static str)>,
     pub(crate) defaults: Vec<DefaultBinding>,
     pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
+    pub(crate) stream_callbacks: std::collections::BTreeMap<&'static str, (&'static str, usize)>,
     parallel: Vec<(&'static str, &'static str, usize)>,
     pub(crate) calls: Vec<(String, String)>,
     environment: Vec<(&'static str, &'static str)>,
@@ -131,6 +132,18 @@ impl Grants {
     pub fn builtin_only(mut self, owner: &'static str, ids: &[&'static str]) -> Self {
         self.builtin_only.extend(ids.iter().map(|&id| (id, owner)));
         self.own(owner, ids)
+    }
+    /// Reserve an independent bounded budget for one event dependency.
+    /// Regular callbacks and requests without a stream keep their own limit.
+    pub fn stream_callback_limit(
+        mut self,
+        caller: &'static str,
+        dependency: &'static str,
+        count: usize,
+    ) -> Self {
+        self.stream_callbacks
+            .insert(caller, (dependency, count.min(4096)));
+        self
     }
     pub fn inherit(mut self, names: &[&'static str]) -> Self {
         self.environment

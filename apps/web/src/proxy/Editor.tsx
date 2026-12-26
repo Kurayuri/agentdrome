@@ -5,6 +5,16 @@ import { appName, type Action } from '../contracts'
 import { useDashboard } from '../dashboard'
 import { Notice, translate } from '../ui'
 import { availablePolicies, Compare, PolicyBinding } from './Policy'
+import { FilterEditor } from './Filters'
+import {
+  compatibleStage,
+  filterReferences,
+  filterTarget,
+  parseFilters,
+  sameFilter,
+  sameFilters,
+  type Filter,
+} from './filterPlan'
 import {
   compatible,
   emptyRow,
@@ -28,9 +38,10 @@ type Props = {
   configure?: Action
   compare?: Action
   multiple: boolean
+  grants: Filter[] | null
 }
 
-export function Editor({ status, options, configure, compare, multiple }: Props) {
+export function Editor({ status, options, configure, compare, multiple, grants }: Props) {
   const { launch, snapshot } = useDashboard()
   const { app, route, enabled, ready } = status
   const title = appName(app)
@@ -39,6 +50,23 @@ export function Editor({ status, options, configure, compare, multiple }: Props)
   const [rows, setRows] = useState(() => initialRows(route))
   const [retry, setRetry] = useState(route?.routing?.allow_retry ?? false)
   const primary = options.find((p) => p.id === rows[0].provider_id)
+  const catalog = configure?.capability.input_schema?.properties?.filters
+    ? parseFilters(status.available_filters, true)
+    : null
+  const [filters, setFilters] = useState(grants ?? [])
+  const builtin =
+    !!primary &&
+    !!catalog &&
+    filterTarget(snapshot, app, primary.protocol) &&
+    (!ready ||
+      route?.protocol !== primary.protocol ||
+      (route.adapter.id === 'gateway' && route.adapter.digest == null))
+  const grantable = filters.every(
+    (item) =>
+      builtin &&
+      compatibleStage(item.stage, app, primary?.protocol) &&
+      catalog?.some((choice) => sameFilter(item, choice)),
+  )
   const ids = new Set(rows.map((row) => row.provider_id))
   const choices = rows.flatMap(({ provider_id, weight }) => {
     const provider = options.find((p) => p.id === provider_id)
@@ -48,6 +76,7 @@ export function Editor({ status, options, configure, compare, multiple }: Props)
   })
   const multi = rows.length > 1
   const valid =
+    grantable &&
     rows.length === choices.length &&
     ids.size === rows.length &&
     rows.length <= limit + 1 &&
@@ -56,6 +85,7 @@ export function Editor({ status, options, configure, compare, multiple }: Props)
   const current =
     ready &&
     valid &&
+    sameFilters(filters, grants ?? []) &&
     saved.length === choices.length &&
     retry === (route?.routing?.allow_retry ?? false) &&
     saved.every(
@@ -82,6 +112,7 @@ export function Editor({ status, options, configure, compare, multiple }: Props)
       ? {
           enabled: true,
           provider_id: rows[0].provider_id,
+          ...(filters.length || grants?.length ? { filters: filterReferences(filters) } : {}),
           ...(multi || route?.routing
             ? {
                 weight: multi ? choices[0].weight : 1,
@@ -101,12 +132,14 @@ export function Editor({ status, options, configure, compare, multiple }: Props)
     })
   }
 
-  const editable = !!configure && (multiple || !route?.routing)
+  const editable = !!configure && (multiple || !route?.routing) && !!grants && (!grants.length || !!catalog)
   const compareAllowed = editable || (current && ready)
   return (
     <>
       {configure && multiple && <PolicyBinding app={app} options={policies} />}
-      {configure && !editable && <Notice>当前版本无法保留已配置的路由策略。请升级本机插件后再更新。</Notice>}
+      {configure && !editable && (
+        <Notice>当前版本无法保留已有的路由或处理阶段授权。请核对本机插件后再更新。</Notice>
+      )}
       {editable &&
         (options.length ? (
           <>
@@ -256,6 +289,16 @@ export function Editor({ status, options, configure, compare, multiple }: Props)
         ) : (
           <p className="helper">请先为 {title} 添加已就绪的本机 API 密钥账号和对应供应商。</p>
         ))}
+      {editable && catalog && (
+        <FilterEditor
+          app={app}
+          protocol={primary?.protocol}
+          builtin={builtin}
+          available={catalog}
+          selected={filters}
+          onChange={setFilters}
+        />
+      )}
       {compareAllowed && valid && compare && (
         <Compare
           key={JSON.stringify([rows, retry, choices.map((c) => c.provider.revision), status.candidates])}

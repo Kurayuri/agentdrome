@@ -1,10 +1,12 @@
 import type { Provider } from '../Accounts'
 import { record } from '../contracts'
+import { parseFilters, sameFilters, type Filter } from './filterPlan'
 
 type PluginRef = { id: string; version: string; digest: string | null }
 export type Route = {
   app: string
   adapter: PluginRef
+  filters?: Filter[]
   provider_id: string
   provider_revision: number
   account_id: string
@@ -36,6 +38,7 @@ export type Status = {
   ready: boolean
   route: (Route & { routing?: Routing | null; generation?: string }) | null
   candidates?: Evidence[]
+  available_filters?: Filter[]
   message: string
 }
 
@@ -113,6 +116,17 @@ export function validStatus(status: Status, app: string) {
 export function pinned(route: Status['route']) {
   if (!route) return []
   return [{ route, weight: route.routing?.weight ?? 1 }, ...(route.routing?.alternatives ?? [])]
+}
+
+// A candidate carrying a different chain cannot be represented as one authorization.
+export function pinnedFilters(route: Status['route']) {
+  const items = parseFilters(route?.filters)
+  if (!items) return null
+  for (const entry of route?.routing?.alternatives ?? []) {
+    const other = parseFilters(entry.route.filters)
+    if (!other || !sameFilters(items, other)) return null
+  }
+  return items
 }
 
 export type Row = { provider_id: string; weight: string }
