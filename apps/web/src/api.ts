@@ -156,6 +156,7 @@ export function apiClient(token: string, expire: () => void) {
       node === options?.localNode &&
       ((capability.id === 'account.save' && capability.effect === 'write') ||
         (capability.id === 'account.verify_default' && capability.effect === 'read') ||
+        (capability.id === 'simulation.compare' && capability.effect === 'read') ||
         projectAction(capability.id))
         ? action.plugin
         : undefined
@@ -169,7 +170,7 @@ export function apiClient(token: string, expire: () => void) {
     library: (access: string, command: LibraryCommand, signal: AbortSignal) =>
       request<LibraryReply>('library', { access, ...command }, signal),
     local: (input: Fields, signal?: AbortSignal) => request<Reply>('local', input, signal),
-    doctor: (signal?:AbortSignal) => request<Diagnostics>('plugins/doctor', undefined, signal),
+    doctor: (signal?: AbortSignal) => request<Diagnostics>('plugins/doctor', undefined, signal),
     fleet: <T>(signal?: AbortSignal) => request<T>('fleet', undefined, signal),
     snapshot: (node?: string, signal?: AbortSignal) =>
       request<Snapshot>('snapshot' + (node ? '?node=' + encodeURIComponent(node) : ''), undefined, signal),

@@ -71,6 +71,7 @@
 | [本机代理](local-proxy.md)的四种协议、流式取消、临时凭据、外部适配器与本机补记 | `gateway_protocols.py`、`local_proxy.py` |
 | [原文处理阶段](local-proxy.md#选择原文处理阶段)的独立授权、默认关闭、顺序、字段限制、拒绝、超时和断流计量 | `gateway_filters.py`、`plugins/filters/tests/process.rs`、`plugins/gateway/src/filters/tests.rs`、`plugins/gateway/src/response/events/tests.rs`、`crates/core/src/execute/callbacks.rs` |
 | 固定默认、顺序与权重策略、双上游拒绝与断流、逐次预留、重启收尾与去重 | `routing.py`、`routing_dispatch.py`、`callers.py`、`plugins/gateway/src/bin/agentdrome-proxy/tests.rs`、`plugins/callers/src/tests.rs` |
+| [合成请求离线对照](../../plugins/routing/SIMULATION.md)、逐次选路、费用与未知项核对 | `simulation.py`、`apps/web/test/simulation.test.ts`、`apps/web/test/simulation-browser.mjs` |
 | 跨版本同名冲突、升级回退、套件引用与供应商迁移 | `name_conflict.py`、`versions.py`、`suites.py`、`provider_transfer.py` |
 | [自建索引](plugins.md#从自建本机索引安装)的静态发现、依赖与绑定变化、摘要校验、默认禁用和跨语言契约 | `plugin_catalog.py`、`examples/minimal/verify.py` |
 | 浏览器逐项核对 CLI、导入补价、视图替换、备份、重启与移动端 | `apps/web/test/browser.mjs` 及同目录的 `*-browser.mjs` |

@@ -60,6 +60,7 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 - [本机模型代理](local-proxy.md)默认关闭。需要时先确认本机 API 供应商，再用 `agentdrome launch codex --proxy` 或 `agentdrome launch agy --proxy` 启动。普通启动继续使用原配置。
 - 在「用量与配额」先同步用量，确认数据后再按需查询配额。刷新配额可能访问官方服务。会话与网关两类数据单独统计，切勿直接相加。未配置费率的金额保持未知。
 - 用 Ctrl+K 搜索操作、插件或能力 ID。导入、激活和插件绑定均先显示预览。导入账号目录不会迁移账号凭据、自动登录或启用新路由。
+- 在本机「分析看板」选择[离线路由比较](../../plugins/routing/SIMULATION.md)，用合成请求查看固定、有序和自适应策略的费用、切换与选择依据。缺价请求单列，不计入已知小计。比较不会修改正在使用的策略。
 - 要恢复默认 CLI，搜索「清除受管 CLI 选择」或预览 `agentdrome invoke provider.deactivate --app agy`。此操作仅删除受管选择，保留账号、会话和供应商。Codex app-server 既有的模型路由不会因此回滚。
 
 等价的 CLI 命令示例仅预览启动和采集。最后一条只读取现有账本。
