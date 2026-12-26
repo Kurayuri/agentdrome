@@ -13,7 +13,7 @@ Linux 上保留 `data/codex`、`data/antigravity` 原生目录和现有受管实
 
 ## 按节点切换
 
-可在[服务健康和升级记录](node-health.md)中核对本机与已配对节点的当前版本、最后一次观测和近期批次结果。
+使用本项目安装的 Linux 用户服务时，可按[分批升级步骤](node-rollout.md)在目标节点本机逐台切换和回退。下文保留手动切换办法。可在[服务健康和升级记录](node-health.md)中核对本机与已配对节点的当前版本、最后一次观测和近期批次结果。
 
 先更新中心的宿主和账本。保留原来的 `--home`、`--port`、`--peer-listen` 和外置密钥设置。恢复前台 `serve`，或核对服务单元中的可执行路径后按原方式启动。由 Agentdrome 安装的单元使用 `service start --apply`。确认 `plugin doctor`、`capabilities` 和账本查询正常，再升级一台节点。以下命令只读本机状态与历史，`AD` 为新程序的绝对路径。
 

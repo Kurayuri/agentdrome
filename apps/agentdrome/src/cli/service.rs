@@ -61,13 +61,13 @@ pub(super) enum Service {
     },
 }
 
-struct Unit {
-    path: PathBuf,
-    name: String,
+pub(super) struct Unit {
+    pub path: PathBuf,
+    pub name: String,
 }
 
 impl Unit {
-    fn for_home(home: &Path) -> Result<Self> {
+    pub fn for_home(home: &Path) -> Result<Self> {
         let config = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -85,7 +85,7 @@ impl Unit {
         })
     }
 
-    fn existing(&self) -> Result<Option<String>> {
+    pub fn existing(&self) -> Result<Option<String>> {
         match fs::symlink_metadata(&self.path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -106,7 +106,7 @@ impl Unit {
         Ok(Some(unit))
     }
 
-    fn marked(&self, body: &str) -> String {
+    pub fn marked(&self, body: &str) -> String {
         format!(
             "# Agentdrome {} v1 {:x}\n{body}",
             self.name,
@@ -114,7 +114,7 @@ impl Unit {
         )
     }
 
-    fn reload(&self, previous: Option<&str>, next: Option<&str>) -> Result<()> {
+    pub fn reload(&self, previous: Option<&str>, next: Option<&str>) -> Result<()> {
         fs::create_dir_all(self.path.parent().context("missing unit directory")?)?;
         // Changes to this home's unit are independent of the host process lock.
         ensure!(
@@ -169,7 +169,7 @@ impl Unit {
     }
 }
 
-fn systemctl(args: &[&str]) -> Result<String> {
+pub(super) fn systemctl(args: &[&str]) -> Result<String> {
     let out = Command::new("systemctl")
         .args(["--user", "--no-pager"])
         .args(args)
@@ -206,20 +206,32 @@ fn render(
     peer: Option<SocketAddr>,
     web: Option<PathBuf>,
 ) -> Result<String> {
+    let web = web.map(fs::canonicalize).transpose()?;
+    if let Some(dir) = &web {
+        ensure!(
+            dir.join("index.html").is_file(),
+            "Web UI directory is missing index.html"
+        );
+    }
+    render_for(&env::current_exe()?, home, port, peer, web)
+}
+
+pub(super) fn render_for(
+    executable: &Path,
+    home: &Path,
+    port: u16,
+    peer: Option<SocketAddr>,
+    web: Option<PathBuf>,
+) -> Result<String> {
     let mut command = format!(
         ":{} --home {} serve --port {port}",
-        quoted(&env::current_exe()?)?,
+        quoted(executable)?,
         quoted(home)?
     );
     if let Some(addr) = peer {
         command.push_str(&format!(" --peer-listen {addr}"));
     }
     if let Some(dir) = web {
-        let dir = dir.canonicalize()?;
-        ensure!(
-            dir.join("index.html").is_file(),
-            "Web UI directory is missing index.html"
-        );
         command.push_str(&format!(" --web-dir {}", quoted(&dir)?));
     }
     Ok(format!(
@@ -273,6 +285,7 @@ impl Service {
         if !apply {
             return Ok(result);
         }
+        let _guard = super::rollout::service_guard(&unit, verb)?;
         match verb {
             "install" => {
                 unit.reload(existing.as_deref(), next.as_deref())?;
