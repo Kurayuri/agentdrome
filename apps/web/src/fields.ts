@@ -204,13 +204,16 @@ export const secret = (key: string, schema?: Schema) =>
     ),
   )
 
+export const multiline = (key: string, field: Schema) =>
+  field.type === 'string' && field.format === 'multiline' && !secret(key, field)
+
 // Parse a single form submission. Secrets never enter React state, query keys,
 // navigation URLs or the confirmation request.
 export function readFields(schema: Schema, data: FormData): Fields {
   const input: Fields = Object.create(null)
   for (const [key, field] of Object.entries(schema.properties ?? {})) {
     const raw = data.get(key)
-    const value = typeof raw === 'string' ? raw.trim() : ''
+    const value = typeof raw === 'string' ? (multiline(key, field) ? raw : raw.trim()) : ''
     if (field.type === 'boolean') {
       input[key] = data.has(key)
     } else if (!value) {
