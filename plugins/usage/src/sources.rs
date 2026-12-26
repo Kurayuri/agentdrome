@@ -11,6 +11,7 @@ struct Binding {
     since: i64,
     config_revision: String,
     account_ref: String,
+    instance_ref: Option<String>,
     provider_ref: Option<String>,
     provider_revision: Option<u64>,
     alias: Option<String>,
@@ -54,6 +55,14 @@ impl Source {
                     && reference(&b.account_ref)
                     && b.provider_ref.as_deref().is_none_or(reference)
                     && b.provider_ref.is_some() == b.provider_revision.is_some()
+                    && b.instance_ref.as_deref().is_none_or(|id| {
+                        b.since > 0
+                            && self.instance.as_deref() == Some("managed_cli")
+                            && b.provider_ref.is_none()
+                            && b.alias.is_none()
+                            && uuid::Uuid::try_parse(id)
+                                .is_ok_and(|value| !value.is_nil() && value.to_string() == id)
+                    })
                     && b.alias.as_deref().is_none_or(reference)
                     && b.alias.is_some() == self.instance.is_none()
             })
@@ -100,6 +109,20 @@ impl Source {
         meta.evidence = Evidence::Selected;
         meta.account_ref = Some(first.account_ref.clone());
         meta.config_revision = config.cloned();
+        // Account homes can be reused across instances. Require one explicit
+        // selection before the session (timestamps have second precision).
+        // A later launch up to the event could have resumed the same thread.
+        // Do not project the most recent choice onto earlier or shared rows.
+        if let Some(id) = &first.instance_ref
+            && first.since < at
+            && self
+                .bindings
+                .iter()
+                .filter(|b| b.since <= row.at)
+                .all(|b| b.account_ref == first.account_ref && b.instance_ref.as_ref() == Some(id))
+        {
+            meta.instance = Some(id.clone());
+        }
         if let Some(id) = provider {
             meta.provider_ref = Some(id.clone());
             meta.provider_revision = revision.map(|r| r.to_string());
@@ -204,3 +227,6 @@ impl<'a> Origins<'a> {
             .then_some(first)
     }
 }
+
+#[cfg(test)]
+mod tests;
