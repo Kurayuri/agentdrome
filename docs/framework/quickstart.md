@@ -44,7 +44,9 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 在本机浏览器打开输出的私有链接。链接含本次服务的访问令牌，请勿转发、保存到共享终端日志或粘贴到问题报告。默认只监听 127.0.0.1。停止服务后仍可执行单机命令。重启会使临时令牌失效。个人浏览器可在「本机设置」预览并确认记住设备，选择 1 至 90 天。该浏览器可行使当前控制台权限，只在可信设备启用。用 `"$AD" session list` 检查设备，`"$AD" session revoke 设备ID --apply` 撤销指定授权。
 
-如果只想查看状态，直接运行 `agentdrome status` 即可。默认目录为 `$XDG_STATE_HOME/agentdrome`，未设置 XDG 目录时为 `~/.local/state/agentdrome`。显式 `--home` 优先于环境变量。目录须由当前用户持有且权限为 0700。隔离 Agentdrome 数据目录并不会隔离已经存在的原生客户端。
+运行 `"$AD" platform --json` 可以在创建目录前[核对路径](platforms.md)。Linux 优先采用显式 `--home`，其次是 `AGENTDROME_HOME`。两者都未指定时，若 `XDG_STATE_HOME` 是绝对路径则使用 `$XDG_STATE_HOME/agentdrome`，否则使用 `~/.local/state/agentdrome`。
+
+运行 `"$AD" status` 查看节点状态。目录须由当前用户持有且权限为 0700。隔离 Agentdrome 数据目录并不会隔离已经存在的原生客户端。
 
 本机账号登录与供应商激活指引中的 `agentdrome launch` 命令会带上本机的 `--home`。远程管理时，请在目标设备的终端设置对应的 `AGENTDROME_HOME` 后执行提示的命令。如果可执行文件未加入 PATH，请把命令开头的 `agentdrome` 换成 `"$AD"`。
 

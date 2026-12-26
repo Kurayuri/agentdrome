@@ -39,6 +39,42 @@ def rows(host, node):
 
 @unittest.skipUnless(os.getenv("AGENTDROME_OLD_HOST"), "requires the 0.1.1 release")
 class RollingUpgrade(unittest.TestCase):
+    def test_inventory_commands_and_identity_across_a_stopped_upgrade(self):
+        """Exercise the upgrade guide without touching a user's service manager."""
+        old = Path(os.environ["AGENTDROME_OLD_HOST"]).resolve(strict=True)
+        self.assertNotEqual(old, BIN)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with patch("support.BIN", old):
+            hub = Host(tmp.name, "inventory", "hub")
+            worker = Host(tmp.name, "offline", "node")
+        self.addCleanup(hub.stop)
+        hub.pair(worker)
+        hub.start()
+        self.assertIn(worker.id, {row["id"] for row in hub.json("nodes")})
+        for command in [("status",), ("plugin", "list"), ("capabilities",),
+                        ("invoke", "telemetry.summary")]:
+            hub.json(*command)
+        self.assertIn("stopped host", hub.run("pair", "list", fail=True).stderr)
+        hub.stop()
+        before = hub.json("pair", "export", str(hub.root / "before.json"))
+        self.assertEqual(before["id"], hub.id)
+        self.assertRegex(before["fingerprint"], r"^[0-9a-f]{64}$")
+
+        hub.command[0] = str(BIN)
+        after = hub.json("pair", "export", str(hub.root / "after.json"))
+        self.assertEqual(after["fingerprint"], before["fingerprint"])
+        self.assertEqual(after["id"], before["id"])
+        hub.start()
+        for command in [("plugin", "doctor"), ("capabilities",), ("collection", "status"),
+                        ("quota", "status"), ("fleet",)]:
+            hub.json(*command)
+        for app in ("codex", "agy"):
+            hub.invoke("telemetry.health", {"diagnostics": True}, app=app)
+            hub.json("proxy", "history", app)
+        for channel in ("sessions", "gateway"):
+            self.assertEqual(hub.invoke("telemetry.summary", {"channel": channel})["requests"], 0)
+
     def test_hub_first_then_one_old_one_new_node(self):
         old = Path(os.environ["AGENTDROME_OLD_HOST"]).resolve(strict=True)
         self.assertNotEqual(old, BIN)

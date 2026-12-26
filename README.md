@@ -18,7 +18,10 @@ Manage Codex and Antigravity from one Linux machine or a fleet of paired persona
 
 Build with Rust 1.90+, a native C/C++ toolchain, CMake, Python 3.10+, Node.js
 22.12+ or 24 and npm. Keep the console link private. Use `--home` to choose
-a private state directory. Third-party plugins run with your OS permissions.
+a private state directory. Otherwise Linux uses `AGENTDROME_HOME`, then
+`$XDG_STATE_HOME/agentdrome` if the base path is absolute, then
+`~/.local/state/agentdrome`. Run `agentdrome platform --json` to check
+the selected directory before initialization. Third-party plugins run with your OS permissions.
 Install only trusted executables.
 
 To populate a new ledger, open **用量与配额**, choose each app's sync action

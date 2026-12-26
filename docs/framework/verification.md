@@ -8,6 +8,7 @@
 
 ```bash
 ./scripts/framework architecture
+cargo fetch --locked
 ./scripts/framework portable
 ./scripts/framework build
 (cd apps/web && npx playwright install chromium)
@@ -21,7 +22,7 @@
 - `test` 依次执行架构检查、格式、Clippy（警告视为失败）、Rust 测试、构建、Vitest 与 Python 集成测试。加 `--browser` 后再用 Chromium 运行界面工作流。截图位于 `target/verification/web-*.png`。
 - `package` 重新构建 release 和网页，按 Cargo 元数据收录工作区所有二进制目标（含可选实现），另带网页、手册和指定示例。构建脚本核对链接和校验值，再从临时目录解压，使用其中的程序与网页重跑集成测试。通过后才在 `dist/` 生成 tar.gz 和外部 SHA-256 校验文件。打包前仍应执行 `test`。
 - `source` 单独打包 Rust 工作区、前端、依赖锁文件、构建脚本、示例、测试与文档。源码包去掉旧脚本和仓库历史，解压后可直接在新目录执行同一组命令。离线构建仍需 Cargo 和 npm 缓存。
-- `portable` 在当前平台运行 `cargo check --locked --workspace --all-targets`，再调用 `scripts/check-platforms graph` 离线核对 Windows MSVC x64 和 macOS ARM64 的宿主、平台库及插件依赖。此步骤不编译或运行其他平台的程序。目标构建与实机验收请按[平台指南](platforms.md)分开执行。
+- `portable` 在当前平台运行 `cargo check --locked --workspace --all-targets`，再调用 `scripts/check-platforms graph` 离线核对 Windows MSVC x64 和 macOS ARM64 的宿主、平台库及插件依赖。仅有 Linux 依赖缓存时，请先联网执行上面的 `cargo fetch --locked` 预取各目标依赖。缓存完整时可省略。此步骤不编译或运行其他平台的程序。目标构建与实机验收请按[平台指南](platforms.md)分开执行。
 - 依赖已缓存后，所有命令均可附加 `--offline` 限制 Cargo 和 npm 使用本机缓存。浏览器须事先安装。网络集成测试仍需创建回环 TCP 与 Unix 套接字。
 
 `test` 和 `package` 自动运行 `tests/framework/` 顶层除 `support.py` 外的所有 Python 脚本，以及同步隔离和替代账本用例。`source` 与 `package` 都收录 `CONTEXT.md`、`docs/framework/*.md`、`docs/adr/*.md`、`plugins/*/README.md` 和网页说明，并检查包内相对链接。二进制包不含完整源码与测试，手册中指向源码的路径用作定位。
@@ -113,7 +114,7 @@ python3 -B tests/framework/stress/recovery.py --bin "$PWD/target/debug/agentdrom
 
 - `collector.py` 对 40,001 条记录分段预演、重启、独立复核，再做两次重扫，确认请求数和费用不变。
 - `retention.py` 先确认 50,001 条超限会整体拒绝，再按两天分别压缩并重启，核对汇总不变、明细清空和快照版本。
-- `upgrade.py` 让两台旧节点离线积压，先升级中心，再逐台升级节点。逐行核对旧批次、金额和配额，检查新记录的 v2 元数据和报价，最终中心应有 8 条请求。
+- `upgrade.py` 用运行中的 0.1.1 核对升级前的查询命令，停机后对比新旧程序导出的节点 ID 和证书指纹。另让两台旧节点离线积压，先升级中心，再逐台升级节点。逐行核对旧批次、金额和配额，检查新记录的 v2 元数据和报价，最终中心应有 8 条请求。
 - `recovery.py` 给每个版本的中心和节点建立临时目录、配对和私有数据。用新版加密备份，在隔离目录分别用原版和新版打开恢复结果。没有第二个旧版时可省略 `--old-bin`。
 
 ## 上线前仍需核对
