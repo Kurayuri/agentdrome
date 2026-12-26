@@ -51,18 +51,18 @@ export function Usage() {
   }
   const [tools, setTools] = useState<'filters' | 'audit'>()
   const [saved, setSaved] = useState<{ scope: string; fields: UsageFilter }>()
-  const supportsFilters = ['telemetry.history', 'telemetry.summary'].every(
-    (id) => findAction(actions, id)?.capability.input_schema.properties?.account_map,
+  const totals = findAction(actions, 'telemetry.summary')
+  const records = findAction(actions, 'telemetry.history')
+  const readers = [totals, records]
+  const supportsFilters = readers.every(
+    (a) => a?.capability.input_schema.properties?.account_map?.type === 'array',
   )
   const exactSource =
-    !gateway &&
-    ['telemetry.history', 'telemetry.summary'].every(
-      (id) => findAction(actions, id)?.capability.input_schema.properties?.source,
-    )
+    !gateway && readers.every((a) => a?.capability.input_schema.properties?.source?.type === 'string')
   const meter = exactSource ? selectedSource : ''
   const lostSourceFilter = !!selectedSource && !gateway && !exactSource
-  const reportScope = JSON.stringify([snapshot.node.id, findAction(actions, 'telemetry.summary')?.plugin])
-  const advanced = supportsFilters && saved?.scope === reportScope ? saved.fields : {}
+  const reportScope = JSON.stringify([snapshot.node.id, ...readers.map((a) => a?.plugin)])
+  const advanced = saved?.fields ?? {}
   const usageFilter = {
     ...filter,
     ...advanced,
@@ -74,7 +74,17 @@ export function Usage() {
   const canCompare = !!compare && accepts(compare, auditPage)
   const canExclude = !!exclude && accepts(exclude, auditPage)
   const canAudit = canCompare || canExclude
-  const canRead = !lostChannel && !lostSourceFilter
+  // A live binding change must neither forward aliases to a new ledger nor
+  // turn a filtered repricing preview into an unfiltered request.
+  const lostFilters =
+    Object.keys(advanced).length > 0 &&
+    (saved?.scope !== reportScope ||
+      !supportsFilters ||
+      totals?.capability.effect !== 'read' ||
+      records?.capability.effect !== 'read' ||
+      !accepts(totals, usageFilter) ||
+      !accepts(records, page))
+  const canRead = !lostChannel && !lostSourceFilter && !lostFilters
   const summary = useRead<Summary>('telemetry.summary', usageFilter, canRead)
   const history = useRead<HistoryPage>('telemetry.history', page, canRead)
   const [quotaSelection, setQuotaSelection] = useState<{ scope: string; fields: QuotaFilters }>()
@@ -149,6 +159,22 @@ export function Usage() {
           }}
         >
           清除计量来源筛选
+        </button>
+      </Notice>
+    )
+  if (lostFilters)
+    return (
+      <Notice>
+        账本或支持的筛选条件已变化，已暂停查询和补价。清除后可在当前账本重新设置筛选和账号映射。
+        <button
+          className="link"
+          onClick={() => {
+            setSaved(undefined)
+            setTools(undefined)
+            setOffset(0)
+          }}
+        >
+          清除用量筛选
         </button>
       </Notice>
     )
@@ -347,6 +373,7 @@ export function Usage() {
       />
       {tools === 'filters' && supportsFilters && (
         <UsageFilters
+          key={reportScope}
           initial={advanced}
           rows={entries}
           nodeName={nodeName}
