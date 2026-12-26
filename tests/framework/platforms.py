@@ -210,6 +210,8 @@ class Diagnostics(unittest.TestCase):
             ("reader", "sessions.search"), ("session-migration", "session_migration.list"),
             ("mcp", "mcp.list"), ("resources", "resources.list"), ("projects", "projects.list"),
             ("extra-usage", "usage.collect"),
+            *((f"usage-{app}", "usage.collect")
+              for app in ("claude", "gemini", "opencode", "pi", "grokbuild")),
         ):
             with self.subTest(plugin=plugin):
                 binary = BIN.with_name("agentdrome-" + plugin + SUFFIX)

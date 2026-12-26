@@ -17,6 +17,17 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 pub use extra::run as run_extra;
 
+/// Each single-client binary supplies its own fixed application. Renaming a
+/// program, changing its arguments or setting an environment variable cannot
+/// make it discover a different client's home.
+#[cfg(target_os = "linux")]
+pub use extra::run_one;
+
+#[cfg(not(target_os = "linux"))]
+pub fn run_one(_: &str) -> Result<()> {
+    anyhow::bail!("unsupported_platform: 其他应用会话采集当前仅支持 Linux")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scanner {
     Incremental,

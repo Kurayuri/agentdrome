@@ -353,12 +353,21 @@ mod tests {
                 .any(|member| member.plugin == plugin);
             assert_eq!(recommended, linux, "{plugin}");
         }
-        assert!(!BUNDLED.contains(&"extra-usage"));
-        assert!(SUITES.iter().all(|suite| {
-            suite
-                .members
-                .iter()
-                .all(|member| member.plugin != "extra-usage")
-        }));
+        for plugin in [
+            "extra-usage",
+            "usage-claude",
+            "usage-gemini",
+            "usage-opencode",
+            "usage-pi",
+            "usage-grokbuild",
+        ] {
+            assert!(!BUNDLED.contains(&plugin));
+            assert!(
+                SUITES
+                    .iter()
+                    .flat_map(|s| s.members)
+                    .all(|m| m.plugin != plugin)
+            );
+        }
     }
 }

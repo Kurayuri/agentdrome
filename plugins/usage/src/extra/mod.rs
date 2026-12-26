@@ -14,15 +14,38 @@ use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const APPS: [&str; 5] = ["claude", "gemini", "opencode", "pi", "grokbuild"];
+const CLIENTS: [(&str, &str); 5] = [
+    ("claude", "Claude Code"),
+    ("gemini", "Gemini CLI"),
+    ("opencode", "OpenCode"),
+    ("pi", "Pi"),
+    ("grokbuild", "Grok Build"),
+];
 
 pub fn run() -> Result<()> {
-    let mut manifest = Manifest::new(
+    let manifest = Manifest::new(
         "extra-usage",
         "其他应用会话用量",
         "仅读取默认目录中 Claude Code、Gemini CLI、OpenCode、Pi 和 Grok Build 的会话用量。获授权的配对中心可发起采集。",
     );
-    for app in APPS {
+    serve_apps(manifest, &CLIENTS.map(|(app, _)| app))
+}
+
+pub fn run_one(app: &str) -> Result<()> {
+    let (_, name) = CLIENTS
+        .iter()
+        .find(|(id, _)| *id == app)
+        .context("unsupported application")?;
+    let manifest = Manifest::new(
+        format!("usage-{app}"),
+        format!("{name} 会话用量"),
+        format!("仅读取 {name} 默认目录的会话用量。获授权的配对中心可发起采集。"),
+    );
+    serve_apps(manifest, &[app])
+}
+
+fn serve_apps(mut manifest: Manifest, allowed: &[&str]) -> Result<()> {
+    for &app in allowed {
         manifest = manifest.app(app);
     }
     let manifest = manifest.instance("default").capability(
@@ -30,7 +53,7 @@ pub fn run() -> Result<()> {
             .resource("usage")
             .input(
                 json!({"type":"object","additionalProperties":false,"properties":{
-                    "app":{"enum":APPS},"cursor":{"type":["string","null"]},
+                    "app":{"enum":allowed},"cursor":{"type":["string","null"]},
                     "limit":{"type":"integer","minimum":1,"maximum":500}
                 }}),
             )
@@ -42,11 +65,11 @@ pub fn run() -> Result<()> {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .context("missing home")?;
-        collect(ctx.data_dir(), &home, call)
+        collect(ctx.data_dir(), &home, call, allowed)
     })
 }
 
-fn collect(dir: &Path, home: &Path, call: &Call) -> Result<Value> {
+fn collect(dir: &Path, home: &Path, call: &Call, allowed: &[&str]) -> Result<Value> {
     ensure!(
         call.phase == Phase::Query
             && call.instance == "default"
@@ -67,7 +90,9 @@ fn collect(dir: &Path, home: &Path, call: &Call) -> Result<Value> {
         Some(_) => anyhow::bail!("application mismatch"),
         None => &call.app,
     };
-    ensure!(APPS.contains(&app), "unsupported application");
+    // Invoke can specify the app in either field. Check the resolved value
+    // before opening the journal or looking for any client data.
+    ensure!(allowed.contains(&app), "unsupported application");
     let request = serde_json::from_value(call.input.clone()).context("invalid usage request")?;
     let mut page =
         journal::collect_with(dir, app, home, request, |db| cache::refresh(db, app, home))

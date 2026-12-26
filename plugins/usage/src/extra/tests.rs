@@ -19,7 +19,12 @@ fn call(home: &Path, app: &str, input: Value) -> Result<Value> {
         "node":"local", "app":app, "instance":"default", "phase":"query",
         "capability":"usage.collect", "input":input
     }))?;
-    collect(&home.join("cache"), home, &request)
+    collect(
+        &home.join("cache"),
+        home,
+        &request,
+        &CLIENTS.map(|(app, _)| app),
+    )
 }
 
 fn page(home: &Path, app: &str, cursor: &Value) -> Value {
@@ -64,7 +69,7 @@ fn rejects_injected_targets_and_preserves_empty_cursors() {
         assert!(call(h, "claude", body).is_err());
     }
     assert!(call(h, "codex", json!({})).is_err());
-    for app in APPS {
+    for (app, _) in CLIENTS {
         let empty = page(h, app, &Value::Null);
         assert_eq!(empty["records"], json!([]));
         assert_eq!(empty["deferred"], 0);
@@ -72,6 +77,34 @@ fn rejects_injected_targets_and_preserves_empty_cursors() {
         assert_eq!(page(h, app, &empty["cursor"]), empty);
     }
     assert_eq!(fs::read_dir(h).unwrap().count(), 1);
+}
+
+#[test]
+fn each_optional_reader_checks_both_app_fields_before_accessing_storage() {
+    for (app, _) in CLIENTS {
+        let temp = tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        for (other, _) in CLIENTS {
+            if app == other {
+                continue;
+            }
+            for (target, input) in [
+                (other, json!({})),
+                (other, json!({"app":other})),
+                ("", json!({"app":other})),
+                (app, json!({"app":other})),
+                (other, json!({"app":app})),
+            ] {
+                let request = serde_json::from_value(json!({
+                    "node":"local","app":target,"instance":"default","phase":"query",
+                    "capability":"usage.collect","input":input
+                }))
+                .unwrap();
+                assert!(collect(&cache, temp.path(), &request, &[app]).is_err());
+                assert!(!cache.exists());
+            }
+        }
+    }
 }
 
 #[test]

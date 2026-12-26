@@ -45,7 +45,13 @@ impl Fixture {
             "capability":"usage.collect","phase":"query","input":{}}),
         )
         .unwrap();
-        let page = collect(&self.home.path().join("cache"), self.home.path(), &call).unwrap();
+        let page = collect(
+            &self.home.path().join("cache"),
+            self.home.path(),
+            &call,
+            &["opencode"],
+        )
+        .unwrap();
         assert!(!page.to_string().contains("never-export"));
         let values = page["records"]
             .as_array()
