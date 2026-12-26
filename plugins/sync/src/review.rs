@@ -49,7 +49,17 @@ pub fn review(queue: &Queue, expected: &str, call: &mut Invoke<'_>) -> Result<Va
             .context("invalid records")?
         {
             let key = row["id"].as_str().context("missing event ID")?;
-            ensure!(seen.insert(key.to_owned()), "collector repeated an event");
+            // The ledger accepts the old transcript key and its opaque
+            // replacement interchangeably. Both must count as a single
+            // physical event across all pages of a candidate scan.
+            let identity =
+                agentdrome_metrics::observed::supplement_ref(key).unwrap_or_else(|| key.to_owned());
+            if !seen.insert(identity) {
+                return Ok(
+                    json!({"safe":false,"reason":"duplicate_event","previous":prior,
+                    "message":"候选采集器重复返回同一事件，可能同时提供了旧版与新版标识。保留原绑定。"}),
+                );
+            }
         }
         let result = call("telemetry.compare", page.batch.clone())?;
         let stamp = result["snapshot"].as_str().context("no comparison stamp")?;

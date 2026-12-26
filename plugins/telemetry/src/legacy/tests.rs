@@ -42,6 +42,37 @@ CREATE TABLE usage_daily_rollups(date TEXT,app_type TEXT,model TEXT,request_coun
 INSERT INTO usage_daily_rollups VALUES ('1970-01-02','codex','x',7,777,77,'7.77');";
 
 #[test]
+fn import_preview_maps_both_supplement_ids_without_disclosing_the_response() {
+    let dir = tempdir().unwrap();
+    let client = dir.path().join("client.db");
+    let legacy = "codex_session:thread-v1:s:usage:resp_private";
+    let modern = ledger::public_id(legacy);
+    fixture(
+        &client,
+        &format!(
+            "{CLIENT}
+        DELETE FROM usage_daily_rollups;
+        DELETE FROM proxy_request_logs WHERE request_id<>'old';
+        UPDATE proxy_request_logs SET request_id='{legacy}';
+        INSERT INTO proxy_request_logs SELECT app_type,'{modern}',created_at,model,
+        input_tokens,output_tokens,total_cost_usd,last_collector,data_source,status_code
+        FROM proxy_request_logs;"
+        ),
+    );
+    let response = import(
+        &ledger_db(),
+        "new",
+        json!({"sources":[{"path":client}],"review":"all"}),
+        true,
+    )
+    .unwrap();
+    assert_eq!(response["inserted"], 1);
+    assert_eq!(response["duplicates"], 1);
+    assert_eq!(response["mappings"]["items"][0]["sample_id"], modern);
+    assert!(!response.to_string().contains("resp_private"));
+}
+
+#[test]
 fn stable_mapping_and_conflict_pages_cover_whole_batch_and_replay() {
     let dir = tempdir().unwrap();
     let client = dir.path().join("client.db");

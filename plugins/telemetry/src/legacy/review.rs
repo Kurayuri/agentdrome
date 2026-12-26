@@ -141,7 +141,7 @@ impl Scope {
             }
         };
         if self.rows == 0 {
-            self.sample_id = entry.key().3.to_owned();
+            self.sample_id = crate::ledger::public_id(entry.key().3);
             self.first_at = at;
         }
         self.first_at = self.first_at.min(at);

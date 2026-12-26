@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Replacement and replay guards using only isolated homes and synthetic event IDs."""
 from contextlib import closing
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -98,6 +99,39 @@ class CollectorGuard(unittest.TestCase):
         self.assertEqual(self.sync()["usage"]["records"], 0)
         self.assertEqual(self.history(), previous)
         self.assertEqual(self.outbox(), original)
+
+    def test_two_aliases_on_separate_pages_cannot_hide_a_missing_event(self):
+        h = Host(self.host.root, "aliases", "node")
+        legacy = "codex_session:thread-v1:s:usage:resp_42"
+        opaque = "codex_session:supplement-v2:" + hashlib.sha256(legacy.encode()).hexdigest()
+        def install(plugin, keys, last=None):
+            code = SAMPLE.read_text().replace("sample-usage", plugin)
+            fixture = (
+                f'    first, rest = {keys!r}, {last or []!r}\n'
+                '    cursor = params["input"].get("cursor")\n'
+                '    more = bool(rest) and not cursor\n'
+                '    keys = first if not cursor else rest if cursor == "demo:1" else []\n'
+                '    data = [dict(EVENT, id=k) for k in keys]\n'
+                '    return {"source_id":"example", "cursor_version":1, "generation":"demo",\n'
+                '            "records":data, "cursor":"demo:1" if more else "demo:2",\n'
+                '            "remaining":len(rest) if more else 0, "has_more":more, "deferred":0}\n')
+            program = h.root / plugin
+            program.write_text(code[:code.index("    seen =")] + fixture + code[code.index("if __name__"):])
+            program.chmod(0o700)
+            h.json("plugin", "install", program, "--trust")
+
+        install("sample-usage", [legacy, "second"])
+        h.json("plugin", "enable", "sample-usage", "--apply")
+        h.invoke("telemetry.sync", {"quota": False}, app="sample", apply=True)
+        install("sample-alias", [legacy], [opaque, "second-renumbered"])
+        switch = ["plugin", "bind", "usage.collect", "sample-alias", "--app", "sample"]
+        review = h.json(*switch)["result"]["review"]
+        self.assertFalse(review["safe"])
+        self.assertEqual(review["reason"], "duplicate_event")
+        self.assertNotIn("resp_42", json.dumps(review))
+        h.run(*switch, "--apply", fail=True)
+        h.invoke("telemetry.sync", {"quota": False}, app="sample", apply=True)
+        self.assertEqual(h.invoke("telemetry.summary", {"app": "sample"})["requests"], 2)
 
     def test_deferred_empty_page_does_not_prove_complete_coverage(self):
         self.sync()

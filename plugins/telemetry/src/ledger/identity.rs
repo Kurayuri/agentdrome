@@ -12,14 +12,12 @@ pub fn stored_id(db: &Connection, node: &str, app: &str, id: &str) -> Result<Str
     if !public.starts_with("codex_session:supplement-v2:") {
         return Ok(public);
     }
-    if db
+    let current = db
         .prepare_cached(
             "SELECT 1 FROM entries WHERE node=?1 AND kind='usage' AND app=?2 AND id=?3",
         )?
-        .exists((node, app, &public))?
-    {
-        return Ok(public);
-    }
+        .exists((node, app, &public))?;
+    let mut matched = None;
     let mut stmt = db.prepare_cached(
         "SELECT id FROM entries WHERE node=?1 AND kind='usage' AND app=?2
          AND id GLOB 'codex_session:thread-v1:*:usage:*'",
@@ -28,8 +26,12 @@ pub fn stored_id(db: &Connection, node: &str, app: &str, id: &str) -> Result<Str
     while let Some(row) = rows.next()? {
         let legacy = row.get_ref(0)?.as_str()?;
         if legacy == id || public_id(legacy) == public {
-            return Ok(legacy.to_owned());
+            ensure!(
+                !current && matched.is_none(),
+                "ambiguous supplement history"
+            );
+            matched = Some(legacy.to_owned());
         }
     }
-    Ok(public)
+    Ok(matched.unwrap_or(public))
 }

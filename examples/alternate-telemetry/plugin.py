@@ -260,6 +260,15 @@ def canonical_key(row):
     return node, kind, app, public_id(ident) if kind == "usage" else ident
 
 
+def unique_index(rows):
+    stored = {}
+    for row in rows:
+        ident = canonical_key(row)
+        require(ident not in stored)
+        stored[ident] = row
+    return stored
+
+
 def replayed(old, item):
     before = metric(old)
     fields = ["input", "output", "cache_read", "cache_write"]
@@ -272,8 +281,8 @@ def replayed(old, item):
 
 def compare(state, node, app, data):
     require(app)
-    stored = {canonical_key(r): r for r in state["rows"]
-              if r["node"] == node and "usage" in r["metric"] and metric(r)["app"] == app}
+    stored = unique_index(r for r in state["rows"]
+                          if r["node"] == node and "usage" in r["metric"] and metric(r)["app"] == app)
     if "coverage" in data:
         low, high = data["coverage"]
         total = sum(1 for row in stored.values() if not gateway(row) and row["rank"] == 0
@@ -302,7 +311,7 @@ def compare(state, node, app, data):
 
 def ingest(state, node, app, data, is_hub):
     text(node)
-    stored = {canonical_key(r): r for r in state["rows"]}
+    stored = unique_index(state["rows"])
     result = dict.fromkeys(("inserted", "duplicates", "updated", "conflicts"), 0)
     index = 0
     for field, kind in (("records", "usage"), ("observations", "quota")):
@@ -383,6 +392,7 @@ def restore(state, page):
     stage["digest"] = page["digest"]
     if result["complete"]:
         require(len(stage["rows"]) == total and data_version(stage["rows"]) == page["schema"])
+        unique_index(stage["rows"])
         state.update(rows=stage.pop("rows"), snapshot=stamp)
         stage["target"] = stamp
     state["stage"] = stage

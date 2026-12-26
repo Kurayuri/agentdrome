@@ -177,5 +177,17 @@ fn legacy_compaction_key_is_private_and_matches_in_both_directions() {
     let history = query::history(&db, &Default::default(), false).unwrap();
     assert_eq!(history["records"].as_array().unwrap().len(), 2);
     assert!(!history.to_string().contains("resp_fixture"));
-    assert_eq!(ledger::lookup(&db, original.key()).unwrap(), Some(original));
+    assert_eq!(
+        ledger::lookup(&db, original.key()).unwrap().as_ref(),
+        Some(&original)
+    );
+    // An older external ledger could already contain both spellings. Never
+    // pick one arbitrarily or let that count as complete scanner coverage.
+    let mut duplicate = original;
+    if let ledger::Metric::Usage(u) = &mut duplicate.metric {
+        u.id.clone_from(&safe);
+    }
+    duplicate.write(&db).unwrap();
+    assert!(compare::compare(&db, "old", "codex", data(&safe)).is_err());
+    assert!(ledger::ingest(&db, "old", "codex", false, data(legacy)).is_err());
 }
