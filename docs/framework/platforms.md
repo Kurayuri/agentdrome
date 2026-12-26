@@ -21,7 +21,11 @@ agentdrome platform --home "/absolute/path/to/state" --json
 
 Windows 和 macOS 在给出默认目录前，检查旧的 XDG 和 `HOME/.local/state/agentdrome` 位置。Windows 同时检查 `USERPROFILE` 下的旧位置。遇到已有目录、文件、悬空链接或无法确认的旧位置，`state.status` 为 `blocked`，请保留原文件，用 `--home` 明确核对所选目录。Windows 的默认目录及旧目录检查不接受 UNC、设备路径和驱动器相对路径。`candidate` 仅说明计算出了路径，不验证所有权、权限或迁移兼容性。程序不会合并、移动或覆盖旧目录。
 
-Windows 和 macOS 的 `host` 为 `unsupported_platform`。即使显式指定 `--home`，需要节点私有状态的命令也会在初始化或连接前失败。这一限制保护节点身份、私有令牌和持久授权。默认分发不装配 Codex、AGY 或会话阅读器。单独检查 Codex 与 AGY 程序时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。阅读器拒绝发布读写能力或请求会话内容权限。
+Windows 和 macOS 的 `host` 为 `unsupported_platform`。即使显式指定 `--home`，需要节点私有状态的命令也会在初始化或连接前失败。这一限制保护节点身份、私有令牌和持久授权。
+
+Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离线会话迁移、MCP、资源管理或项目配置，也不推荐两个原生客户端套件。单独运行 Codex 与 AGY 插件时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。另外五个插件在读取清单前即以 `unsupported_platform` 退出，不发布能力或申请权限。其他应用的会话采集器 `extra-usage` 同样需要 Linux，在所有平台都不默认启用。
+
+原有的 `usage` 和 `usage-rescan` 仅在 Linux 声明 `runtime.transcripts` 依赖，用于发现受管目录。非 Linux 构建保留默认目录的解析代码，节点服务仍然关闭。
 
 ## 分开记录构建与运行
 
@@ -37,7 +41,7 @@ python3 -B scripts/check-platforms build --target x86_64-pc-windows-gnu
 - `graph` 默认解析 Windows MSVC x64 和 macOS ARM64 的依赖图，检查平台库的直接依赖和非 Linux 适配器的隔离。该阶段不编译目标代码。
 - `check` 执行指定目标的 `cargo check --workspace --all-targets`，覆盖测试代码的类型检查。`--rust-only` 限定无目标 C 工具链也能检查的子集，结果会显示受限范围。
 - `build` 先检查，再链接全部二进制并核对每个 Cargo 产物的 PE32+ 或 Mach-O 文件头及处理器类型。`--libraries` 只构建并核实工作区 Rust 库。`--rust-only` 也只构建所选包的库。
-- `smoke` 需要在对应真实系统上明确传入可信的本机程序。它使用临时目录和合成环境，核对目录优先级、旧目录冲突、命令拒绝、原生适配器声明和文件未被改写。Linux 跳过两个仅适用于非 Linux 的用例。此步骤不会登录客户端或采集真实数据。
+- `smoke` 需要在对应真实系统上明确传入可信的本机程序，并保留同目录下已编译的插件。它使用临时目录和合成环境，核对目录优先级、旧目录冲突、命令拒绝、原生适配器声明和文件未被改写。会话阅读、迁移、MCP、资源、项目和额外采集器在 Linux 上须能返回清单，在其他平台上须退出且标准输出为空。此步骤不会登录客户端或采集真实数据。
 
 本轮在 Linux 隔离环境中用 Rust 1.97.1 验证了以下范围。Windows GNU 使用 MinGW 和 Rust 随附的 LLD。MSVC 目标使用 Clang 的 MSVC 目标与 Windows 兼容头文件，macOS 目标使用 Zig 的 Darwin 头文件。Zig 0.15.2 的归档按[官方索引](https://ziglang.org/download/index.json)核对摘要。兼容头文件不能替代原厂 SDK 的最终验收。
 

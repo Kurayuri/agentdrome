@@ -115,15 +115,48 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(before, set(self.root.rglob("*")))
         self.assertEqual(marker.read_bytes(), b"untouched")
 
+    def test_linux_backends_gate_the_manifest_before_publishing_permissions(self):
+        self.env.update(AGENTDROME_HOME=str(self.root), AGENTDROME_HOST=str(BIN),
+                        AGENTDROME_PLUGIN_DATA=str(self.root / "missing"))
+        wire = json.dumps({"jsonrpc": "2.0", "method": "manifest", "id": 1}) + "\n"
+        for plugin, capability in (
+            ("reader", "sessions.search"), ("session-migration", "session_migration.list"),
+            ("mcp", "mcp.list"), ("resources", "resources.list"), ("projects", "projects.list"),
+            ("extra-usage", "usage.collect"),
+        ):
+            with self.subTest(plugin=plugin):
+                binary = BIN.with_name("agentdrome-" + plugin + SUFFIX)
+                require_native(binary)
+                result = self.invoke(binary=binary, stdin=wire, fail=SYSTEM != "linux")
+                if SYSTEM == "linux":
+                    manifest = json.loads(result.stdout)["result"]
+                    self.assertEqual(manifest["id"], plugin)
+                    self.assertIn(capability, {c["id"] for c in manifest["capabilities"]})
+                else:
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("unsupported_platform", result.stderr)
+                    self.assertNotIn(str(self.root), result.stderr)
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_default_scanners_only_request_available_profile_discovery(self):
+        wire = json.dumps({"jsonrpc": "2.0", "method": "manifest", "id": 1}) + "\n"
+        for plugin in ("usage", "usage-rescan"):
+            with self.subTest(plugin=plugin):
+                binary = BIN.with_name("agentdrome-" + plugin + SUFFIX)
+                require_native(binary)
+                result = self.invoke(binary=binary, stdin=wire)
+                manifest = json.loads(result.stdout)["result"]
+                self.assertEqual(manifest["id"], plugin)
+                expected = ["runtime.transcripts"] if SYSTEM == "linux" else []
+                self.assertEqual(manifest["requires"], expected)
+                self.assertEqual(list(self.root.iterdir()), [])
+
     @unittest.skipIf(SYSTEM == "linux", "native adapter diagnostics for unsupported systems")
     def test_adapters_only_publish_unavailability(self):
         self.env.update(AGENTDROME_HOME=str(self.root), AGENTDROME_HOST=str(BIN),
                         AGENTDROME_PLUGIN_DATA=str(self.root / "missing"))
         frame = {"jsonrpc": "2.0", "method": "manifest", "id": 1}
         wire = json.dumps(frame) + "\n"
-        reader = BIN.with_name("agentdrome-reader" + SUFFIX)
-        require_native(reader)
-        self.assertFalse(self.invoke(binary=reader, stdin=wire, fail=True).stdout)
         for plugin, app in (("codex", "codex"), ("antigravity", "agy")):
             binary = BIN.with_name("agentdrome-" + plugin + SUFFIX)
             require_native(binary)

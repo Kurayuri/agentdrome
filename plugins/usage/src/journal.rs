@@ -205,12 +205,14 @@ fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Resu
 
 enum Order {
     EventTime,
+    #[cfg(target_os = "linux")]
     SourceRank,
 }
 
 /// The caller already checked each unique winner against the last published
 /// source rank. A completed message or corrected creation time can be earlier
 /// than the event it supersedes.
+#[cfg(target_os = "linux")]
 pub(crate) fn persist_ranked(db: &Connection, winners: &[Usage]) -> Result<()> {
     write_revisions(db, winners, Order::SourceRank)
 }

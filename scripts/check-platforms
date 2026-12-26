@@ -10,10 +10,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 TARGETS = (*DEFAULT, "x86_64-pc-windows-gnu", "aarch64-pc-windows-msvc", "x86_64-apple-darwin")
+# These tools must fail before the plugin SDK accepts a manifest request.
+LINUX_ONLY = ("reader", "session-migration", "projects", "mcp", "resources")
 # A useful lower bound when a target SDK or cross C compiler is not available.
 RUST_ONLY = (
     "contracts", "metrics", "platform", "plugin-sdk", "agent-adapter", "codex", "antigravity",
-    "reader", "analysis", "checks", "display", "filters", "routing",
+    *LINUX_ONLY, "analysis", "checks", "display", "filters", "routing",
 )
 
 
@@ -39,8 +41,14 @@ def graph(target):
     host = packages("--depth", "1", "-p", "agentdrome")
     if "agentdrome-platform" not in host or "rustix" in host:
         raise SystemExit(f"{target}: check the host's portable state boundary")
+    local = {"agentdrome-" + name for name in LINUX_ONLY}
+    deps = packages(*(arg for name in sorted(local) for arg in ("-p", name)))
+    if deps - local - {"anyhow"}:
+        raise SystemExit(f"{target}: unexpected dependencies in Linux-only plugin stubs")
+    if "rustix" in packages("--depth", "1", "-p", "agentdrome-usage"):
+        raise SystemExit(f"{target}: unexpected native dependency in session collection")
     adapters = ("-p", "agentdrome-codex", "-p", "agentdrome-antigravity",
-                "-p", "agentdrome-reader", "-p", "agentdrome-agent-adapter")
+                "-p", "agentdrome-agent-adapter")
     # tempfile in the portable SDK itself uses rustix on Unix.
     if (packages(*adapters) & {"agentdrome-platform", "zstd"}
             or "rustix" in packages("--depth", "1", *adapters)):

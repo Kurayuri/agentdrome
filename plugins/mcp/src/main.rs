@@ -3,23 +3,27 @@
 mod catalog;
 #[cfg(target_os = "linux")]
 mod files;
+#[cfg(target_os = "linux")]
 mod manifest;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
 mod sync;
 
+#[cfg(target_os = "linux")]
 use agentdrome_plugin_sdk::{Call, Context, serve};
 use anyhow::Result;
+#[cfg(target_os = "linux")]
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
 fn main() -> Result<()> {
     serve(manifest::manifest(), handle)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn handle(_: &mut Context, _: &Call) -> Result<Value> {
-    anyhow::bail!("当前平台尚不支持原生 MCP 同步")
+fn main() -> Result<()> {
+    anyhow::bail!("unsupported_platform: 原生 MCP 同步当前仅支持 Linux")
 }
 
 #[cfg(target_os = "linux")]
