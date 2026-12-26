@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { appName, type Action } from './contracts'
 import { useDashboard } from './dashboard'
+import { localLogin } from './DefaultLogin'
 import { binding, targetName, type QuotaTarget } from './quota'
 import { Badge, Table, translate } from './ui'
 
@@ -9,6 +10,46 @@ const batchSize = 16
 
 function reference({ id, revision }: QuotaTarget) {
   return { id, revision }
+}
+
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+
+// Only the live catalog can identify which login to repair. A missing or
+// inconsistent managed reference must never become a default login.
+function LoginGuide({ app, target }: { app: string; target: QuotaTarget }) {
+  const dashboard = useDashboard()
+  if (
+    target.status !== 'auth_expired' ||
+    target.available !== false ||
+    target.kind !== 'native' ||
+    target.capability !== 'quota.native' ||
+    target.custody !== 'local' ||
+    target.node !== dashboard.local.id ||
+    target.app !== app ||
+    !target.revision
+  )
+    return null
+  const action = localLogin(dashboard, app)
+  if (!action) return null
+  const { id, account_ref: account, provider_ref: provider } = target
+  const current = id === 'native:current' && account === undefined && provider === undefined
+  const managed =
+    typeof account === 'string' &&
+    uuid.test(account) &&
+    ((id === 'account:' + account && provider === undefined) ||
+      (typeof provider === 'string' && uuid.test(provider) && id === 'provider:' + provider))
+  if (!current && !managed) return null
+  return (
+    <button
+      type="button"
+      className="link"
+      onClick={() =>
+        dashboard.launch({ action, fixed: true, input: managed ? { account_id: account } : undefined })
+      }
+    >
+      {current ? '默认登录指引' : '受管登录指引'}
+    </button>
+  )
 }
 
 // Remount when the host, implementation, or exact selectable references
@@ -138,7 +179,10 @@ function Group({
                 </span>
               </td>
               <td>
-                <Badge status={target.status} />
+                <div className="stack items-start">
+                  <Badge status={target.status} />
+                  <LoginGuide app={app} target={target} />
+                </div>
               </td>
               <td>
                 {query ? (

@@ -31,7 +31,8 @@ Rust 宿主与独立进程插件在 Linux 上管理 Codex 与 Antigravity。各�
 | 自行安装或切换实现 | [插件开发与替换](docs/framework/plugins.md) · [离线配额示例](examples/sample-quota/plugin.py) |
 | 启停、登录、激活供应商 | [Codex](plugins/codex/README.md) · [Antigravity](plugins/antigravity/README.md) · [托管与转发](docs/framework/custody.md) |
 | 更换采集器、核对补传和回退 | [同步与切换](plugins/sync/README.md) · [定向配额](plugins/quota/README.md) · [计价与补价](plugins/pricing/README.md) |
-| 原生诊断和版本管理 | [Linux 诊断](docs/framework/native-diagnostics.md) |
+| 原生诊断和版本管理 | [Linux 诊断](docs/framework/native-diagnostics.md) · [分批升级](docs/framework/node-rollout.md) · [停机加密恢复](docs/framework/node-recovery.md) |
+| 订阅窗口和模型指纹 | [离线检查](plugins/checks/README.md) · [按需授权本机探测](docs/framework/probes.md) |
 | 一次性迁入和核账 | [账号和供应商目录](plugins/importer/README.md) · [历史用量、配额与计价](plugins/telemetry/README.md) |
 | 开发、审查、测试与打包 | [工程验收](docs/framework/verification.md) · [控制台](apps/web/README.md) |
 

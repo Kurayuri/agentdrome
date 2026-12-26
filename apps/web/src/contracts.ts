@@ -230,6 +230,11 @@ export function discover(snapshot: Snapshot, local: boolean) {
       for (const app of apps) {
         for (const instance of instances) {
           if (group?.scope === 'application' && (!app || instance !== 'default')) continue
+          // The native manifest covers the desktop as well, but these local
+          // login checks are defined only for the default CLI instance.
+          if (['account.verify', 'account.verify_default'].includes(capability.id) && instance !== 'default')
+            continue
+          if (capability.id === 'account.verify_default' && (app !== 'codex' || !local)) continue
           const action = { capability, plugin: manifest.id, app, instance, group }
           targets.set(actionKey(action), action)
         }

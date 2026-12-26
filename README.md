@@ -26,6 +26,8 @@ and confirm the preview. For scheduled collection, open **本机设置**. Local 
 
 Upgrading from 0.1.1? Read the [upgrade and recovery guide](docs/framework/upgrade-0.2.md) first. See the
 [local usage guide](docs/framework/quickstart.md#第一次查看本地用量) for CLI and scheduled collection.
+See [staged upgrades](docs/framework/node-rollout.md) and [offline backups](docs/framework/node-recovery.md)
+for Linux nodes. [Local model probes](docs/framework/probes.md) require separate approval and are off by default.
 
 The [quick start](docs/framework/quickstart.md), [architecture](docs/framework/architecture.md),
 [plugin guide](docs/framework/plugins.md), [account custody](docs/framework/custody.md)

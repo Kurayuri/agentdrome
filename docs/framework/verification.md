@@ -32,6 +32,7 @@
 | `tests/framework/host.py` | 进程插件发现、授权、禁用与修复，组合绑定，角色变更，单写入者，预览和审计，控制台鉴权，独立密钥文件 |
 | `tests/framework/callers.py`、`plugins/callers/src/tests.rs` | 本机调用方的供应商版本、撤权、预算、并发、重复尝试、重启与审计 |
 | `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
+| `tests/framework/probe_identity.py`、`checks.py`、`probes.py` | [本机模型探测](probes.md)的身份与路由核验、只读检查、计划确认、跨进程去重、断连、撤销与预扣。使用模拟程序，不调用模型。 |
 | `tests/framework/managed_usage.py` | 默认目录与独立账号、Gemini 供应商目录的会话合并、重复日志、增量游标及适配器恢复 |
 | `tests/framework/node_rollout.py` | [本机分批升级](node-rollout.md)、用户服务故障重试、预览失效、恢复后回退和批次记录 |
 | `tests/framework/node_recovery.py` | [停机加密备份和恢复](node-recovery.md)、一致快照、旧会话清理和损坏状态拒绝 |

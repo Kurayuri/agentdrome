@@ -5,6 +5,7 @@ import { useDashboard, useRead, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Panel, Table, translate } from './ui'
 import { ProviderTools } from './ProviderTools'
 import { AccountTools } from './AccountTools'
+import { DefaultLoginLink } from './DefaultLogin'
 import { AssignmentPanel } from './AssignmentPanel'
 import { Callers } from './callers/Callers'
 
@@ -150,7 +151,7 @@ export function Accounts() {
           {native.map(({ action, data, isPending }) => {
             const login = findAction(actions, 'account.login', action.app)
             return (
-              <div key={action.app} className="flex items-center gap-4">
+              <div key={action.app} className="flex flex-wrap items-center gap-4">
                 <AgentName
                   app={action.app}
                   detail={data && translate(data.mode && data.mode !== 'unknown' ? data.mode : data.source)}
@@ -158,11 +159,14 @@ export function Accounts() {
                 <div className="ml-auto">
                   <Badge status={data?.status ?? (isPending ? 'pending' : 'unknown')} />
                 </div>
-                {login && (
-                  <button className="link" onClick={() => launch({ action: login, fixed: true })}>
-                    登录指引
-                  </button>
-                )}
+                <div className="stack items-start">
+                  {login && (
+                    <button className="link" onClick={() => launch({ action: login, fixed: true })}>
+                      登录指引
+                    </button>
+                  )}
+                  {action.app === 'codex' && <DefaultLoginLink />}
+                </div>
               </div>
             )
           })}
