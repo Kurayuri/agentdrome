@@ -49,7 +49,7 @@ const QUERY: &str = "
                       AND r.kind=e.kind AND r.id=e.id
                ) END AS visible
         FROM entries e
-        WHERE (?1 IS NULL OR e.node=?1) AND (?2 IS NULL OR e.app=?2)
+        WHERE e.kind<>'retired' AND (?1 IS NULL OR e.node=?1) AND (?2 IS NULL OR e.app=?2)
           AND e.at>=?3 AND e.at<?4 AND (e.until IS NULL OR e.until<=?4)
     )
     SELECT node,app,channel,source,rank,min(at),max(at),count(*),

@@ -7,6 +7,7 @@ mod ledger;
 mod legacy;
 mod query;
 mod reprice;
+mod retention;
 mod snapshot;
 mod sources;
 
@@ -62,12 +63,13 @@ fn manifest() -> Manifest {
         .capability(legacy::capability())
         .capability(legacy::exclusions_capability())
         .capability(sources::capability())
+        .capability(retention::capability())
         .capability(Capability::new("telemetry.export","导出账本快照",Effect::Read)
             .resource("ledger").visibility(Visibility::Local)
             .input(json!({"type":"object","properties":{"cursor":{"type":["string","null"]},"limit":{"type":"integer"}}})))
         .capability(Capability::new("telemetry.restore","替换账本快照",Effect::Write)
             .resource("ledger").visibility(Visibility::Private)
-            .input(json!({"type":"object","x-data-versions":[1,2],"required":["page"],"properties":{"page":{"type":"object"}}})))
+            .input(json!({"type":"object","x-data-versions":[1,2,3],"required":["page"],"properties":{"page":{"type":"object"}}})))
 }
 
 fn main() -> Result<()> {
@@ -95,6 +97,7 @@ fn open(path: &Path, simulate: bool, read: bool) -> Result<Connection> {
             |r| r.get(0),
         )?;
         if read && complete {
+            retention::register(&source)?;
             return Ok(source);
         }
         // A dry run exercises the actual merge code without a target file write.
@@ -107,8 +110,10 @@ fn open(path: &Path, simulate: bool, read: bool) -> Result<Connection> {
         if !complete {
             let recognizable:bool=scratch.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema) OR EXISTS(SELECT 1 FROM sqlite_schema WHERE name='metadata' AND type='table')",[],|r|r.get(0))?;
             ensure!(recognizable, "unrecognized ledger schema");
-            ledger::init(&scratch)?;
         }
+        // Register the writer even when the scratch database already has
+        // retention triggers. Only this disposable copy may be upgraded.
+        ledger::init(&scratch)?;
         return Ok(scratch);
     }
     std::fs::create_dir_all(path.parent().context("missing data directory")?)?;
@@ -127,7 +132,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         || call.capability == "telemetry.backup"
         || matches!(
             call.capability.as_str(),
-            "telemetry.reprice" | "telemetry.recover"
+            "telemetry.reprice" | "telemetry.recover" | "telemetry.maintain"
         ) && call.phase == Phase::Preview;
     let simulate = call.phase == Phase::Preview
         || (call.capability == "telemetry.import" && call.input["dry_run"] == true);
@@ -165,6 +170,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             }
         }
         "telemetry.reprice" => reprice::run(&tx, call, |input| ctx.call("pricing.quote", input))?,
+        "telemetry.maintain" => retention::run(&tx, call)?,
         "telemetry.export" => snapshot::export(&tx, call.input.clone())?,
         "telemetry.restore" => snapshot::restore(&tx, call.input.clone())?,
         #[cfg(unix)]

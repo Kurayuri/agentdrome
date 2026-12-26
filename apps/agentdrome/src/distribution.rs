@@ -48,6 +48,7 @@ pub const LEDGER_OPTIONAL: &[&str] = &[
     "telemetry.backup",
     "telemetry.backups",
     "telemetry.recover",
+    "telemetry.maintain",
 ];
 
 pub fn plugins() -> Result<Vec<(String, PathBuf)>> {

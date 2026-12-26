@@ -80,6 +80,9 @@ impl ReviewPages {
         self.decisions.push(|| {
             let reason = match action {
                 "updated" => "higher_priority",
+                "duplicate" if prior.is_some_and(|p| matches!(p.metric, Metric::Retired(_))) => {
+                    "retired"
+                }
                 "duplicate" => "same_value",
                 "conflict" if prior.is_some_and(|p| p.rank == incoming.rank) => {
                     "same_priority_disagreement"
@@ -135,6 +138,7 @@ impl Scope {
                 self.days += usize::from(u.end.is_some());
                 u.at
             }
+            Metric::Retired(_) => unreachable!("imports cannot contain retention markers"),
             Metric::Quota(q) => {
                 self.observations += 1;
                 q.at
@@ -173,6 +177,7 @@ impl Check {
         match &entry.metric {
             Metric::Usage(u) => self.totals.add(u)?,
             Metric::Quota(_) => self.observations += 1,
+            Metric::Retired(_) => anyhow::bail!("invalid imported marker"),
         }
         self.rows += 1;
         if let Some(kind) = row.boundary {
@@ -213,6 +218,7 @@ impl Check {
         report.inserted += self.report.inserted;
         report.updated += self.report.updated;
         report.duplicates += self.report.duplicates;
+        report.retired += self.report.retired;
         report.conflicts += self.report.conflicts;
         let source = &snapshot.source;
         let mut unused: BTreeSet<_> = source.node_map.keys().collect();
