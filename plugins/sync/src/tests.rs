@@ -542,7 +542,7 @@ fn replay_and_conflict_may_overlap_without_dropping_other_uploads() {
     let dir = tempdir().unwrap();
     let mut c = target("sample", Role::Node);
     let mut q = Queue::open(dir.path(), &c).unwrap();
-    q.can_compare = true;
+    q.comparison = Comparison::Available;
     let mut staged = Value::Null;
     let result = collect::sync(&mut q, true, false, |name, input| {
         Ok(match name {

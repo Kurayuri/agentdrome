@@ -11,7 +11,7 @@ use agentdrome_plugin_sdk::{
     Call, Capability, Context, Effect, Manifest, Phase, Visibility, serve,
 };
 use anyhow::{Context as _, Result, ensure};
-use queue::Queue;
+use queue::{Comparison, Queue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -128,9 +128,11 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     queue.bound = ctx
         .resolutions()
         .is_some_and(|r| r["usage.collect"]["bound"] == true);
-    queue.can_compare = ctx
-        .resolutions()
-        .is_some_and(|r| r.get("telemetry.compare").is_some());
+    queue.comparison = match ctx.resolutions() {
+        None => Comparison::Legacy,
+        Some(r) if r.get("telemetry.compare").is_some() => Comparison::Available,
+        Some(_) => Comparison::Unavailable,
+    };
     queue.collector = ctx
         .resolutions()
         .and_then(|r| r.get("usage.collect"))

@@ -1,4 +1,4 @@
-use crate::queue::{Checkpoint, Prepared, Queue};
+use crate::queue::{Checkpoint, Comparison, Prepared, Queue};
 use agentdrome_metrics::{Observation, Usage};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -233,11 +233,12 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
     let mut deferred = 0;
     let mut error = None;
     // A paired usage page can additionally need a pre-ingest lookup.
-    let pages = if lane == "usage" && queue.can_compare && queue.hub_id.is_some() {
-        60
-    } else {
-        MAX_PAGES
-    };
+    let pages =
+        if lane == "usage" && queue.comparison == Comparison::Available && queue.hub_id.is_some() {
+            60
+        } else {
+            MAX_PAGES
+        };
     for _ in 0..pages {
         let (cursor, prior) = queue.state(lane)?;
         let item = if let Some(item) = prior {
@@ -263,7 +264,18 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
                 });
                 break;
             };
-            if lane == "usage" && queue.hub_id.is_some() && queue.can_compare && item.count > 0 {
+            if lane == "usage"
+                && queue.hub_id.is_some()
+                && item.count > 0
+                && queue.comparison != Comparison::Legacy
+            {
+                // A replay may belong to an earlier hub or a standalone home.
+                // Without this lookup a rescan would silently create a fresh
+                // batch for the current recipient. Leave the cursor untouched.
+                if queue.comparison == Comparison::Unavailable {
+                    error = Some("usage_compare_unavailable");
+                    break;
+                }
                 let checked = call("telemetry.compare", item.batch.clone()).and_then(|v| {
                     let indices: Vec<usize> = serde_json::from_value(v["replayed"].clone())?;
                     ensure!(

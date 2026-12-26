@@ -64,13 +64,21 @@ pub struct Prepared {
     pub coverage: Option<Coverage>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    // The frozen v1 protocol had no dependency resolution metadata.
+    Legacy,
+    Unavailable,
+    Available,
+}
+
 pub struct Queue {
     db: Connection,
     node: String,
     pub app: String,
     pub collector: Option<Collector>,
     pub bound: bool,
-    pub can_compare: bool,
+    pub comparison: Comparison,
     pub(super) hub_id: Option<String>,
 }
 
@@ -148,7 +156,7 @@ impl Queue {
             app: call.app.clone(),
             collector: None,
             bound: false,
-            can_compare: false,
+            comparison: Comparison::Legacy,
             hub_id: destination(call).filter(|_| bound).map(str::to_owned),
         })
     }

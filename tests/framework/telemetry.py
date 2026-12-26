@@ -241,6 +241,46 @@ example.restore = paused
         self.assertEqual((resumed["pending"], resumed["paused"]), (3, 0))
         self.assertEqual(self.invoke("summary")["requests"], 1232)
 
+    def test_rescan_cannot_repackage_old_usage_for_a_new_hub_without_comparison(self):
+        self.cli("init", "--role", "node")
+        def pair(name):
+            state = self.home.parent / name
+            self.cli("init", "--role", "hub", home=state)
+            identity = self.cli("pair", "export", state / "public.json", home=state)
+            self.cli("pair", "add", state / "public.json", "--endpoint", "wss://127.0.0.1:41001")
+            return identity["id"]
+
+        def sync():
+            return self.invoke("sync", {"quota": False}, "--app", "codex", "--apply")
+
+        first = pair("first")
+        self.assertEqual(sync()["pending"], 1)
+        self.cli("pair", "remove", first)
+        second = pair("second")
+        # A ledger may support ingestion but lack the optional history check.
+        app = alternate_fixture(self.home.parent, "basic-ledger", """
+example.MANIFEST["capabilities"] = [cap for cap in example.MANIFEST["capabilities"]
+    if cap["id"] != "telemetry.compare"]
+""")
+        self.cli("plugin", "install", app, "--trust")
+        self.cli("plugin", "replace", "telemetry", "basic-ledger", "--apply")
+        next((self.home / "data/usage").glob("codex-*.db")).unlink()
+        make_sessions(self.home.parent, 233)
+        self.cli("invoke", "telemetry.sync", "--app", "codex", "--input", '{"quota":false}',
+                 "--apply", reject=True)
+        held = self.invoke("health", {}, "--app", "codex")
+        self.assertEqual(held["last_error"], "usage_compare_unavailable", held)
+        self.assertEqual((held["pending"], held["paused"], held["staged"]), (1, 1, 0))
+        self.assertEqual(self.invoke("summary")["requests"], 232)
+        # Reinstating comparison permits the new request and only that request.
+        self.cli("plugin", "replace", "basic-ledger", "telemetry", "--apply", "--overwrite")
+        self.assertEqual(sync()["pending"], 2)
+        self.assertEqual(self.invoke("summary")["requests"], 233)
+        with sqlite3.connect(self.home / "data/sync/delivery.db") as db:
+            queued = [(hub.split(":")[0], len(json.loads(body)["records"]))
+                      for hub, body in db.execute("SELECT hub_id,body FROM outbox ORDER BY id")]
+        self.assertEqual(queued, [(first, 232), (second, 1)])
+
     def test_first_sync_includes_recent_requests_and_drains_old_history(self):
         make_sessions(self.home.parent, 2543)
         args = ("--app", "codex")

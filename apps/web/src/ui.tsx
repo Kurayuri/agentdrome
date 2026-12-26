@@ -60,6 +60,7 @@ const labels: Record<string, string> = {
   quota_ingest_failed: '配额写入失败',
   usage_unavailable: '未能获取用量',
   binding_review_required: '采集器已变化，请在插件页预演并绑定后继续',
+  usage_compare_unavailable: '请恢复本机账本的 telemetry.compare 能力和同步授权。已保留原进度，避免将历史用量发往新中心',
   usage_compare_failed: '核对账本失败，已保留原扫描进度',
   usage_collect_or_price_failed: '用量采集或计价失败',
   selected: '配置选择，未经客户端核实',
