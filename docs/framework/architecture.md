@@ -10,7 +10,7 @@
 | [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) | 多账号目录、原生账号的受管启动、配额窗口 | 可迁入公开摘要索引。没有自动唤醒、十余种 IDE 与通用多开管理 |
 | [Auth Hub](https://github.com/Rain-Swift/auth-hub) | 账号托管位置、节点关联、分配与撤权 | 迁入账号标签。旧设备、登录文件和刷新令牌不迁入，重新配对和登录 |
 | [CC Switch](https://github.com/farion1231/cc-switch) | 供应商目录、原生配置适配、切换前预览 | 迁入可识别的供应商元数据。不导入脚本、密钥或自定义认证命令，MCP、Skills 和 Prompts 尚未实现 |
-| [magpie](https://github.com/yetone/magpie) | 路由与配置分离，通过网关使用已分配的 API Key | 仅参考设计。未迁移资源池，也没有跨协议桥接、订阅转换和自动故障切换 |
+| [magpie](https://github.com/yetone/magpie) | 路由与配置分离，本机在授权范围内选路 | 无资源池迁移、跨协议桥接和订阅转换。中心转发保持固定，本机重试需单独确认 |
 | 本地 cc-switch 4a1d28aa、cc-switch-telemetry 45159de | 网关响应实测、会话采集、计价、分批投递、中心账本、历史迁入 | 用量与配额各有确认进度。保留历史金额和档位来源。价格表由本机管理，无旧服务器运行依赖 |
 
 本地参考代码位于 `~/codelib/cc-switch/cc-switch`、`~/codelib/cc-switch/cc-switch-telemetry` 和 `~/codelib/auth-hub`。构建和运行不读取这些路径。旧工具只在用户主动选择一次性迁入时提供快照。
@@ -28,7 +28,7 @@
               本地实例与账本                   授权目录、网关与账本
 ```
 
-- `standalone` 可以只运行一次 CLI，所有能力在本机解析。需要 GUI 或定时采集时运行 `serve`。
+- `standalone` 可以只运行一次 CLI，所有能力在本机解析。需要 GUI、本机代理或定时采集时运行 `serve`。
 - `node` 只连接一个中心。连不上时，本机状态、已安装的实现、本机账号和本机账本仍可使用。需要中心托管的路由会明确失败。
 - `hub` 同样管理自己的实例。它接受已配对设备的主动连接，能查看和操作公开能力。用户界面的访问口令与节点间证书独立。
 
@@ -55,16 +55,19 @@
 
 | 进程插件 | 主要能力 | 数据归属 |
 | --- | --- | --- |
-| codex / antigravity | `runtime.*`、`instance.*`、`account.verify`、`provider.activate`、`quota.native` | 原生进程、启动选择、受管目录、官方登录核实、原生配额和[本机诊断](native-diagnostics.md) |
+| codex / antigravity | 进程管理、`account.verify`、`quota.native`，默认提供受管组 | 原生目录、官方登录和[本机诊断](native-diagnostics.md)留在原应用 |
+| codex-managed / agy-managed | 可接管 `instance.*`、供应商选择及回滚、`runtime.launch/transcripts` | 按应用[迁移受管元数据](managed-transfer.md)，包括默认选择、具名实例、配置备份和来源索引，原目录和运行中的会话保持原位 |
 | accounts / account-manual | `account.*`、`assignment.history`、`account.suggest` | 账号信息、API Key、节点授权和分配历史由账号目录管理。建议策略不直接切号 |
 | providers / presets / models | `provider.*`、`model.*` | 供应商目录和修订、预设、探测及模型映射。发现模型不改变当前路由 |
-| gateway | `gateway.forward` | 一次授权转发及交给宿主的响应计量。请求和响应原文不进入用量看板 |
+| gateway | `gateway.forward`、`gateway.local.*` | 分别处理中心固定转发和本机代理的协议请求，向实际发送端报告计量。请求和响应原文不进入账本 |
+| [proxy](local-proxy.md) | `proxy.configure/status/history`、私有选路与收尾 | 固定候选及其修订、记录实际尝试和健康状态。临时会话凭据仅在宿主内存中有效 |
+| [routing](../../plugins/routing/README.md) | `routing.select`、`routing.compare` | 默认按应用固定，顺序和权重策略可另选。只处理脱敏快照，不持有密钥、正文或发送权限 |
 | [callers](../../plugins/callers/README.md) | `caller.list/save/revoke/audit` | 本机调用方、精确路由授权和按 UTC 日计的尝试预算。只有宿主可预留次数或结束尝试 |
-| usage | `usage.collect` | 会话扫描缓存和来源代际。原生适配器只提供受管目录和归属证据，停用时仍能扫描默认目录并报告缺口 |
+| usage | `usage.collect` | 会话扫描缓存和来源代际。当前受管实现提供目录和归属证据，停用时仍能扫描默认目录并报告缺口 |
 | quota / balance | `quota.targets`、`quota.query`、`quota.balance` | 目标发现、版本校验和获授权的余额查询。保留原生 `quota.collect` 语义 |
 | litellm / pricing | `pricing.list/save/quote` | 新目录采用离线种子和手工覆盖，已有目录保留原选择。报价不能更改事件 ID、原始计量和归属 |
 | sync | `telemetry.sync/health/quota_refresh` | 已确认游标、暂存、隔离、待传批次和网关补记。按可用来源调度，独立发现重试目标 |
-| telemetry | `telemetry.summary/history/quota`、核账、接收、迁入与恢复 | 单机和中心使用相同账本格式。来源行、历史报价和各次配额观测一起保留 |
+| telemetry | `telemetry.summary/history/quota`、核账、接收、迁入、[维护](ledger-retention.md)与恢复 | 单机和中心使用相同账本格式。维护可压缩或清理选定用量，保留去重标记、原生覆盖依据与配额观测 |
 | analysis / display | `analysis.*`、`display.resolve` | 只读分析和展示分组。展示规则不改写历史或计价模型 |
 | importer | `migration.accounts/providers` | 只读投影外部快照，目标目录按各自契约写入 |
 
@@ -82,11 +85,12 @@
 
 ## 失联与替换
 
-- 原生进程检查、官方登录和本机托管路由始终由目标节点完成。双向连接设置并发、帧和时间上限。流式请求在开始时固定所用实现，网关不会自动重发请求。
+- 原生进程检查、官方登录和本机托管路由由目标节点完成。双向连接设置并发、帧和时间上限。中心流式请求固定实现，不自动重发。
 - 每条流最多在途 16 个事件。接收端每向本地消费者交付 8 个事件就通知对端继续发送。等待时只有该流暂停，其他控制命令和流仍使用同一连接。本地消费者长时间不接收时单独取消该流。滚动升级时先更新中心，参见[跨版本投递](upgrade-0.2.md)。
 - 中心持有上游密钥，按每次请求检查当前授权。节点端转发仅接受本机凭据。断线后等待新会话同步，旧凭据随会话失效。详见[托管与转发](custody.md)。
-- 节点按原中心的 UUID 和证书指纹补传。用量和配额分别落账、发送、核对计数及批次摘要。中心转发的响应计量另有本地待投队列。详见[用量与迁入](../../plugins/telemetry/README.md)。
-- 切换账本时旧实现继续提供读取，宿主串行化写入、逐页迁移、独立回读并验证实际行内容，最后一次性切换所有绑定。价目表、供应商目录和同步队列也有显式迁移流程。普通绑定不迁移历史，受管实例文件归属受保护，账号密钥须单独保管和重新授权。详见[插件契约](plugins.md)。
+- [本机代理](local-proxy.md)由宿主核验授权和候选。只有随包网关支持具名调用方和自动重试。重试须显式允许，且每次先前尝试均已确认未提交或明确遭限流拒绝。涉及调用方时每次发送独立预留。重启后首次有效选路与首次预留分别结束上次中断的尝试，结果未知，已扣次数保留。
+- 节点按原中心的 UUID 和证书指纹补传。用量和配额分别落账、发送、核对计数及批次摘要。中心与本机网关观测各自在发送端补记，重试入账不会重发模型请求。详见[用量与迁入](../../plugins/telemetry/README.md)。
+- 切换账本时旧实现继续提供读取，宿主串行化写入、逐页迁移、独立回读并验证实际行内容，最后一次性切换所有绑定。价目表、供应商目录、同步队列与受管选择也有显式迁移流程。普通绑定不迁移历史，账号密钥须单独保管和重新授权。详见[插件契约](plugins.md)。
 
 ## 平台演进
 
