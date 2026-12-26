@@ -60,6 +60,19 @@ it('guards the actual submitted account, custody and provider metadata', () => {
   }
 })
 
+it('requires the exact stored UUID spelling when displaying a managed login command', () => {
+  const canonical = '00112233-4455-6677-8899-aabbccddeeff'
+  const guide = (id: string) => 'agentdrome launch codex --account ' + id + ' -- login'
+  const upper = canonical.toUpperCase()
+  for (const id of [upper, upper.replaceAll('-', ''), '{' + canonical + '}', 'urn:uuid:' + canonical]) {
+    expect(loginCommand(guide(id), 'codex', id)).toBe(true)
+    expect(loginCommand(guide(id), 'codex', canonical)).toBe(false)
+  }
+  for (const id of [canonical.slice(1), canonical + ' --other', canonical.replace('-', ''), '{' + canonical]) {
+    expect(loginCommand(guide(id), 'codex', id)).toBe(false)
+  }
+})
+
 it('accepts only a host-formatted launch for the selected account or instance', () => {
   const id = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
   const launch = "agentdrome --home '/tmp/demo space' launch demo-cli"
