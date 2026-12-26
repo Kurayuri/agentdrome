@@ -283,7 +283,9 @@ export function Plugins() {
         ))}
         {!list.length && <Empty title={filter ? '没有匹配的插件' : '暂未安装插件'} icon={Box} />}
         <p className="panel-note">
-          请在目标节点通过命令行安装受信任的插件。外部插件停用并解除绑定后可卸载，数据会保留。
+          在目标节点的终端运行 <code>agentdrome plugin catalog list INDEX</code> 可查看自建索引。
+          安装前请独立核对程序来源、版本、摘要和权限。索引安装后还需单独授权和启用。
+          外部插件停用并解除绑定后可卸载，数据会保留。
           共享状态的能力会一起绑定或解绑，预览时可核对范围。用量账本和已迁移的能力组需通过 agentdrome plugin
           replace 整体迁移。
         </p>

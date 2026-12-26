@@ -1,3 +1,4 @@
+import { amount, units } from '../money'
 import { day, stamp } from '../analysis/dates'
 import { findAction, record, type Action, type Fields } from '../contracts'
 
@@ -80,15 +81,6 @@ export type Impact = Scope & {
 
 export const metricKeys = Object.keys(metrics) as Metric[]
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
-const amount = (value: unknown): value is string =>
-  typeof value === 'string' && /^(0|[1-9]\d{0,20})(\.\d{1,18})?$/.test(value)
-
-// Match the ledger's precision, including sub-cent amounts, without rounding
-// estimates or recorded charges to binary floating point.
-function units(value: string) {
-  const [whole, fraction = ''] = value.split('.')
-  return BigInt(whole + fraction.padEnd(18, '0'))
-}
 
 function totals(value: unknown): value is Totals {
   if (!record(value)) return false

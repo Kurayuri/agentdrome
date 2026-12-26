@@ -93,11 +93,45 @@ fn seconds(raw: &RawValue) -> Option<i64> {
     model::valid_time(t).then_some(t)
 }
 
-fn text(raw: &RawValue) -> Result<String> {
+// Codex can attach a context card to either side of a question as a
+// separate input part, or prepend it directly to the user's text. Match
+// only a leading envelope. An inline mention may be the question itself.
+fn user_part(mut part: &str) -> Option<&str> {
+    while let Some(card) = part.trim_start().strip_prefix("<environment_context>") {
+        // Discard an incomplete card without discarding other input parts.
+        let (_, rest) = card.split_once("</environment_context>")?;
+        part = rest.strip_prefix('\n').unwrap_or(rest);
+        if part.trim().is_empty() {
+            return None;
+        }
+    }
+    Some(part)
+}
+
+fn text(raw: &RawValue, role: Speaker) -> Result<String> {
     let value = raw.get();
     let mut out = String::new();
+    let mut bytes = 0;
+    let mut append = |part: String| -> Result<()> {
+        // Count the original message, including any discarded context.
+        bytes += part.len() + usize::from(bytes != 0);
+        ensure!(bytes <= MAX_MESSAGE, "消息过大");
+        let mut normalized = part.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.retain(model::printable);
+        let visible = match role {
+            Speaker::User => user_part(&normalized),
+            Speaker::Assistant => Some(normalized.as_str()),
+        };
+        if let Some(part) = visible {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(part);
+        }
+        Ok(())
+    };
     if value.starts_with('"') {
-        out = serde_json::from_str(value)?;
+        append(serde_json::from_str(value)?)?;
     } else if value.starts_with('[') {
         let parts: Vec<&RawValue> = serde_json::from_str(value)?;
         ensure!(parts.len() <= 4096, "消息分段过多");
@@ -117,17 +151,10 @@ fn text(raw: &RawValue) -> Result<String> {
                 }
                 _ => continue,
             };
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&text);
-            ensure!(out.len() <= MAX_MESSAGE, "消息过大");
+            append(text)?;
         }
     }
-    ensure!(out.len() <= MAX_MESSAGE, "消息过大");
-    let mut normalized = out.replace("\r\n", "\n").replace('\r', "\n");
-    normalized.retain(model::printable);
-    Ok(normalized)
+    Ok(out)
 }
 
 #[derive(Default)]
@@ -185,10 +212,8 @@ impl Transcript {
         let Some(content) = content else {
             return Ok(());
         };
-        let text = text(content)?;
-        if text.trim().is_empty()
-            || (role == Speaker::User && text.trim_start().starts_with("<environment_context>"))
-        {
+        let text = text(content, role)?;
+        if text.trim().is_empty() {
             return Ok(());
         }
         if kind == Some("response_item") && !self.canonical {

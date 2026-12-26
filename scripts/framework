@@ -45,7 +45,7 @@ def architecture(project):
     for package in project["packages"]:
         name = package["name"].removeprefix("agentdrome-")
         path = Path(package["manifest_path"]).relative_to(ROOT)
-        plugin = path.parts[0] == "plugins"
+        plugin = path.parts[0] in {"plugins", "examples"}
         allowed = PLUGIN_DEPS if plugin else DEPENDENCIES[name]
         direct = {d["name"].removeprefix("agentdrome-") for d in package["dependencies"]
                   if d["name"] in names}
@@ -128,12 +128,18 @@ def digest(file):
 def bundle_guides(folder):
     """Keep the package independent of the checkout and exclude development state."""
     files = [ROOT / "plugins/pricing/data/NOTICE", ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
+    files.append(ROOT / "plugins/routing/SIMULATION.md")
+    desktop = ROOT / "apps/desktop"
+    files.append(desktop / "agentdrome-desktop")
+    files.extend(desktop.glob("*.py"))
     for section in ["docs/framework", "docs/adr"]:
         files.extend((ROOT / section).glob("*.md"))
     files.extend(ROOT / "examples" / name for name in [
         "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
         "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
         "alternate-telemetry/README.md", "alternate-telemetry/test_roundtrip.py",
+        "minimal/README.md", "minimal/python.py", "minimal/compatibility.json",
+        "minimal/prepare.py", "minimal/verify.py", "minimal/rust/Cargo.toml", "minimal/rust/src/main.rs",
     ])
     for file in files:
         dest = folder / file.relative_to(ROOT)
@@ -146,6 +152,7 @@ def bundle_guides(folder):
         "使用输出的私有链接打开控制台。首次使用建议先看[快速开始](docs/framework/quickstart.md)。\n\n"
         "- [升级与恢复](docs/framework/upgrade-0.2.md) · [采集器切换与补传](plugins/sync/README.md)\n"
         "- [账号托管与转发](docs/framework/custody.md) · [控制台](apps/web/README.md)\n"
+        "- [Linux 桌面摘要和托盘](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
         "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
         "[工程验收](docs/framework/verification.md)\n"
@@ -225,6 +232,17 @@ def source(project):
         finish(tar, output)
 
 
+def bundle_programs(packages, target, folder):
+    for package in packages:
+        path = Path(package["manifest_path"]).relative_to(ROOT)
+        # Keep sample executables outside the directory of bundled plugins.
+        destination = folder / "examples" / path.parts[1] if path.parts[0] == "examples" else folder
+        for tool in package["targets"]:
+            if "bin" in tool["kind"]:
+                destination.mkdir(exist_ok=True, parents=True)
+                shutil.copy2(target / tool["name"], destination)
+
+
 def package(project, browser):
     if sys.platform != "linux":
         raise SystemExit("The first binary bundle targets Linux")
@@ -241,10 +259,7 @@ def package(project, browser):
         tmp = Path(temporary)
         folder = tmp / name
         folder.mkdir()
-        for package in packages:
-            for tool in package["targets"]:
-                if "bin" in tool["kind"]:
-                    shutil.copy2(target / tool["name"], folder)
+        bundle_programs(packages, target, folder)
         shutil.copytree(WEB / "dist", folder / "web")
         bundle_guides(folder)
         sums = "".join(f"{digest(f)}  {f.relative_to(folder)}\n"

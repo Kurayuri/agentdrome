@@ -26,7 +26,7 @@ pub fn query_schema(op: &str) -> Value {
             fields.remove("model");
             fields.insert("target_id".into(), json!({"type":"string"}));
         } else {
-            for key in ["tier", "effort", "instance"] {
+            for key in ["tier", "effort", "instance", "source"] {
                 fields.insert(key.into(), json!({"type":"string"}));
             }
             fields.insert("kind".into(),json!({"type":"string","enum":["detail","daily"],"title":"记录类型（省略时包含明细与日汇总）"}));

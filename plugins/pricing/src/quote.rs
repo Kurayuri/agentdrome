@@ -99,7 +99,14 @@ impl Book {
         catalog::validate(&overrides)?;
         let digest = storage::digest(&serde_json::to_vec(&(&overrides, &settings))?);
         let snapshot = directory.as_ref().map_or("manual", Directory::version);
-        let version = format!("{}:2:{snapshot}:{digest}", settings.effective(policy).id());
+        // Directory algorithm 3 guards per-request context thresholds for
+        // grouped turns. Manual tables only have linear rates. Use one stamp
+        // across all pages of a catalog, independent of the rows being read.
+        let algorithm = if directory.is_some() { 3 } else { 2 };
+        let version = format!(
+            "{}:{algorithm}:{snapshot}:{digest}",
+            settings.effective(policy).id()
+        );
         Ok(Self {
             policy,
             overrides,
@@ -276,6 +283,13 @@ impl Book {
                 },
             );
         };
+        // A turn total can exceed a context threshold while none of its
+        // contributing requests crosses it. Linear rates remain additive.
+        if tariff.selection.above > 0
+            && agentdrome_metrics::observed::prompt_model_group(&row.app, &row.source)
+        {
+            return Err("aggregate_context_unknown");
+        }
         let suffix = if fallback { "/base_fallback" } else { "" };
         quote.rule = Some(format!(
             "{matching}/{}/above-{}{suffix}",

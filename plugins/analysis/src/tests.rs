@@ -20,6 +20,36 @@ fn report(records: Vec<Value>, filter: Value) -> Value {
 }
 
 #[test]
+fn turn_totals_are_usage_but_not_request_performance_samples() {
+    let result = report(
+        vec![
+            record(
+                "turn",
+                95,
+                json!({"app":"grokbuild","source":"grok_session",
+                "latency_ms":150,"status_code":200}),
+            ),
+            record(
+                "one",
+                90,
+                json!({"app":"grokbuild","source":"proxy",
+                "latency_ms":18,"status_code":503}),
+            ),
+        ],
+        json!({"group_by":"app"}),
+    );
+    assert_eq!(result["total"]["requests"], 2);
+    assert_eq!(result["total"]["input"], 8);
+    for stats in [&result, &result["groups"][0], &result["trend"][0]] {
+        let perf = &stats["performance"];
+        assert_eq!(perf["requests"], 1);
+        assert_eq!(perf["prompt_model_groups"], 1);
+        assert_eq!(perf["failure_rate"], 1.);
+        assert_eq!(perf["latency_ms"]["average"], 18.);
+    }
+}
+
+#[test]
 fn performance_uses_detail_denominators_and_keeps_zeroes() {
     let rows = vec![
         record(

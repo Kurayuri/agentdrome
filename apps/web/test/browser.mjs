@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
+import { verifyProjects } from './projects-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyProxy } from './proxy-browser.mjs'
 import { installFilters } from './filter-browser.mjs'
@@ -18,8 +19,10 @@ import { verifyQuota } from './quota-browser.mjs'
 import { verifyCallers } from './callers-browser.mjs'
 import { verifyAccountTransfer } from './account-transfer-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
+import { verifySimulation } from './simulation-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
 import { seedFleetHistory, verifyFleetHistory } from './fleet-browser.mjs'
+import { verifyReader } from './reader/browser.mjs'
 
 const web = resolve(import.meta.dirname, '..')
 const target = resolve(web, '../../target')
@@ -52,8 +55,8 @@ function host(role, name) {
   const codex = join(home, 'codex')
   const agy = join(home, 'agy')
   const sessions = join(home, '.codex', 'sessions')
-  mkdirSync(sessions, { recursive: true })
-  mkdirSync(join(home, '.gemini'))
+  mkdirSync(sessions, { recursive: true, mode: 0o700 })
+  mkdirSync(join(home, '.gemini'), { mode: 0o700 })
   writeFileSync(
     codex,
     '#!/bin/sh\n[ "$*" = "app-server daemon version" ] || exit 2\necho \'{"status":"stopped","appServerVersion":"0.118.0"}\'\n',
@@ -665,6 +668,12 @@ async function verify() {
       await hub.serve('--port', new URL(base).port)
     },
   })
+  checkpoint('Read isolated Codex conversations and revoke the independent grant')
+  await verifyReader({ page, hub, button, modal, nav, capture })
+  checkpoint('Apply one inherited template, check MCP ownership and restore the original files')
+  await verifyProjects({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
+  checkpoint('Compare offline routing choices, quotas and costs against the CLI')
+  await verifySimulation({ page, hub, nav, button, capture, verifyMobileTables })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
   console.log('Passed. Screenshots in target/verification/web-*.png')
 }

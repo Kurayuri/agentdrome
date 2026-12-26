@@ -1,9 +1,19 @@
+import { TextDiff, isDiff } from './projects/Diff'
 import { useRef, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, CircleCheck, LoaderCircle } from 'lucide-react'
-import { findAction, record, scope, type Option, type Reply, type Request, type Schema } from './contracts'
+import {
+  findAction,
+  projectAction,
+  record,
+  scope,
+  type Option,
+  type Reply,
+  type Request,
+  type Schema,
+} from './contracts'
 import { ApiError } from './api'
-import { fieldName, readFields, safeResult, secret } from './fields'
+import { fieldName, multiline, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
 import { NativeLogin } from './NativeLogin'
@@ -79,6 +89,17 @@ function Field({
             </option>
           ))}
         </select>
+      ) : multiline(name, field) ? (
+        <textarea
+          name={name}
+          rows={8}
+          required={required}
+          minLength={field.minLength}
+          maxLength={field.maxLength}
+          autoComplete="off"
+          spellCheck={false}
+          defaultValue={String(value)}
+        />
       ) : field.type === 'object' || field.type === 'array' ? (
         <textarea
           name={name}
@@ -148,6 +169,7 @@ function Result({
   name?: string
 }) {
   if (secret(name, schema)) return <>••••••</>
+  if (name === 'diff' && isDiff(value)) return <TextDiff value={value} />
   if (value == null || value === '' || depth > 8) return <>—</>
   if (Array.isArray(value)) {
     const filters = name === 'filters' && parseFilters(value)
@@ -350,6 +372,13 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
   const { capability } = action
   const isAccount = capability.id === 'account.save'
   const localAccount = isAccount && node.id === local.id
+  const project = projectAction(capability.id)
+  const staleProject =
+    project &&
+    (node.id !== local.id ||
+      !supports_expected_plugin ||
+      capability.visibility !== 'local' ||
+      findAction(actions, capability.id, action.app, action.instance)?.plugin !== action.plugin)
   const reauthorize =
     isAccount &&
     !!request.input?.id &&
@@ -401,14 +430,15 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     reply.result.review.safe === false
   const archive = archiveOperation(capability.id)
   const blocked =
-    reply &&
-    (archive
-      ? !validArchive(reply, capability.id)
-      : !continuing &&
-        capability.id === 'plugin.bind' &&
-        record(reply.result) &&
-        record(reply.result.review) &&
-        reply.result.review.safe === false)
+    (project && preview && record(reply.result) && reply.result.safe === false) ||
+    (reply &&
+      (archive
+        ? !validArchive(reply, capability.id)
+        : !continuing &&
+          capability.id === 'plugin.bind' &&
+          record(reply.result) &&
+          record(reply.result.review) &&
+          reply.result.review.safe === false))
   const status = reply && record(reply.result) ? reply.result.status : undefined
   const results = reply && record(reply.result) ? reply.result.results : undefined
   const quotaFailure =
@@ -450,6 +480,14 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
   const title = request.title || capability.title || capability.id
   const detail = [node.name, node.id, scope(action), capability.id].filter(Boolean).join('  /  ')
 
+  if (staleProject)
+    return (
+      <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
+        <div className="modal-body">
+          <Notice>项目操作仅限支持版本核对的本机插件。请关闭窗口并核对节点与绑定。</Notice>
+        </div>
+      </Modal>
+    )
   if (unavailableAccount)
     return (
       <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
@@ -481,7 +519,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         }
         if (checkRevision && input?.id && revision !== undefined) values.if_revision = revision
         response =
-          localAccount && supports_expected_plugin === true
+          (localAccount || project) && supports_expected_plugin === true
             ? await api.invoke(node.id, action, values, { localNode: local.id })
             : await api.invoke(node.id, action, values)
         if (capability.id === 'proxy.configure' && response.status === 'preview')

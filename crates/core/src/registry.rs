@@ -1,9 +1,11 @@
+mod catalog;
 mod defaults;
 mod diagnostics;
 mod management;
 mod release;
 mod suite;
 mod target;
+pub use catalog::{CatalogEntry, check_manifest};
 pub use suite::{Member, Suite};
 #[cfg(test)]
 mod tests;
@@ -433,6 +435,18 @@ impl Registry {
             .iter()
             .copied()
             .find(|g| g.members.contains(&capability))
+    }
+    /// Static candidates shared by dependency reports and diagnostics. Binding,
+    /// target and grant checks still take place when a caller selects a route.
+    fn dependency_providers<'a>(&'a self, capability: &'a str) -> impl Iterator<Item = &'a Plugin> {
+        let group = self.group(capability);
+        let reserved = self.builtin_only.get(capability);
+        self.plugins.values().filter(move |plugin| {
+            plugin.info.status == "ready"
+                && reserved.is_none_or(|&id| plugin.info.builtin && plugin.id() == id)
+                && plugin.info.manifest.find(capability).is_some()
+                && group.is_none_or(|g| g.incompatibility(&plugin.info.manifest).is_none())
+        })
     }
     /// Keep the installed manifest intact for repair and compatibility
     /// checks, but only advertise the operations callers can actually route.

@@ -13,12 +13,16 @@ use std::collections::BTreeMap;
 
 pub fn summary(db: &Connection, filter: &Filter, group: bool) -> Result<Value> {
     let mut total = Total::default();
+    let mut prompt_model_groups = 0u64;
     let mut groups = BTreeMap::<(String, String, String), Total>::new();
     let mut mapped = BTreeMap::<String, Total>::new();
     filter.visit(db, filter.channel, false, filter::Scan::All, |entry, _| {
         if let Metric::Usage(u) = &entry.metric {
             total.add(u)?;
             if group {
+                if agentdrome_metrics::observed::prompt_model_group(&u.app, &u.source) {
+                    prompt_model_groups += u.requests;
+                }
                 groups
                     .entry((entry.node.clone(), u.app.clone(), u.model.clone()))
                     .or_default()
@@ -44,6 +48,11 @@ pub fn summary(db: &Connection, filter: &Filter, group: bool) -> Result<Value> {
         );
     }
     if group {
+        // Diagnostics describe the original source while details remain.
+        // Internal additive totals must still compare equal after compaction.
+        if prompt_model_groups > 0 {
+            value["prompt_model_groups"] = prompt_model_groups.into();
+        }
         value["groups"] = Value::Array(
             groups
                 .into_iter()

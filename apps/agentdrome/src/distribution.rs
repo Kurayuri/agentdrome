@@ -14,6 +14,7 @@ const BUNDLED: &[&str] = &[
     "presets",
     "models",
     "routing-fixed",
+    "simulation",
     #[cfg(target_os = "linux")]
     "codex",
     #[cfg(target_os = "linux")]
@@ -28,6 +29,14 @@ const BUNDLED: &[&str] = &[
     "lmfpd",
     #[cfg(target_os = "linux")]
     "reader",
+    #[cfg(target_os = "linux")]
+    "session-migration",
+    #[cfg(target_os = "linux")]
+    "mcp",
+    #[cfg(target_os = "linux")]
+    "resources",
+    #[cfg(target_os = "linux")]
+    "projects",
     "telemetry",
     "analysis",
     "display",
@@ -136,6 +145,47 @@ const ACCOUNTS: &[&str] = &[
     "assignment.history",
 ];
 
+#[cfg(target_os = "linux")]
+const MCP: &[&str] = &[
+    "mcp.list",
+    "mcp.save",
+    "mcp.remove",
+    "mcp.check",
+    "mcp.status",
+    "mcp.plan",
+    "mcp.sync",
+    "mcp.rollback",
+];
+
+#[cfg(target_os = "linux")]
+const RESOURCES: &[&str] = &[
+    "resources.list",
+    "resources.get",
+    "resources.check",
+    "resources.save",
+    "resources.install",
+    "resources.plan",
+    "resources.set",
+    "resources.rollback",
+    "resources.detach",
+    "resources.remove",
+    "resources.recover",
+];
+
+#[cfg(target_os = "linux")]
+const PROJECTS: &[&str] = &[
+    "projects.list",
+    "projects.save",
+    "projects.remove",
+    "projects.plan",
+    "projects.apply",
+    "projects.history",
+    "projects.rollback",
+    "projects.review",
+    "projects.export",
+    "projects.import",
+];
+
 const CALLERS: &[&str] = &[
     "caller.list",
     "caller.save",
@@ -150,9 +200,25 @@ pub fn grants(new_home: bool) -> Grants {
     let grants = state::policy(Grants::default());
     #[cfg(target_os = "linux")]
     let grants = grants
+        .scoped(crate::library::MIGRATION)
+        .application_group(crate::library::MIGRATION)
+        .default_application_group("session-migration", crate::library::MIGRATION, "codex")
         .scoped(crate::library::OPERATIONS)
         .application_group(crate::library::OPERATIONS)
-        .default_application_group("reader", crate::library::OPERATIONS, "codex");
+        .default_application_group("reader", crate::library::OPERATIONS, "codex")
+        .own("mcp", MCP)
+        .own("resources", RESOURCES)
+        .own("projects", PROJECTS)
+        .allow("projects", "provider.selection")
+        .allow("projects", "instance.list")
+        .allow("projects", "mcp.list")
+        .allow("projects", "mcp.plan")
+        .allow("projects", "mcp.sync")
+        .allow("projects", "mcp.rollback")
+        .allow("projects", "resources.list")
+        .allow("projects", "resources.plan")
+        .allow("projects", "resources.set")
+        .allow("projects", "resources.rollback");
     let grants = grants
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
@@ -168,6 +234,9 @@ pub fn grants(new_home: bool) -> Grants {
         .target_owner("runtime.launch", "agy", "antigravity")
         .application_group(&["account.suggest"])
         .application_group(&["routing.select"])
+        .application_group(&["simulation.compare"])
+        .default_application_group("simulation", &["simulation.compare"], "codex")
+        .default_application_group("simulation", &["simulation.compare"], "agy")
         .default_application_group("routing-fixed", &["routing.select"], "codex")
         .default_application_group("routing-fixed", &["routing.select"], "agy")
         .application_group(&["quota.targets", "quota.query"])
@@ -254,4 +323,37 @@ pub fn grants(new_home: bool) -> Grants {
             .allow("gateway", family[0])
             .child_timeout("gateway", family[0], 2)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUNDLED, suites::SUITES};
+
+    #[test]
+    fn distribution_only_recommends_supported_native_tools() {
+        let linux = cfg!(target_os = "linux");
+        for plugin in [
+            "codex",
+            "antigravity",
+            "reader",
+            "session-migration",
+            "projects",
+            "mcp",
+            "resources",
+        ] {
+            assert_eq!(BUNDLED.contains(&plugin), linux, "{plugin}");
+            let recommended = SUITES
+                .iter()
+                .flat_map(|suite| suite.members)
+                .any(|member| member.plugin == plugin);
+            assert_eq!(recommended, linux, "{plugin}");
+        }
+        assert!(!BUNDLED.contains(&"extra-usage"));
+        assert!(SUITES.iter().all(|suite| {
+            suite
+                .members
+                .iter()
+                .all(|member| member.plugin != "extra-usage")
+        }));
+    }
 }

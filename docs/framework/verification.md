@@ -31,6 +31,10 @@
 | --- | --- |
 | `tests/framework/host.py` | 进程插件发现、授权、禁用与修复，组合绑定，角色变更，单写入者，预览和审计，控制台鉴权，独立密钥文件 |
 | `tests/framework/library.py`、`session_reader.py` | [会话阅读](../../plugins/reader/README.md)的本机访问边界、临时授权、撤销、检索、归档、导入导出、存储预览与用量隔离。只使用合成日志。 |
+| `tests/framework/session_migration.py`、`session_resume.py` | [离线迁移](../../plugins/session-migration/README.md)核对合成 SQLite、父子关系、项目与供应商映射、回读校验、已有目录保护、独立授权、终端互斥和重启后交互启动。客户端及 Socket 服务均为模拟。 |
+| `tests/framework/mcp.py`、`resources.py` | Linux 两款默认客户端的 MCP 和 Markdown 变更预演、手改保护、按项回退、来源核对、写入中断。未启动客户端或连接 MCP 服务。 |
+| `tests/framework/projects.py` | 全局与项目组合、授权变动、工作区目录替换、跨机引用、本机对应项、丢失回执、恢复与逐项回读 |
+| `tests/framework/simulation.py` | [离线路由比较](../../plugins/routing/SIMULATION.md)核对固定与有序插件结果、自适应额度判断、缺价项和最大请求批次。模拟不会发送模型请求或改变实际绑定。 |
 | `tests/framework/callers.py`、`plugins/callers/src/tests.rs` | 本机调用方的供应商版本、撤权、预算、并发、重复尝试、重启与审计 |
 | `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
 | `tests/framework/probe_identity.py`、`checks.py`、`probes.py` | [本机模型探测](probes.md)的身份与路由核验、只读检查、计划确认、跨进程去重、断连、撤销与预扣。使用模拟程序，不调用模型。 |
@@ -56,17 +60,21 @@
 | 要核对的行为 | 主要用例 |
 | --- | --- |
 | 无客户端第三方来源、断网补传、丢确认、原中心指纹和多节点隔离 | `pair_review.py`、`discovery.py`、`queue_transfer.py`、`network.py`、`gateway_measurements.py` |
+| [五种可选来源](../../plugins/usage/README.md)、跨批修订、计价边界、重复投递与停用后查询 | `extra_usage.py`、`extra_ingest.py`、`plugins/usage/src/extra/tests.rs` |
 | 新旧扫描代际、分段核对、重复别名、冲突和暂存恢复 | `replacement.py`、`review_pages.py`、`collector_guard.py`、`queue_fragments.py` |
 | 归属、改名、目标修订、限流、同池去重与批量查询 | `usage_attribution.py`、`quota_targets.py`、`quota_refresh.py`、`local_quota.py` |
 | 估价、离线目录、展示与计价隔离、旧快照和合并恢复 | `pricing.py`、`pricing_transfer.py`、`analysis.py`、`identity_import.py`、`ledger_backup.py` |
 | 用户服务、授权浏览器、离线总览、任务退避、投递和展示 | `local.py`、`local_fleet.py`、`collection_jobs.py`、`schedule_isolation.py`、`local_delivery.py`、`local_views.py` |
+| Linux [桌面摘要](desktop.md)、托盘、通知、服务断开重连和 CLI 对账 | `desktop.py`，图形用例需 GTK 3、Xvfb、xauth 和私有 D-Bus |
 | 受管配置、分配撤权、登录、版本校验和配置对齐 | `provider_tools.py`、`managed_instances.py`、`assignment_topology.py`、`login_verification.py`、`local_native.py`、`local_alignment.py` |
 | [受管组迁移](managed-transfer.md)与反向回读，权限变化、缺失清单、中断、默认与具名实例、来源索引 | `managed_transfer.py`、`managed_usage.py`、`usage_attribution.py` |
 | [账本维护](ledger-retention.md)的压缩、晚到投递、混合来源、重扫、拒绝旧写入者及备份冲突 | `ledger_retention.py`、`ledger_backup.py`、`collector_guard.py`、`plugins/telemetry/src/tests/retention/coverage.rs` |
 | [本机代理](local-proxy.md)的四种协议、流式取消、临时凭据、外部适配器与本机补记 | `gateway_protocols.py`、`local_proxy.py` |
 | [原文处理阶段](local-proxy.md#选择原文处理阶段)的独立授权、默认关闭、顺序、字段限制、拒绝、超时和断流计量 | `gateway_filters.py`、`plugins/filters/tests/process.rs`、`plugins/gateway/src/filters/tests.rs`、`plugins/gateway/src/response/events/tests.rs`、`crates/core/src/execute/callbacks.rs` |
 | 固定默认、顺序与权重策略、双上游拒绝与断流、逐次预留、重启收尾与去重 | `routing.py`、`routing_dispatch.py`、`callers.py`、`plugins/gateway/src/bin/agentdrome-proxy/tests.rs`、`plugins/callers/src/tests.rs` |
+| [合成请求离线对照](../../plugins/routing/SIMULATION.md)、逐次选路、费用与未知项核对 | `simulation.py`、`apps/web/test/simulation.test.ts`、`apps/web/test/simulation-browser.mjs` |
 | 跨版本同名冲突、升级回退、套件引用与供应商迁移 | `name_conflict.py`、`versions.py`、`suites.py`、`provider_transfer.py` |
+| [自建索引](plugins.md#从自建本机索引安装)的静态发现、依赖与绑定变化、摘要校验、默认禁用和跨语言契约 | `plugin_catalog.py`、`examples/minimal/verify.py` |
 | 浏览器逐项核对 CLI、导入补价、视图替换、备份、重启与移动端 | `apps/web/test/browser.mjs` 及同目录的 `*-browser.mjs` |
 
 ### 长流与大批量回归

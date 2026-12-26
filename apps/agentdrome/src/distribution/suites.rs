@@ -4,6 +4,7 @@ use agentdrome_core::{Member as M, Suite};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(super) const SUITES: &[Suite] = &[
+    #[cfg(target_os = "linux")]
     Suite {
         id: "codex",
         name: "Codex",
@@ -20,13 +21,19 @@ pub(super) const SUITES: &[Suite] = &[
             M::required("telemetry", "telemetry.summary", ""),
             M::required("litellm", "pricing.list", ""),
             M::optional("models", "model.list", ""),
+            M::optional("mcp", "mcp.list", "codex"),
+            M::optional("resources", "resources.list", "codex"),
+            M::optional("projects", "projects.list", "codex"),
             M::optional("balance", "quota.balance", "codex"),
+            M::optional("simulation", "simulation.compare", "codex"),
             M::optional("usage-rescan", "usage.collect", "codex"),
             M::optional("kicker", "kicker.check", "codex"),
             M::optional("lmfpd", "lmfpd.inspect", "codex"),
             M::optional("reader", "sessions.search", "codex"),
+            M::optional("session-migration", "session_migration.list", "codex"),
         ],
     },
+    #[cfg(target_os = "linux")]
     Suite {
         id: "agy",
         name: "Antigravity",
@@ -43,7 +50,11 @@ pub(super) const SUITES: &[Suite] = &[
             M::required("telemetry", "telemetry.summary", ""),
             M::required("litellm", "pricing.list", ""),
             M::optional("models", "model.list", ""),
+            M::optional("mcp", "mcp.list", "agy"),
+            M::optional("resources", "resources.list", "agy"),
+            M::optional("projects", "projects.list", "agy"),
             M::optional("balance", "quota.balance", "agy"),
+            M::optional("simulation", "simulation.compare", "agy"),
         ],
     },
     Suite {

@@ -1,4 +1,5 @@
 export type Fields = Record<string, unknown>
+export const projectAction = (id: string) => /^(mcp|resources|projects)\./.test(id)
 
 export interface Schema {
   'x-presentation'?: unknown
@@ -167,6 +168,8 @@ export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
   [appName(app), instance && instance !== 'default' ? instance : ''].filter(Boolean).join(' · ')
 
 export function visible(cap: Capability, local: boolean, role?: Host['role']) {
+  // Reading conversation text requires an independent, expiring local grant.
+  if (cap.id?.startsWith('sessions.') || cap.id?.startsWith('session_migration.')) return false
   // Account snapshots are exchanged by the local CLI only. A misdeclared
   // manifest must not expose a transfer action in the command palette.
   if (['account.snapshot', 'account.restore', 'plugin.replace'].includes(cap.id)) return false

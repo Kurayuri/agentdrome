@@ -28,6 +28,7 @@ impl Samples {
 #[derive(Default)]
 pub struct Performance {
     requests: u64,
+    prompt_model_groups: u64,
     known_status: u64,
     failed: u64,
     latency: Samples,
@@ -52,6 +53,7 @@ fn success(row: &Usage) -> Option<bool> {
 impl Performance {
     pub fn merge(&mut self, other: &Self) {
         self.requests += other.requests;
+        self.prompt_model_groups += other.prompt_model_groups;
         self.known_status += other.known_status;
         self.failed += other.failed;
         for (sum, value) in [
@@ -66,6 +68,10 @@ impl Performance {
 
     pub fn observe(&mut self, row: &Usage) {
         if row.end.is_some() {
+            return;
+        }
+        if agentdrome_metrics::observed::prompt_model_group(&row.app, &row.source) {
+            self.prompt_model_groups += row.requests;
             return;
         }
         self.requests += 1;
@@ -89,9 +95,13 @@ impl Performance {
     }
 
     pub fn value(&self) -> Value {
-        json!({"requests":self.requests,"known_status":self.known_status,"failed":self.failed,
+        let mut result = json!({"requests":self.requests,"known_status":self.known_status,"failed":self.failed,
             "failure_rate":ratio(self.failed,self.known_status),"status_coverage":ratio(self.known_status,self.requests),
             "latency_ms":self.latency.value(self.requests),"first_token_ms":self.first.value(self.requests),
-            "interval_ms":self.interval.value(self.requests)})
+            "interval_ms":self.interval.value(self.requests)});
+        if self.prompt_model_groups > 0 {
+            result["prompt_model_groups"] = self.prompt_model_groups.into();
+        }
+        result
     }
 }

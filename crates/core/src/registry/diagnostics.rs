@@ -48,15 +48,7 @@ impl Registry {
             let unavailable: Vec<_> = m
                 .requires
                 .iter()
-                .filter(|dep| {
-                    !self.plugins.values().any(|other| {
-                        other.info.status == "ready"
-                            && other.info.manifest.find(dep).is_some()
-                            && self.group(dep).is_none_or(|group| {
-                                group.incompatibility(&other.info.manifest).is_none()
-                            })
-                    })
-                })
+                .filter(|dep| self.dependency_providers(dep).next().is_none())
                 .collect();
             if !unavailable.is_empty() {
                 issues.push(

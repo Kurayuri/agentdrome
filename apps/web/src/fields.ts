@@ -1,6 +1,32 @@
 import { record, type Fields, type Schema } from './contracts'
 
 const names: Record<string, string> = {
+  inherit: '继承全局组合',
+  workspace: '工作区目录',
+  if_global_revision: '全局组合修订',
+  global_revision: '全局组合修订',
+  native_changes: '直接修改客户端',
+  content: '正文',
+  items: '配置条目',
+  transport: '传输方式',
+  bearer_token_env_var: '令牌环境变量名',
+  env_vars: '允许的变量名',
+  expect: '预演标识',
+  receipt: '操作回执',
+  safe: '允许应用',
+  file: '目标文件',
+  diff: '内容差异',
+  preserved_bytes: '保留字节数',
+  connection: '连接核实',
+  references: '引用',
+  enabled_apps: '已启用的应用',
+  mapped: '本机映射',
+  issues: '待解决问题',
+  requires_review: '需要人工核对',
+  reviewed: '已核对',
+  rollback: '可回退的变更',
+  review: '核对信息',
+  local: '本机',
   caller: '调用方 ID',
   callers: '调用方',
   daily_budget: 'UTC 每日尝试次数',
@@ -204,13 +230,16 @@ export const secret = (key: string, schema?: Schema) =>
     ),
   )
 
+export const multiline = (key: string, field: Schema) =>
+  field.type === 'string' && field.format === 'multiline' && !secret(key, field)
+
 // Parse a single form submission. Secrets never enter React state, query keys,
 // navigation URLs or the confirmation request.
 export function readFields(schema: Schema, data: FormData): Fields {
   const input: Fields = Object.create(null)
   for (const [key, field] of Object.entries(schema.properties ?? {})) {
     const raw = data.get(key)
-    const value = typeof raw === 'string' ? raw.trim() : ''
+    const value = typeof raw === 'string' ? (multiline(key, field) ? raw : raw.trim()) : ''
     if (field.type === 'boolean') {
       input[key] = data.has(key)
     } else if (!value) {

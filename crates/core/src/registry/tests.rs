@@ -99,10 +99,18 @@ async fn admission_requires_the_original_builtin_and_an_explicit_binding() {
         .plugins
         .insert("authorizer".into(), example("authorizer", true));
     assert!(registry.select(&request).is_ok());
+    assert_eq!(
+        registry
+            .dependency_providers("check")
+            .map(Plugin::id)
+            .collect::<Vec<_>>(),
+        ["authorizer"]
+    );
     registry
         .plugins
         .insert("authorizer".into(), example("authorizer", false));
     assert!(registry.select(&request).is_err());
+    assert!(registry.dependency_providers("check").next().is_none());
     registry
         .plugins
         .insert("authorizer".into(), example("authorizer", true));

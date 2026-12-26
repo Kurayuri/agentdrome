@@ -1,4 +1,6 @@
 //! A thin client. All plug-in actions take the same JSON input as the GUI.
+#[cfg(target_os = "linux")]
+pub(crate) mod catalog;
 mod display;
 mod ledger;
 mod local;
@@ -152,6 +154,9 @@ enum Command {
         #[command(subcommand)]
         command: crate::library::Command,
     },
+    /// Preview or explicitly resume one restored Codex conversation in this terminal
+    #[cfg(target_os = "linux")]
+    SessionResume(native::resume::Selection),
     /// Evaluate local evidence or explicitly authorize bounded Codex probes
     #[cfg(target_os = "linux")]
     Probes {
@@ -227,6 +232,12 @@ enum Command {
 #[derive(Subcommand)]
 enum PluginCommand {
     List,
+    /// List a local index or review a digest-pinned installation
+    #[cfg(target_os = "linux")]
+    Catalog {
+        #[command(subcommand)]
+        command: catalog::Catalog,
+    },
     /// Diagnose local implementations, conflicts, dependencies and pinned files
     Doctor,
     /// Run a trusted program's manifest probe without registering it
@@ -394,7 +405,14 @@ impl Cli {
         #[cfg(target_os = "linux")]
         if !matches!(
             &self.command,
-            Command::Recovery { .. } | Command::Rollout { .. } | Command::Service { .. }
+            Command::Recovery { .. }
+                | Command::Rollout { .. }
+                | Command::Service { .. }
+                | Command::Plugin {
+                    command: PluginCommand::Catalog {
+                        command: catalog::Catalog::List { .. }
+                    }
+                }
         ) {
             rollout::guard_cli(&dir, matches!(&self.command, Command::Serve { .. }))?;
         }
@@ -407,6 +425,10 @@ impl Cli {
         );
         let node = &self.node;
         let value = match self.command {
+            #[cfg(target_os = "linux")]
+            Command::Plugin {
+                command: PluginCommand::Catalog { command },
+            } => command.run(&dir).await?,
             #[cfg(target_os = "linux")]
             Command::Recovery { command } => command.run(&dir)?,
             #[cfg(target_os = "linux")]
@@ -448,6 +470,13 @@ impl Cli {
                     Command::Session { command } => command.run(&client).await?,
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
                     Command::Fleet => client.rpc("fleet", json!({})).await?,
+                    #[cfg(target_os = "linux")]
+                    Command::SessionResume(selection) => {
+                        let Some(preview) = selection.run(client, &dir).await? else {
+                            return Ok(());
+                        };
+                        preview
+                    }
                     Command::Quota { command } => command.run(&client, node).await?,
                     Command::Reader { command } => {
                         ensure!(

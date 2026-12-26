@@ -2,6 +2,8 @@
 
 Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。预构建包面向 Linux x86_64。旧版用户先阅读[升级与恢复](upgrade-0.2.md)，尤其是中心与节点混用不同版本时的投递限制。
 
+若只需查看 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 的会话用量，请先核对[采集范围和数据去向](../../plugins/usage/README.md)。发行包附带这五种来源共用的可选程序，默认不安装。核实来源后，在发行包根目录依次运行 `./agentdrome plugin install ./agentdrome-extra-usage --trust`、`./agentdrome plugin enable extra-usage --apply`。启用后定时同步和获授权的配对中心均可触发扫描。这些来源仅提供用量，Grok Build 按每轮每模型计数。
+
 ## 1. 准备可执行程序
 
 使用发行包时，将压缩包及同名 `.sha256` 文件放在自己的私有目录，核对后解压。保留里面的可执行文件和 web 目录。
@@ -60,6 +62,7 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 - [本机模型代理](local-proxy.md)默认关闭。需要时先确认本机 API 供应商，再用 `agentdrome launch codex --proxy` 或 `agentdrome launch agy --proxy` 启动。普通启动继续使用原配置。
 - 在「用量与配额」先同步用量，确认数据后再按需查询配额。刷新配额可能访问官方服务。会话与网关两类数据单独统计，切勿直接相加。未配置费率的金额保持未知。
 - 用 Ctrl+K 搜索操作、插件或能力 ID。导入、激活和插件绑定均先显示预览。导入账号目录不会迁移账号凭据、自动登录或启用新路由。
+- 在本机「分析看板」选择[离线路由比较](../../plugins/routing/SIMULATION.md)，用合成请求查看固定、有序和自适应策略的费用、切换与选择依据。缺价请求单列，不计入已知小计。比较不会修改正在使用的策略。
 - 要恢复默认 CLI，搜索「清除受管 CLI 选择」或预览 `agentdrome invoke provider.deactivate --app agy`。此操作仅删除受管选择，保留账号、会话和供应商。Codex app-server 既有的模型路由不会因此回滚。
 
 等价的 CLI 命令示例仅预览启动和采集。最后一条只读取现有账本。
@@ -106,7 +109,11 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 「本机设置」还可为当前浏览器开启低额度、授权到期、采集失败和节点离线提示。默认关闭，需浏览器允许，控制台页面关闭后不会在后台推送。读取的是已有状态。
 
+Linux 用户可选用[桌面摘要](desktop.md)。在发行包根目录运行 `./apps/desktop/agentdrome-desktop --once` 核对今天的本机用量和任务状态。有 GTK 3 和托盘宿主时可使用 `--tray` 打开轻量窗口，通知需另行开启。退出窗口不会停止后台采集。
+
 若需检索本机 Codex 会话，请先阅读[会话阅读器](../../plugins/reader/README.md)的范围说明。控制台会话还需要单独的访问码。在运行控制台的节点使用 `"$AD" reader allow --minutes 15 --apply` 签发，使用结束后执行 `"$AD" reader revoke --apply`。导出的 JSON 含明文对话，请单独保护。
+
+需要保留分支关系和原始日志时，先关闭写入客户端，再按[本机离线会话迁移](../../plugins/session-migration/README.md)备份、核实和恢复。新目录中的原生客户端需要独立登录。只有在本机交互终端预演并确认 `session-resume` 才会启动选定会话。归档可能含敏感的工具输出，应按原始日志保管。
 
 ### 额度与分析
 
@@ -120,6 +127,20 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 在「用量与配额」选择目录中显示的账号和供应商，预览后确认刷新。CLI 用 `quota refresh --app codex --target ID@REVISION`，多个目标重复 `--target`，加 `--apply` 才查询和保存。`--node` 选择执行节点，`quota status --source` 只筛选账本来源。登录失效或目标已换绑时，重新查看目录，避免把失败当作额度为零。详见[定向配额](../../plugins/quota/README.md)。
 
 「分析看板」复用账本查询。先统一节点、时区、时间范围和通道，再比较汇总。会话与网关可能记录同一请求，不能相加。展开明细查看归属依据、计价模型、版本和未知原因。参见[计价与补价](../../plugins/pricing/README.md)。
+
+### 在本机应用配置
+
+在「项目配置」选择目标应用。先查看本机的三个目录，空目录不会自动导入客户端已有配置。
+
+```sh
+"$AD" invoke mcp.list --app codex
+"$AD" invoke resources.list --app codex
+"$AD" invoke projects.list --app codex
+```
+
+1. 登记[MCP 服务](../../plugins/mcp/README.md)或保存[技能与提示词](../../plugins/resources/README.md)。共享目录变更后，在每个应用中分别核对差异并启用。客户端可能执行程序、连接远程服务或把启用的指令发给模型。只使用可信配置。
+2. 在[工作区组合](../../plugins/projects/README.md)选用全局条目和项目覆盖项。保存组合只记录选择。逐项核对后再应用，供应商、登录和受管实例单独确认。默认客户端配置和用户级指令会影响同机其他项目。
+3. 跨机时只带走勾选的公开引用。目标机先补齐本机模板、服务及授权，再导入引用、选择对应项并预演。核对不通过时不会部分写入。操作结果未知时，先查看本机配置与回执，避免重复执行。
 
 ### Linux 用户服务
 
@@ -181,6 +202,8 @@ agentdrome --node "$LAPTOP_ID" invoke runtime.restart --app agy
 若要撤权，先在中心编辑账号分配。若要取消配对，停服后在两端运行 `agentdrome pair remove 对端ID`。更换节点证书时请使用新的节点身份并重新授权，避免旧授权被继承。
 
 ## 5. 保管数据
+
+开发插件可从 [Rust 与 Python 示例](../../examples/minimal/README.md)开始。在本机用 `"$AD" plugin catalog list INDEX` 读取[自建索引](plugins.md#从自建本机索引安装)，此时不会执行候选。安装前请独立核实来源、程序摘要和预演中的授权差异。安装后另行授权、启用和绑定。
 
 状态目录含本机身份、插件数据、独立原生配置、令牌和密钥文件。API Key 在账号库中加密保存，默认解密密钥位于同一私有目录。能读取整份目录的进程可以获得密钥。如果需要单独保管密钥，首次保存前请按[账号托管与转发](custody.md)配置 `AGENTDROME_VAULT_KEY_FILE`。只安装你信任的插件，进程边界不能限制同一系统用户的文件权限。备份请停止服务和写入者，整体保护数据库、相关 WAL 文件与密钥，恢复时避免让两台机器共用同一身份。
 
