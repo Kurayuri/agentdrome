@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Exercise public analytics over an isolated ledger and synthetic snapshots."""
 from pathlib import Path
+import json
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 
@@ -101,6 +103,61 @@ class Analysis(unittest.TestCase):
         self.assertEqual(second["groups"][0]["label"],"m")
         sample = host.invoke("analysis.usage", {"model":"bulk"})
         self.assertEqual(sample["total"]["requests"], 501)
+
+    def test_provider_drilldown_keeps_the_manual_filter_and_exact_ownership(self):
+        host = self.host
+        rows = []
+        for event, raw, ref, amount in [
+            ("plain", "raw", None, "1"),
+            ("managed", "raw", "work", "2"),
+            ("other-origin", "other", "work", "3"),
+            ("namesake", "work", None, "4"),
+            ("other-ref", "work", "second", "5"),
+            ("bill", "raw", "work", None),
+            ("skip", "other", "work", None),
+            ("unbound", "raw", None, None),
+        ]:
+            row = dict(id=event, app="codex", at=1000, provider=raw, model="sample-price",
+                       input=1000, output=0, source="codex_session")
+            if ref:
+                row["metadata_v2"] = dict(provider_ref=ref, evidence="selected")
+            if amount is not None:
+                row.update(cost_kind="recorded", cost_usd=amount)
+            rows.append(row)
+        # Seed the isolated plugin directly to exercise both old and attributed
+        # records. All reports and the price confirmation use the public CLI.
+        data = host.home / "data/telemetry"
+        self.assertEqual(host.invoke("telemetry.history")["records"], [])
+        request = dict(jsonrpc="2.0", id=1, method="invoke", params=dict(
+            phase="apply", capability="telemetry.ingest", node=host.id, local_node=host.id,
+            app="codex", instance="default", input={"records": rows}))
+        result = subprocess.run(
+            [BIN.with_name("agentdrome-telemetry")], input=json.dumps(request) + "\n",
+            cwd=host.root, env={**host.env, "AGENTDROME_PLUGIN_DATA": str(data), "AGENTDROME_HOST": str(BIN)},
+            text=True, capture_output=True, check=True, timeout=20)
+        self.assertEqual(json.loads(result.stdout)["result"]["inserted"], len(rows))
+
+        for scope in ({}, {"provider": "raw"}, {"provider": "work"}):
+            report = host.invoke("analysis.usage", {**scope, "group_by": "provider"})
+            for group in report["groups"]:
+                drill = group["filter"]
+                self.assertEqual(group["members"][0]["filter"], drill)
+                self.assertNotIn("provider", drill)
+                query = {**scope, **drill}
+                summary = host.invoke("telemetry.summary", query)
+                self.assertEqual({k: summary[k] for k in group["total"]}, group["total"])
+                records = host.invoke("telemetry.history", query)["records"]
+                self.assertEqual(len(records), group["total"]["requests"])
+        self.assertEqual(host.invoke("telemetry.summary", {"provider": "work"})["cost_usd"], "14")
+        report = host.invoke("analysis.usage", {"provider": "raw", "group_by": "provider"})
+        bound = dict(provider_ref="work", node=host.id, app="codex")
+        self.assertEqual([g["filter"] for g in report["groups"]], [bound, {"unbound_provider": "raw"}])
+        query = dict(provider="raw", **bound)
+        host.invoke("pricing.save", {"model": "sample-price", "input": "1", "output": "0"}, apply=True)
+        change = host.invoke("telemetry.reprice", query, apply=True)
+        self.assertEqual([r["id"] for r in change["changes"]], ["bill"])
+        self.assertEqual(host.invoke("analysis.usage", query)["total"]["cost_usd"], "2.001")
+        self.assertEqual(host.invoke("telemetry.summary")["unknown_requests"], 2)
 
     def test_late_observation_and_reset_boundary(self):
         self.seed()

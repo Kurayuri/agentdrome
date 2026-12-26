@@ -204,7 +204,7 @@ export function report(value: unknown, source: ReturnType<typeof batch>) {
       stopped: requests.length - picked.length,
       switches,
       unknown,
-      subtotal,
+      subtotal: unknown === picked.length ? null : subtotal,
       quotaUnknown,
       over,
     }

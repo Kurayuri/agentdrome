@@ -20,6 +20,8 @@
 
 下钻时把选中分组的 `filter` 合并到原筛选，将时间范围与桶的 `[from,to)` 取交集，用 `telemetry.history` 读取。仅查看请求时再传 `kind=detail`。没有可靠归属或已合并多个原始组的 `filter` 为 `null`。合并组可以从 `members` 选择原始成员。名称、隐藏、顺序与模型归类见[展示规则](../display/README.md)。
 
+按供应商分组时，已有绑定的记录用 `node`、`app` 和 `provider_ref` 定位，未绑定的记录用 `unbound_provider` 匹配原始标识。例如先按 `provider=_codex_session` 查询，再点开引用为 `work` 的分组，明细会同时保留原查询条件和该节点、应用的绑定条件。若旧账本未声明所需的精确字段，或旧分析插件只返回宽泛的 `provider` 条件，控制台会关闭该分组的下钻入口。
+
 Grok Build 的 `grok_session` 明细按提示词和模型合计，可能包含多次请求。它们计入用量与费用，数量单列于 `performance.prompt_model_groups`，不参与单次请求的性能统计。合并查看旧代理时请[按来源分开核对](../telemetry/README.md)。
 
 `performance` 仅统计请求明细。每项延迟返回样本数、均值（毫秒）和占明细的比例。有效的零耗时参与均值，缺失值不参与。后续 Token 间隔先对每个请求计算 `(latency_ms - first_token_ms) / (output - 1)`，再对有效请求取平均。输出少于两个 Token、计数未知、时间缺失或首 Token 晚于结束均跳过此项。失败率分母只含状态已知请求，优先使用成功计数，再参考明确结果和 HTTP 状态码。`status_coverage` 单列已知状态占比。没有分母时比例和均值为 `null`。

@@ -28,7 +28,7 @@ function Decisions({ plans, requests }: Result) {
                 {p.selected} / {p.stopped}
               </td>
               <td>{p.switches}</td>
-              <td>{p.subtotal}</td>
+              <td>{p.selected ? (p.subtotal ?? '未计价') : '—'}</td>
               <td>{p.unknown}</td>
               <td>
                 {p.over} / {p.quotaUnknown}

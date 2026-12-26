@@ -11,6 +11,7 @@ import { ledgerInput, stamp, type Scope } from './dates'
 import { QueryInfo } from './Scope'
 import { gatewayReader } from '../ledger/usage'
 import { reviewed } from './views'
+import { supportsProviderScope } from './provider'
 
 const keys = { tier: '服务等级', effort: '推理强度', status: '请求状态' }
 const hints = {
@@ -137,7 +138,9 @@ function Rows({ scope }: { scope: Scope }) {
 export type Drill = { label: string; filters: Fields }
 export function Requests({ scope, drill, clear }: { scope: Scope; drill?: Drill; clear: () => void }) {
   const { actions } = useDashboard()
-  const supportsSource = findAction(actions, 'telemetry.history')?.capability.input_schema.properties?.source
+  const history = findAction(actions, 'telemetry.history')?.capability.input_schema.properties
+  const supportsSource = history?.source
+  const selected = { ...scope, ...drill?.filters }
   return (
     <Panel
       title={drill ? '请求记录 · ' + drill.label : '请求记录'}
@@ -153,8 +156,10 @@ export function Requests({ scope, drill, clear }: { scope: Scope; drill?: Drill;
         <Empty title="当前账本不支持单独查询网关明细，无法按相同范围查看请求" />
       ) : !!scope.source && !supportsSource ? (
         <Empty title="当前账本不支持计量来源筛选，无法按相同范围查看请求" />
+      ) : !supportsProviderScope(selected, history) ? (
+        <Empty title="当前账本不支持精确的供应商筛选，无法按相同范围查看请求" />
       ) : reviewed(actions, 'telemetry.history') ? (
-        <Rows key={JSON.stringify(drill)} scope={{ ...scope, ...drill?.filters }} />
+        <Rows key={JSON.stringify(drill)} scope={selected} />
       ) : (
         <Empty title="缺少公开只读的 telemetry.history v1，暂时无法查看请求" />
       )}
