@@ -36,6 +36,10 @@ def graph(target):
     # remain diagnostics only. Review any new direct OS integration explicitly.
     platform = packages("--depth", "1", "-p", "agentdrome-platform")
     unexpected = platform - {"agentdrome-platform", "agentdrome-native-spec", "anyhow", "serde", "url"}
+    if "-windows-" in target:
+        if "windows-sys" not in platform:
+            raise SystemExit(f"{target}: missing Windows directory owner diagnostics")
+        unexpected.discard("windows-sys")
     if unexpected:
         raise SystemExit(f"{target}: review new platform dependencies {sorted(unexpected)}")
     host = packages("--depth", "1", "-p", "agentdrome")
