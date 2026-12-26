@@ -122,6 +122,12 @@ enum Command {
         #[command(subcommand)]
         command: quota::Quota,
     },
+    /// Evaluate local evidence or explicitly authorize bounded Codex probes
+    #[cfg(target_os = "linux")]
+    Probes {
+        #[command(subcommand)]
+        command: crate::probes::Command,
+    },
     /// Inspect and configure this distribution's trusted plugin suites
     Suite {
         #[command(subcommand)]
@@ -413,6 +419,8 @@ impl Cli {
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
                     Command::Fleet => client.rpc("fleet", json!({})).await?,
                     Command::Quota { command } => command.run(&client, node).await?,
+                    #[cfg(target_os = "linux")]
+                    Command::Probes { command } => client.rpc("probes", json!(command)).await?,
                     Command::Suite { command } => command.run(&client).await?,
                     Command::Capabilities => client.rpc("snapshot", json!({"node":node})).await?,
                     Command::Status { app } => client.status(node, app).await?,
@@ -545,6 +553,11 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_tree_has_no_duplicate_options_or_argument_groups() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
+    }
 
     #[test]
     fn only_forwarded_commands_can_take_a_node_target() {

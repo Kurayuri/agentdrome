@@ -11,7 +11,7 @@
 ./agentdrome plugin enable lmfpd --apply
 ```
 
-需要停用某一项时使用 `./agentdrome plugin disable kicker --apply` 或 `./agentdrome plugin disable lmfpd --apply`。开发宿主尚未内置检查器时，可以先核对可执行文件及校验值，再对缺少的那一项执行 `./agentdrome plugin install ./agentdrome-kicker --trust` 或 `./agentdrome plugin install ./agentdrome-lmfpd --trust`，随后启用。
+需要停用某一项时使用 `./agentdrome plugin disable kicker --apply` 或 `./agentdrome plugin disable lmfpd --apply`。若有已授权的[本机模型探测](../../docs/framework/probes.md)，先执行对应的 `probes disarm` 撤销计划。只禁用检查器会暂停依赖它的新请求，重新启用后原授权仍在。
 
 ## 检查订阅窗口
 

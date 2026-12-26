@@ -130,6 +130,11 @@ fn no_live_anchor_can_disappear_or_be_replayed_from_the_past() -> Result<()> {
         assert!(check(&input).is_err());
     }
     input["previous"] = json!([{"key":"extra.primary","reset_at":1000},old]);
+    assert!(check(&input).is_err());
+    input["now"] = json!(1059);
+    input["observed_at"] = json!(1059);
+    assert!(check(&input).is_err());
+    input["now"] = json!(1060);
     assert_eq!(check(&input)?["candidates"], json!([]));
     Ok(())
 }

@@ -53,12 +53,27 @@ impl Principal {
 enum Command {
     Collection {},
     Jobs {},
-    Pause { revision: u64, paused: bool },
+    #[cfg(target_os = "linux")]
+    Probes {},
+    Pause {
+        revision: u64,
+        paused: bool,
+    },
     Sessions {},
-    Configure { revision: u64, schedule: Schedule },
-    Remember { label: String, days: u16 },
-    Revoke { id: String },
-    Confirm { operation_id: String },
+    Configure {
+        revision: u64,
+        schedule: Schedule,
+    },
+    Remember {
+        label: String,
+        days: u16,
+    },
+    Revoke {
+        id: String,
+    },
+    Confirm {
+        operation_id: String,
+    },
 }
 
 struct Pending {
@@ -163,6 +178,8 @@ impl Controls {
         state.pending.retain(|_, job| job.expires > Instant::now());
         let (capability, result) = match &command {
             Command::Collection {} => return Ok(Response::ok(state.settings.view())),
+            #[cfg(target_os = "linux")]
+            Command::Probes {} => return Ok(Response::ok(crate::probes::status(store)?)),
             Command::Jobs {} => {
                 return Ok(Response::ok(crate::worker::history(
                     store,

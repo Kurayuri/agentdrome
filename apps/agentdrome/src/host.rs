@@ -19,6 +19,8 @@ pub struct App {
     pub relay: Relay,
     pub public: PublicIdentity,
     pub fleet: crate::fleet::Fleet,
+    #[cfg(target_os = "linux")]
+    pub probes: crate::probes::Jobs,
 }
 pub fn invalid() -> Fault {
     Fault::new("invalid_request", "Invalid request parameters")
@@ -51,7 +53,11 @@ impl App {
         if let Some(identity) = network.hub_identity() {
             core.pin_hub(identity)?;
         }
+        #[cfg(target_os = "linux")]
+        let probes = crate::probes::Jobs::open(core.store());
         Ok(Arc::new(Self {
+            #[cfg(target_os = "linux")]
+            probes,
             core,
             network,
             relay: Relay::default(),
@@ -117,6 +123,8 @@ impl App {
                     let profile = self.native(&req).await?;
                     return crate::native::launch_plan(app, profile);
                 }
+                #[cfg(target_os = "linux")]
+                "probes" => return self.probes.handle(self, req.params).await,
                 "replace" => return replace(&self.core, &req.params).await,
                 _ => {}
             }

@@ -114,7 +114,11 @@ pub fn check(value: &Value) -> Result<Value> {
         windows.push(window);
     }
     ensure!(
-        previous.values().all(|at| *at <= input.now),
+        // A temporarily absent bucket can still return with a reset inside
+        // the original tolerance. Keep its receipt until that is impossible.
+        previous
+            .values()
+            .all(|at| *at + i64::from(input.tolerance_seconds) <= input.now),
         "本次观测缺少仍有效的旧窗口"
     );
     Ok(json!({"status":"ok","network":false,"windows":windows,"candidates":candidates}))

@@ -22,6 +22,8 @@ pub(super) const SUITES: &[Suite] = &[
             M::optional("models", "model.list", ""),
             M::optional("balance", "quota.balance", "codex"),
             M::optional("usage-rescan", "usage.collect", "codex"),
+            M::optional("kicker", "kicker.check", "codex"),
+            M::optional("lmfpd", "lmfpd.inspect", "codex"),
         ],
     },
     Suite {
