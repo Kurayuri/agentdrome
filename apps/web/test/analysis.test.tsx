@@ -151,8 +151,13 @@ function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve]) {
         ...stats,
         unbucketed: zero,
         trend: [{ ...stats, from: input.from, to: input.from + day }],
-        groups: [{ ...stats, label: 'm', filter: { model: 'm' } }],
-        group_count: 1,
+        groups: input.group_by === 'provider'
+          ? [
+              { ...stats, label: 'edge / codex / work', filter: { node: 'edge', app: 'codex', provider_ref: 'work' } },
+              { ...stats, label: 'raw', filter: { unbound_provider: 'raw' } },
+            ]
+          : [{ ...stats, label: 'm', filter: { model: 'm' } }],
+        group_count: input.group_by === 'provider' ? 2 : 1,
         has_more: false,
       },
       'telemetry.history': { records: [entry], has_more: false },
@@ -189,7 +194,7 @@ function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve]) {
   )
   const choose = (name: string) =>
     user.selectOptions(screen.getByRole('combobox', { name: '报表视图' }), name)
-  return { user, choose, calls }
+  return { user, choose, calls, actions }
 }
 
 afterEach(() => {
@@ -246,7 +251,42 @@ it('checks the reviewed contract, dependency, field set and fallback renderer', 
   expect(drillInput({ node: 'other' }, { node: 'home' })).toBeNull()
   expect(drillInput({ channel: 'gateway' }, {})).toBeNull()
   expect(drillInput({ account_ref: 'a' }, {})).toBeNull()
+  const filters = { provider_ref: { type: 'string' }, unbound_provider: { type: 'string' } }
+  expect(drillInput({ provider: 'legacy' }, {}, filters)).toBeNull()
+  expect(drillInput({ provider_ref: 'a' }, {}, filters)).toBeNull()
+  expect(drillInput({ unbound_provider: 'p', provider_ref: 'a', node: 'n', app: 'app' }, {}, filters)).toBeNull()
+  expect(drillInput({ provider_ref: 'a', node: 'n', app: 'app' }, { node: 'other' }, filters)).toBeNull()
   expect(drillInput({ app: 'codex', model: 'm' }, { app: 'codex' })).toEqual({ app: 'codex', model: 'm' })
+})
+
+it.each([true, false])('keeps provider ownership drills precise across ledger versions (supported %s)', async (supported) => {
+  const { actions, calls, user } = setup()
+  if (supported) {
+    const fields = actions.find((a) => a.capability.id === 'telemetry.history')!.capability.input_schema.properties!
+    fields.provider_ref = { type: 'string' }
+    fields.unbound_provider = { type: 'string' }
+  }
+  await user.click(screen.getByRole('button', { name: '筛选报表' }))
+  const modal = within(screen.getByRole('dialog'))
+  await user.type(modal.getByLabelText('供应商或引用'), 'raw')
+  await user.click(modal.getByRole('button', { name: '应用筛选' }))
+  await user.selectOptions(screen.getByLabelText('分组方式'), 'provider')
+  const bound = within((await screen.findByText('edge / codex / work')).closest('tr')!)
+  const raw = within(screen.getByText('raw', { selector: 'strong' }).closest('tr')!)
+  if (!supported) {
+    expect(bound.getByText('无法精确下钻')).toBeTruthy()
+    expect(raw.getByText('无法精确下钻')).toBeTruthy()
+    expect(bound.queryByRole('button', { name: '查看记录' })).toBeNull()
+    expect(raw.queryByRole('button', { name: '查看记录' })).toBeNull()
+    return
+  }
+  const last = () => calls.filter((c) => c.capability === 'telemetry.history').at(-1)?.input
+  await user.click(bound.getByRole('button', { name: '查看记录' }))
+  expect(last()).toMatchObject({ provider: 'raw', provider_ref: 'work', node: 'edge', app: 'codex' })
+  expect(last()).not.toHaveProperty('unbound_provider')
+  await user.click(raw.getByRole('button', { name: '查看记录' }))
+  expect(last()).toMatchObject({ provider: 'raw', unbound_provider: 'raw' })
+  expect(last()).not.toHaveProperty('provider_ref')
 })
 
 it('renders approved views without invoking the presenter or forwarding its input', async () => {

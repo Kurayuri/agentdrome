@@ -1,5 +1,6 @@
-import { appName, record, type Fields } from '../contracts'
+import { appName, findAction, record, type Fields, type Schema } from '../contracts'
 import { useState } from 'react'
+import { useDashboard } from '../dashboard'
 import { Modal, Table, number } from '../ui'
 import {
   hitRate,
@@ -13,16 +14,20 @@ import {
   type Totals,
 } from './data'
 import type { Drill } from './Requests'
+import { supportsProviderScope } from './provider'
 
-const safeFilters = ['app', 'node', 'model', 'provider', 'account_ref', 'account_alias']
+// Older provider rankings emitted the manual search field. It can match both
+// an attributed row and an unrelated raw provider, so never drill using it.
+const safeFilters = ['app', 'node', 'model', 'provider_ref', 'unbound_provider', 'account_ref', 'account_alias']
 /** Supplements the selected report scope. Never accept a new channel, range or arbitrary input. */
-export function drillInput(extra: unknown, scope: Fields): Fields | null {
+export function drillInput(extra: unknown, scope: Fields, history?: Record<string, Schema>): Fields | null {
   if (!record(extra) || !Object.keys(extra).length) return null
   for (const [key, value] of Object.entries(extra)) {
     if (!safeFilters.includes(key) || typeof value !== 'string' || !value.length) return null
     if (Object.hasOwn(scope, key) && scope[key] !== value) return null
   }
   const result = { ...scope, ...extra }
+  if (!supportsProviderScope(result, history)) return null
   if (result.account_ref && !(result.node && result.app)) return null
   if (result.account_alias && !result.account_map) return null
   return extra
@@ -118,14 +123,16 @@ export function PerformanceSummary({ data: p }: { data: Performance }) {
 
 function Sources({ row, scope, select }: { row: Group; scope: Fields; select: (d: Drill) => void }) {
   const [open, show] = useState(false)
-  const filters = drillInput(row.filter, scope)
+  const { actions } = useDashboard()
+  const history = findAction(actions, 'telemetry.history')?.capability.input_schema.properties
+  const filters = drillInput(row.filter, scope, history)
   if (!row.members?.length || (row.members.length === 1 && row.members[0].label === row.label)) {
     return filters ? (
       <button className="link" onClick={() => select({ label: row.label, filters })}>
         查看记录
       </button>
     ) : (
-      <small>归属不明</small>
+      <small>{row.filter ? '无法精确下钻' : '归属不明'}</small>
     )
   }
   return (
@@ -141,7 +148,7 @@ function Sources({ row, scope, select }: { row: Group; scope: Fields; select: (d
         >
           <div className="modal-body">
             {row.members.map((m, i) => {
-              const input = drillInput(m.filter, scope)
+              const input = drillInput(m.filter, scope, history)
               return (
                 <button
                   className="report-member link"

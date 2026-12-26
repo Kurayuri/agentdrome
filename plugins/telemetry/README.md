@@ -126,6 +126,11 @@ agentdrome invoke telemetry.history --input '{"channel":"gateway","limit":20}'
 
 时间均为 Unix 秒。查询可传 `node`、`app`、`provider`、`model` 与半开区间 `[from,to)`。`model` 仅适用于用量。明细和配额按时间倒序，`limit` 为 1–500，`offset` 从 0 开始。日汇总以一行保留 `requests`、`at` 和 `end`，只在窗口完整覆盖该日时计入。
 
+用量查询中的 `provider` 同时匹配原始供应商标识或历史绑定引用。需要精确核对排行时，`telemetry.summary`、`telemetry.history`、`telemetry.reprice` 和 `analysis.usage` 还支持以下两个互斥条件。它们在分页前与已有的时间范围、通道、`provider` 等条件取交集。
+
+- `provider_ref` 精确匹配 `metadata_v2.provider_ref`，须同时提供 `node` 和 `app`。
+- `unbound_provider` 仅匹配没有供应商绑定引用的记录，值为原始供应商标识。
+
 ## 一次性导入
 
 先暂停旧采集并用 SQLite 备份功能生成各源的一致快照。请检查旧节点标识到新节点 ID 的映射，确保中心与本地副本映射到同一台机器。以下示例使用占位路径与节点 ID。

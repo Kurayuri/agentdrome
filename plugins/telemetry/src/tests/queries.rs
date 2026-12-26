@@ -138,6 +138,66 @@ fn only_explicit_scoped_account_mappings_can_group_nodes() {
 }
 
 #[test]
+fn provider_scope_is_exact_before_pagination_and_keeps_channels_separate() {
+    let temp = tempdir().unwrap();
+    let mut ctx = Context::for_test(temp.path());
+    let bound = |id: &str, at: i64| {
+        let mut row = sample(id, at);
+        row["metadata_v2"] = json!({"provider_ref":"p","evidence":"selected"});
+        row
+    };
+    let mut newer = bound("new", 30);
+    newer["provider"] = json!("raw");
+    let mut gateway = bound("gateway:event", 60);
+    gateway["source"] = json!("gateway");
+    let mut other_app = bound("other-app", 33);
+    other_app["app"] = json!("agy");
+    let mut free = sample("plain", 50);
+    free["metadata_v2"] = json!({"source_ref":"local"});
+    let mut batch = request(
+        "ingest",
+        json!({"records":[sample("old",10),bound("first",20),newer,free,gateway,other_app]}),
+        Phase::Apply,
+    );
+    batch.role = Role::Hub;
+    handle(&mut ctx, &batch).unwrap();
+    batch.node = "second".into();
+    batch.input = json!({"records":[bound("new", 90)]});
+    handle(&mut ctx, &batch).unwrap();
+
+    let mut scoped = json!({"node":"real","app":"codex","provider_ref":"p","limit":1});
+    let first = read(&mut ctx, "history", scoped.clone());
+    assert_eq!(first["records"][0]["id"], "new");
+    assert_eq!(first["has_more"], true);
+    scoped["offset"] = json!(1);
+    let next = read(&mut ctx, "history", scoped.clone());
+    assert_eq!(next["records"][0]["id"], "first");
+    assert_eq!(next["has_more"], false);
+    assert_eq!(read(&mut ctx, "summary", scoped.clone())["requests"], 2);
+    scoped["offset"] = json!(0);
+    scoped["channel"] = json!("gateway");
+    assert_eq!(
+        read(&mut ctx, "history", scoped)["records"][0]["id"],
+        "gateway:event"
+    );
+    let unbound = json!({"unbound_provider":"p","offset":1,"limit":1});
+    assert_eq!(
+        read(&mut ctx, "history", unbound)["records"][0]["id"],
+        "old"
+    );
+    for invalid in [
+        json!({"provider_ref":"p","node":"real"}),
+        json!({"provider_ref":"p","app":"codex"}),
+        json!({"provider_ref":"p","node":"","app":"codex"}),
+        json!({"provider_ref":" ","node":"real","app":"codex"}),
+        json!({"provider_ref":"p","node":"real","app":"codex","unbound_provider":"p"}),
+        json!({"unbound_provider":" "}),
+    ] {
+        assert!(handle(&mut ctx, &request("history", invalid, Phase::Query)).is_err());
+    }
+}
+
+#[test]
 fn reconciliation_requires_a_unique_scoped_response_reference() {
     let db = Connection::open_in_memory().unwrap();
     ledger::init(&db).unwrap();
