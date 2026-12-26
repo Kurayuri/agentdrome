@@ -41,8 +41,8 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 
 - 目标由 `node`、`app`、`instance` 和 `capability` 定位。先匹配相同应用和实例的绑定，其次应用，再次实例，最后全局。没有显式绑定时必须恰好有一个匹配的已启用实现。发生歧义时先在目标主机绑定。禁用已绑定插件会让对应能力明确不可用。
 - 对共享状态的能力，显式绑定和自动选择都要求同一个插件完整实现整组，包括私有调用。只实现部分成员的插件可以安装，其余独立能力照常使用。安装结果和 `plugin list` 的 `error` 字段会说明缺少的成员或范围限制，返回的能力列表会排除不可路由的组。
-- 普通绑定不复制数据。`plugin replace` 为账本、价目表、供应商目录与队列提供显式迁移。数据仍归各插件的 `data/<插件ID>`。替换受管目录所有者或转移账号库不能通过普通绑定搬移历史和密钥。
-- 账本必须提供 `telemetry.ingest`、`summary`、`history`、`quota`、`export`、`restore`（均带 `telemetry.` 前缀）。迁入、补价、核账、来源查询、备份与恢复等可选能力跟随同一实现。目标缺失相应能力时没有隐式回退。
+- 普通绑定不复制数据。`plugin replace` 默认迁移账本，另支持价目表、供应商目录、同步队列和[受管选择与索引](managed-transfer.md)。数据仍归各插件的 `data/<插件ID>`。账号库、密钥和重新授权单独处理。
+- 账本必须提供 `telemetry.ingest`、`summary`、`history`、`quota`、`export`、`restore`（均带 `telemetry.` 前缀）。迁入、补价、核账、来源查询、备份、恢复与[维护](ledger-retention.md)（`telemetry.maintain`）等可选能力跟随同一实现。目标缺失相应能力时没有隐式回退。
 - 宿主核对版本、游标、页链、回执与回读内容。失败保留源绑定，目标可能有未启用的暂存或完整副本。切换期间原实现继续提供读取，写入串行等待。参考[完整账本示例](../../examples/alternate-telemetry/README.md)。
 - 同一 ID 的不同程序不能直接覆盖现有文件。重新安装完全相同的文件与摘要可以修复损坏的已安装副本。卸载前先禁用外部插件并解除绑定，保留私有数据。
 
@@ -53,14 +53,14 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 | 范围 | 示例 | 如何选择 |
 | --- | --- | --- |
 | 全局 `global` | 账号和分配、供应商目录、费率表、模型发现、展示分组 | 清单中应用及实例为空，绑定时不传应用和实例。调用时仍可按应用筛选 |
-| 应用 `application` | `usage.collect`、`account.suggest`、`quota.targets/query`、同步和补传 | 按 `--app` 选择，使用默认实例。通用队列无需枚举所有来源应用 |
-| 目标 `target` | `instance.*`、`provider.activate/deactivate/selection/rollback`、`runtime.launch/transcripts` | 按应用和实例共同选择，既有原生配置目录不会因启用其他实现而自动易主 |
+| 应用 `application` | `usage.collect`、`account.suggest`、`quota.targets/query`、同步和补传、`routing.select`、`gateway.local.*` | 按 `--app` 选择，使用默认实例。通用队列无需枚举所有来源应用 |
+| 目标 `target` | `instance.*`、`provider.activate/deactivate/selection/rollback`、`runtime.launch/transcripts` | 按应用和实例定位。Codex 和 AGY 的受管组受保护，更换所有者时按应用一起迁移默认和具名实例 |
 
 如果旧版曾按局部范围绑定全局目录，需要在本机预演并修正整组，例如 `plugin bind account.list accounts`。核对旧记录实际归属后再确认。替换 `usage.collect` 还会执行[采集历史核对](../../plugins/sync/README.md)。当前演示中可为第三个应用单独安装[示例解析器](../../examples/sample-usage/plugin.py)，也可换用[示例分析视图](../../examples/sample-dashboard/README.md)。
 
 ### 迁移演练
 
-先备份并确认源实现仍能读取。目标必须已经安装且禁用。以下两组命令只生成迁移计划，`DIR` 指向可信发行目录，示例以默认供应商目录及队列为源。
+先备份并确认源实现仍能读取。以下 `install --trust` 会执行清单并安装候选，保持禁用。`replace` 不带 `--apply` 时只预演。`DIR` 指向已审查的发行目录，示例以默认供应商目录及队列为源。
 
 ```sh
 "$AD" plugin install "$DIR/agentdrome-providers-alt" --trust --allow account.resolve --allow account.import
@@ -71,6 +71,14 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 
 核对 `plan_sha256`、记录数和目标当前内容。在同一条 `replace` 命令上加 `--expect 计划摘要 --apply` 执行。若目标有数据，先备份，确实允许覆盖时加入 `--overwrite` 重新预演，使用这次的新摘要。反向切换也是一次从当前所有者到旧实现的迁移，应先核对切换之后的新增记录。不要直接启用旧副本。供应商目录迁移不复制账号库或 API Key，队列迁移须保留目标中心指纹、暂存批次及序号。价格表有单独的[覆盖项导入和比较流程](../../plugins/pricing/README.md)。
 
+Linux 上更换受管实现用 `plugin replace codex codex-managed --group managed --app codex` 或 `plugin replace antigravity agy-managed --group managed --app agy`。先按[受管迁移指南](managed-transfer.md)安装对应候选。确认时必须提供 `--expect`。`managed.export/restore` 只用于私有交接，不传凭据或会话正文。登录、进程、官方配额和原生目录仍由原插件保管，请保持其可用。回退时反向迁移最新状态，勿直接解绑或启用旧副本。
+
+### 本机代理与策略
+
+`proxy` 管理配置和执行记录，`callers` 管理授权和预算，两者限定随包实现。`routing.select` 是按应用绑定的私有只读能力。Codex 和 AGY 默认分别绑定 `routing-fixed`，升级时已有选择优先。`routing.compare` 仅在本机用样例离线比较。安装或启用其他策略、发现新模型均不会改变路由。
+
+本机协议实现 `gateway.local.*` 可单独按应用替换。它可读取请求正文和上游凭据，只有随包 `gateway` 支持具名调用方和自动重试。切换协议实现或多供应商策略后重新预演、确认配置并重启客户端。详见[路由策略](../../plugins/routing/README.md)和[本机模型代理](local-proxy.md)。
+
 ### 套件、检查与版本
 
 在本机执行 `suite list` 和 `suite show codex`、`suite show agy`、`suite show telemetry`，查看共享依赖、可选组件、授权和绑定差异。`suite install`、`suite upgrade`、`suite remove` 先预览，再用 `--apply` 确认。安装或授权仍由本机可信入口执行。已有自选实现及其他套件引用的插件保留。
@@ -80,6 +88,8 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 ## v1 进程协议
 
 协议版本和计量数据版本分别协商。兼容旧数据的读取端在 `telemetry.ingest` 和 `telemetry.restore` 输入契约中用 `x-data-versions` 声明支持的版本。已有 v1 样本及批次的摘要不变。含 `metadata_v2`、`quote_v2` 或新版目标引用的批次需要支持 v2 的读取端，确认前原批次留在队列。核对能力可在输入契约声明 `x-review-rounds=1` 支持分段预演，最终确认必须独立重新核对。
+
+节点投递的 v1/v2 与完整账本快照的版本分别核对。含维护标记或导入明细的原生覆盖依据时，完整快照要求 schema 3。旧实现不能接替，勿用示例账本覆盖这种数据。详见[快照和恢复兼容性](ledger-retention.md#快照和恢复兼容性)。
 
 宿主为每次发现或调用启动一个进程。输入输出为 UTF-8 单行 JSON-RPC 2.0，结尾 LF，单帧含换行最多 8 MiB。插件将最后一条响应写入 stdout 并正常退出。stdout 不能放启动横幅或调试日志。宿主不把 stderr 返回给调用者。清单发现限时 5 秒，一般调用 90 秒，流式转发 600 秒。每次调用内的跨插件请求按序发送，最多 256 次回调，调用链深度上限 8，禁止循环依赖。
 
@@ -130,7 +140,7 @@ agentdrome plugin authorize my-reporter --apply
 
 `--allow` 可以重复。每次授权替换全部清单，最后一条撤回全部。也可安装时一并授予。安装、授权和账本搬迁只接受目标机器上的本机 CLI。私有授权如 `account.resolve` 会接触真实凭据，请只交给经过审查的插件。
 
-流式能力通过 `host.emit` 单向通知宿主。当前网关按顺序发出 `{"status":200,"sse":true}`、若干 `{"chunk":"Base64"}`，并可附带一份独立的 `{"observation":{...}}` 通知。原始观测仅交给中心的计量实现，节点获得协议状态和响应字节。非流式执行拒绝该通知。
+流式能力通过 `host.emit` 单向通知宿主。网关向客户端先发状态（如 `{"status":200,"sse":true}`），再发若干 `{"chunk":"Base64"}`。`pending_observation` 暂存在宿主内存中，`observation` 交给实际发送端入账。中心固定转发在中心入账，本机代理在本机入账。计量通知不会作为响应发给客户端。非流式执行拒绝该通知。
 
 ## 实现建议
 

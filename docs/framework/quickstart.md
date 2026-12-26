@@ -55,7 +55,8 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 - 打开「Agent 实例」查看 Codex daemon、Antigravity SSH Hub 和各自的桌面进程。状态读取不会提交模型请求。停止、重启会中断任务，请核对节点、实例、PID 和预览。
 - 在「账号与供应商」新增本机原生账号或 API Key 账号。原生账号按本机登录指引操作，账号名称不能证明已经登录。保存供应商后单独确认激活范围。
 - Codex Responses 通过运行中的 app-server 修改用户层默认模型和路由，对新线程生效。现有会话保留原路由。切换前请备份原配置。受管原生账号和 AGY 供应商通过 `agentdrome launch codex` 或 `agentdrome launch agy` 启动。AGY 的系统钥匙串仍可能共享。
-- 在「用量与配额」先同步用量，确认数据后再按需查询配额。刷新配额可能访问官方服务。中心的会话与网关两类数据单独统计，切勿直接相加。未配置费率的金额保持未知。
+- [本机模型代理](local-proxy.md)默认关闭。需要时先确认本机 API 供应商，再用 `agentdrome launch codex --proxy` 或 `agentdrome launch agy --proxy` 启动。普通启动继续使用原配置。
+- 在「用量与配额」先同步用量，确认数据后再按需查询配额。刷新配额可能访问官方服务。会话与网关两类数据单独统计，切勿直接相加。未配置费率的金额保持未知。
 - 用 Ctrl+K 搜索操作、插件或能力 ID。导入、激活和插件绑定均先显示预览。导入账号目录不会迁移账号凭据、自动登录或启用新路由。
 - 要恢复默认 CLI，搜索「清除受管 CLI 选择」或预览 `agentdrome invoke provider.deactivate --app agy`。此操作仅删除受管选择，保留账号、会话和供应商。Codex app-server 既有的模型路由不会因此回滚。
 
@@ -178,3 +179,5 @@ agentdrome --node "$LAPTOP_ID" invoke runtime.restart --app agy
 ## 5. 保管数据
 
 状态目录含本机身份、插件数据、独立原生配置、令牌和密钥文件。API Key 在账号库中加密保存，默认解密密钥位于同一私有目录。能读取整份目录的进程可以获得密钥。如果需要单独保管密钥，首次保存前请按[账号托管与转发](custody.md)配置 `AGENTDROME_VAULT_KEY_FILE`。只安装你信任的插件，进程边界不能限制同一系统用户的文件权限。备份请停止服务和写入者，整体保护数据库、相关 WAL 文件与密钥，恢复时避免让两台机器共用同一身份。
+
+更换受管实现请按[整组迁移](managed-transfer.md)操作，保留原生目录。需要[压缩或清理本机账本](ledger-retention.md)时，先做一致备份并核对范围。维护不可撤销。回退旧程序前请阅读[升级与恢复](upgrade-0.2.md)。

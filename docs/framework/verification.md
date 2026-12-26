@@ -18,10 +18,12 @@
 - `architecture` 用 Cargo 元数据检查工作区依赖方向，检查协议、核心、SDK、传输源文件中的固定产品名和已知业务能力前缀。检查范围见[架构分层](architecture.md)，不能替代语义审查。
 - `build` 使用 Cargo.lock 和 package-lock.json 生成工作区所有可执行程序、完成 TypeScript 检查和生产网页构建。npm ci 会重建前端 node_modules。
 - `test` 依次执行架构检查、格式、Clippy（警告视为失败）、Rust 测试、构建、Vitest 与 Python 集成测试。加 `--browser` 后再用 Chromium 运行界面工作流。截图位于 `target/verification/web-*.png`。
-- `package` 编译 release 版并重建网页。打包时只收录宿主、随附插件、网页、使用手册和指定示例，检查手册链接与各文件校验值。随后在临时目录解压，使用其中的二进制与网页重跑集成测试。通过后才在 `dist/` 生成 tar.gz 和外部 SHA-256 校验文件。打包前仍应执行 `test`。
+- `package` 重新构建 release 和网页，按 Cargo 元数据收录工作区所有二进制目标（含可选实现），另带网页、手册和指定示例。构建脚本核对链接和校验值，再从临时目录解压，使用其中的程序与网页重跑集成测试。通过后才在 `dist/` 生成 tar.gz 和外部 SHA-256 校验文件。打包前仍应执行 `test`。
 - `source` 单独打包 Rust 工作区、前端、依赖锁文件、构建脚本、示例、测试与文档。源码包去掉旧脚本和仓库历史，解压后可直接在新目录执行同一组命令。离线构建仍需 Cargo 和 npm 缓存。
 - `portable` 在当前平台运行 `cargo check --workspace --all-targets`，再解析 Windows x86_64 与 macOS arm64 的依赖树，检查宿主和两个原生适配器未链接 Linux 运行库。依赖解析不等于跨平台编译或实机验证。
 - 依赖已缓存后，所有命令均可附加 `--offline` 限制 Cargo 和 npm 使用本机缓存。浏览器须事先安装。网络集成测试仍需创建回环 TCP 与 Unix 套接字。
+
+`test` 和 `package` 自动运行 `tests/framework/` 顶层除 `support.py` 外的所有 Python 脚本，以及同步隔离和替代账本用例。`source` 与 `package` 都收录 `CONTEXT.md`、`docs/framework/*.md`、`docs/adr/*.md`、`plugins/*/README.md` 和网页说明，并检查包内相对链接。二进制包不含完整源码与测试，手册中指向源码的路径用作定位。
 
 ## 审查和回归范围
 
@@ -53,16 +55,26 @@
 | 估价、离线目录、展示与计价隔离、旧快照和合并恢复 | `pricing.py`、`pricing_transfer.py`、`analysis.py`、`identity_import.py`、`ledger_backup.py` |
 | 用户服务、授权浏览器、离线总览、任务退避、投递和展示 | `local.py`、`local_fleet.py`、`collection_jobs.py`、`schedule_isolation.py`、`local_delivery.py`、`local_views.py` |
 | 受管配置、分配撤权、登录、版本校验和配置对齐 | `provider_tools.py`、`managed_instances.py`、`assignment_topology.py`、`login_verification.py`、`local_native.py`、`local_alignment.py` |
+| [受管组迁移](managed-transfer.md)与反向回读，权限变化、缺失清单、中断、默认与具名实例、来源索引 | `managed_transfer.py`、`managed_usage.py`、`usage_attribution.py` |
+| [账本维护](ledger-retention.md)的压缩、晚到投递、混合来源、重扫、拒绝旧写入者及备份冲突 | `ledger_retention.py`、`ledger_backup.py`、`collector_guard.py`、`plugins/telemetry/src/tests/retention/coverage.rs` |
+| [本机代理](local-proxy.md)的四种协议、流式取消、临时凭据、外部适配器与本机补记 | `gateway_protocols.py`、`local_proxy.py` |
+| 固定默认、顺序与权重策略、双上游拒绝与断流、逐次预留、重启收尾与去重 | `routing.py`、`routing_dispatch.py`、`callers.py`、`plugins/gateway/src/bin/agentdrome-proxy/tests.rs`、`plugins/callers/src/tests.rs` |
 | 跨版本同名冲突、升级回退、套件引用与供应商迁移 | `name_conflict.py`、`versions.py`、`suites.py`、`provider_transfer.py` |
 | 浏览器逐项核对 CLI、导入补价、视图替换、备份、重启与移动端 | `apps/web/test/browser.mjs` 及同目录的 `*-browser.mjs` |
 
-旧版兼容和长历史压力测试需要额外准备。将 `AGENTDROME_OLD_HOST` 设为完整 0.1.1 发行目录中宿主的绝对路径，相邻插件必须保留。未提供时依赖该二进制的测试会跳过。长测试单独运行，检查 40,001 条记录的跨进程预演、独立复核、重扫和金额不变。
+旧版兼容用例需要完整的 0.1.1 发行目录。将 `AGENTDROME_OLD_HOST` 设为其中宿主的绝对路径，保留相邻插件。未提供时依赖该程序的用例会跳过。以下三项长测试只收录进源码包，需要另行执行。
 
 ```sh
 export AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.1.1-x86_64-unknown-linux-gnu/agentdrome"
 ./scripts/framework test --offline --browser
 python3 -B tests/framework/stress/collector.py --bin "$PWD/target/debug/agentdrome"
+python3 -B tests/framework/stress/retention.py --bin "$PWD/target/debug/agentdrome"
+python3 -B tests/framework/stress/upgrade.py --bin "$PWD/target/debug/agentdrome"
 ```
+
+- `collector.py` 对 40,001 条记录分段预演、重启、独立复核，再做两次重扫，确认请求数和费用不变。
+- `retention.py` 先确认 50,001 条超限会整体拒绝，再按两天分别压缩并重启，核对汇总不变、明细清空和快照版本。
+- `upgrade.py` 让两台旧节点离线积压，先升级中心，再逐台升级节点。逐行核对旧批次、金额和配额，检查新记录的 v2 元数据和报价，最终中心应有 8 条请求。
 
 ## 上线前仍需核对
 

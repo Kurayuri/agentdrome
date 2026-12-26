@@ -6,8 +6,8 @@
 | --- | --- |
 | usage | `usage.collect` 读取本机会话。缓存只保存计量字段、文件标识摘要和修订游标。 |
 | litellm、pricing | `pricing.quote` 根据离线目录或手工表估算费用。`pricing.list` 和 `pricing.save` 在本机查看和编辑手工费率。[计价插件与历史补价](../pricing/README.md) |
-| sync | `telemetry.sync` 组织采集与写入，`telemetry.health` 返回采集状态。按节点、应用和用量或额度通道维护游标、预写批次和待发送队列。Hub 用私有 `telemetry.observe` 接收网关响应计数，用 `telemetry.flush` 重试本机入账。 |
-| telemetry | `telemetry.summary`、`telemetry.history` 和 `telemetry.quota` 返回账本数据。`telemetry.import` 仅接收本机历史快照。内部写入使用 `telemetry.ingest`，插件互换用 `telemetry.export` 与 `telemetry.restore`。 |
+| sync | `telemetry.sync` 组织采集与写入，`telemetry.health` 返回采集状态。按节点、应用和用量或额度通道维护游标、预写批次和待发送队列。发送设备用私有 `telemetry.observe` 接收网关响应计数，用 `telemetry.flush` 重试本机入账。 |
+| telemetry | `telemetry.summary`、`telemetry.history` 和 `telemetry.quota` 返回账本数据。`telemetry.import` 仅接收本机历史快照，`telemetry.maintain` 在本机按范围维护。内部写入使用 `telemetry.ingest`，插件互换用 `telemetry.export` 与 `telemetry.restore`。 |
 
 定时采集、诊断和投递重试见[同步插件](../sync/README.md)。查看指定账号余额或原生窗口见[定向配额](../quota/README.md)。历史趋势、性能和配额周期见[分析查询](../analysis/README.md)。
 
@@ -28,7 +28,7 @@ agentdrome invoke telemetry.health --app codex --input '{}'
 
 - Codex 使用 `AGENTDROME_CODEX_HOME`、`CODEX_HOME`、`~/.codex` 中第一个已设置的路径，扫描 `sessions` 和 `archived_sessions` 下的 `rollout-*.jsonl` 及 `.jsonl.zst`。优先读取单次请求计数，缺省时按累计差值计算。识别重复快照、父线程回放前缀、分页基线和压缩请求的空快照补记。缺少父会话、父关系冲突、残缺压缩文件等情况推迟重读，体现在 `deferred`。部分写入的 JSON 尾行等待下一次扫描。
 - Antigravity 默认读取 `~/.gemini/{antigravity-cli,antigravity}/brain/*/.system_generated/logs/transcript_full.jsonl`，可用 `AGENTDROME_AGY_HOME` 指定 Gemini 根或应用根。未设置时优先使用 `GEMINI_CLI_HOME`，再回退到默认路径。只统计已完成的 `PLANNER_RESPONSE`，同一步骤保留最后状态。缺模型标记为 `unknown`。当前不会读取私有原生对话库恢复缺失的模型或耗时。
-- Linux 下按应用同步也包含 `agentdrome launch` 创建的独立原生账号与 Gemini 供应商目录，包括仍保留在磁盘的旧配置修订。原生适配器通过私有能力 `runtime.transcripts` 返回目录，采集器只读取其中同格式的日志，使用原有游标及会话 ID 去重。路径、对话正文和登录凭据保留在本机。来源证据支持的账号和供应商引用可以随计量上报。直接查询 `usage.collect --app codex` 或 `--app agy` 时，`managed_profiles` 是发现的目录数。适配器禁用或发现失败时该值为空，`deferred` 加一，默认目录仍可采集。清理磁盘目录不会移除历史账本。原生配额仅针对当前可查询的官方登录。
+- Linux 下按应用同步也包含 `agentdrome launch` 创建的独立原生账号与 Gemini 供应商目录，包括仍保留在磁盘的旧配置修订。[当前受管实现](../../docs/framework/managed-transfer.md)通过私有能力 `runtime.transcripts` 返回目录，采集器只读取其中同格式的日志，使用原有游标及会话 ID 去重。路径、对话正文和登录凭据保留在本机。来源证据支持的账号和供应商引用可以随计量上报。直接查询 `usage.collect --app codex` 或 `--app agy` 时，`managed_profiles` 是发现的目录数。当前受管实现禁用或发现失败时该值为空，`deferred` 加一，默认目录仍可采集。清理磁盘目录不会移除历史账本。原生配额仅针对当前可查询的官方登录。
 - `input` 是未缓存的输入，`cache_read`、`cache_write`、`output` 单列。新安装默认使用离线 LiteLLM 目录。旧节点保留手工表及原有绑定，须显式迁入覆盖项再切换。详见[计价与补价指南](../pricing/README.md)。
 
 ## 归属与证据
@@ -47,22 +47,24 @@ agentdrome invoke telemetry.reprice --input '{"channel":"sessions","app":"codex"
 
 以上变更只预览。手工单价为每百万 Token 美元，未填缓存价表示未知，零价需明确填 `"0"`。费率变化不回溯修改账本。旧账存量金额为 `recorded`，表示来源已记账，不能用于证明供应商实际计费。根据价目表计算的金额为 `estimate`，分项、规则和版本见明细中的 `quote_v2`。特殊档位或非零分项缺价时默认保持 `unknown`。汇总中的 `cost_usd` 只包含已知部分，另列 `recorded_usd`、`estimated_usd` 和 `unknown_requests`。只需补齐未定价明细时，预览并确认 `telemetry.reprice`。已有金额、日汇总和未测量记录均保持不变。
 
-## 中心网关用量
+## 本机与中心网关用量
 
-`telemetry.summary` 和 `telemetry.history` 默认查询 `channel=sessions`，包含本地会话和导入的历史。Hub 可单独查询 `channel=gateway`。一条请求可能同时出现在本地日志和网关响应里，两个通道不能相加。历史日汇总覆盖规则只影响会话通道，完整快照保留两个通道。
+`telemetry.summary` 和 `telemetry.history` 默认查询 `channel=sessions`，包含本地会话和导入的历史。实际发送端可单独查询 `channel=gateway`。中心固定转发记在中心，按已认证的请求节点区分。[本机代理](../../docs/framework/local-proxy.md)记在本机，`metadata_v2.source_ref` 为 `proxy:local`。一条请求可能同时出现在本地日志和网关响应里，两个通道不能相加。历史日汇总覆盖规则只影响会话通道，完整快照保留两个通道。
 
 ```sh
 agentdrome invoke telemetry.summary --input '{"channel":"gateway","app":"codex"}'
 agentdrome invoke telemetry.history --input '{"channel":"gateway","limit":20}'
 ```
 
-网关为同一次请求保留一个 `gateway:` 前缀 ID，宿主以认证节点名义调用 `telemetry.observe`，来源为 `source=gateway`。可区分成功、失败、取消和未完成，保留可用的延迟、首 Token 时间与 HTTP 状态码。请求档位与响应档位分别记录，优先按响应档位计价。响应中有明确计量时，即使请求失败也可以按本机价目表估算费用。未返回计量、计数为空值或互相矛盾时，`metadata_v2.tokens_known=false`，费用未知。此时协议中的零占位不能视为实际零用量。
+每次网关观测有独立的 `gateway:` 前缀 ID，宿主以核实的来源节点名义调用 `telemetry.observe`，来源为 `source=gateway`。可区分成功、失败、取消和未完成，保留可用的延迟、首 Token 时间与 HTTP 状态码。请求档位与响应档位分别记录，优先按响应档位计价。响应中有明确计量时，即使请求失败也可以按本机价目表估算费用。未返回计量、计数为空值或互相矛盾时，`metadata_v2.tokens_known=false`，费用未知。此时协议中的零占位不能视为实际零用量。
 
 成功响应的原始内容按流转发。网关只分析大小不超过 4 MiB 的 JSON 正文或单个 SSE 事件。HTTP 非成功响应只向客户端返回统一错误提示。网关最多用 750 毫秒检查不超过 64 KiB 的结构化错误响应，超过上限、读取中断或超时均不采用其中的计量数据。只保留允许的计量字段，不保存错误正文或上游响应头，不会为获取计量而重发请求。
 
-中心观测先进入 Hub 私有的 `data/sync/gateway.db`，按节点、应用和 ID 去重，只存计量字段。投递到本机账本前保存这次报价，未收到完整确认时保留待投记录。宿主定期对仍有配对关系的节点分应用调用一次 `telemetry.flush`，每次最多 50 条，冲突批次拆成单条重试。没有向上游重新发送推理请求的步骤。节点会话补传和 Hub 自身积压相互隔离。
+网关观测先进入发送设备上同步插件的私有队列（默认 `data/sync/gateway.db`），按节点、应用和 ID 去重。投递到同机账本前保存这次报价，未收到完整确认时保留待投记录。`telemetry.flush` 每次最多 50 条，冲突批次拆成单条重试。补记不会向上游重发推理请求。它和会话上报队列相互独立。
 
-在 Hub 查看 `telemetry.health` 的 `gateway_pending` 和 `gateway_pending_by_node`。未配对的原始节点会一直暂停重试。插件未运行或宿主在首次持久化前退出时，实测账本仍可能缺项。
+在实际发送端查看 `telemetry.health` 的 `gateway_pending` 和 `gateway_pending_by_node`。中心可按请求节点查看，其他角色只处理本机记录。中心对已解除配对的原节点暂停补记。插件未运行或宿主在首次持久化前退出时，实测账本仍可能缺项。
+
+本机代理的 `proxy history` 记录选路尝试，`caller.audit` 记录具名调用方预留。两者可用尝试 ID 核对。未提交、被拒绝或结果未知不代表有可用计量。UTC 日预算按尝试预留，请按网关观测中的实际计量核账。
 
 ## 断线和重复投递
 
@@ -72,7 +74,15 @@ agentdrome invoke telemetry.history --input '{"channel":"gateway","limit":20}'
 
 初次扫描较大目录时，插件分段保存已解析文件的计量缓存，完整索引和游标分开提交。中断后可再次同步。若出现 `usage_ingest_conflict`，账本中已有同一标识的不同数据。同步会保留该批次并暂停推进此应用的用量游标，避免丢掉未确认的记录。请核对历史数据及导入的节点映射，单纯重试无法消除冲突。
 
-宿主仅在 Hub 确认后用 `telemetry.ack` 删除对应 `telemetry.pending` 队首。确认同时核对批次 ID 和摘要 `digest`，摘要绑定节点、应用、通道、中心身份、批次 ID 和内容。崩溃重试复用已有请求或观测 ID，按宿主验证的节点、记录类别、应用、业务 ID 去重。更高修订覆盖原生明细，较旧重放不覆盖最新版本。未知金额允许补价。源已记账费用不会因为价格目录变化重复加价。
+宿主仅在 Hub 确认后用 `telemetry.ack` 删除对应 `telemetry.pending` 队首。确认同时核对批次 ID 和摘要 `digest`，摘要绑定节点、应用、通道、中心身份、批次 ID 和内容。崩溃重试复用已有请求或观测 ID，按宿主验证的节点、记录类别、应用、业务 ID 去重。更高修订可更新仍存在的原生明细，较旧重放不覆盖最新版本。未知金额允许补价。源已记账费用不会因为价格目录变化重复加价。
+
+### 压缩、清理与重扫
+
+先备份并按[账本维护指南](../../docs/framework/ledger-retention.md)预演 `ledger maintain`。`compact` 用 UTC 日汇总替代明细，`purge` 移除所选用量。均只影响本机，保留配额观测和去重标记。已确认的维护不可撤销。压缩后按整日核对请求数、Token 和金额，部分时段不会按比例拆分日汇总。
+
+- 同一事件即使晚到或提高修订，命中标记仍按重复确认，可安全出队。`retired` 为命中标记的数量。不同 ID 的新明细照常入账。
+- 更换采集器仍核对原生采集曾经确认的 ID。高优先级导入保留已有依据。先导入再首次重扫命中同一 ID 时，仅补记原生覆盖依据，历史金额、归属及清理结果不变。纯导入记录与网关观测无需由会话采集器重现。
+- 有标记或导入明细原生覆盖依据的完整快照要求 schema 3。旧实现无法接替，缺失依据的早期试验版标记也会阻止写入。详见[升级与回退](../../docs/framework/upgrade-0.2.md)。
 
 ### 更换中心
 
