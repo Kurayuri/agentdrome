@@ -53,7 +53,7 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 | 范围 | 示例 | 如何选择 |
 | --- | --- | --- |
 | 全局 `global` | 账号和分配、供应商目录、费率表、模型发现、展示分组 | 清单中应用及实例为空，绑定时不传应用和实例。调用时仍可按应用筛选 |
-| 应用 `application` | `usage.collect`、`account.suggest`、`quota.targets/query`、同步和补传、`routing.select`、`gateway.local.*` | 按 `--app` 选择，使用默认实例。通用队列无需枚举所有来源应用 |
+| 应用 `application` | `usage.collect`、`account.suggest`、`quota.targets/query`、同步和补传、`routing.select`、`gateway.local.*`、`gateway.filter.*` | 按 `--app` 选择，使用默认实例。通用队列无需枚举所有来源应用 |
 | 目标 `target` | `instance.*`、`provider.activate/deactivate/selection/rollback`、`runtime.launch/transcripts` | 按应用和实例定位。Codex 和 AGY 的受管组受保护，更换所有者时按应用一起迁移默认和具名实例 |
 
 如果旧版曾按局部范围绑定全局目录，需要在本机预演并修正整组，例如 `plugin bind account.list accounts`。核对旧记录实际归属后再确认。替换 `usage.collect` 还会执行[采集历史核对](../../plugins/sync/README.md)。当前演示中可为第三个应用单独安装[示例解析器](../../examples/sample-usage/plugin.py)，也可换用[示例分析视图](../../examples/sample-dashboard/README.md)。
@@ -77,7 +77,7 @@ Linux 上更换受管实现用 `plugin replace codex codex-managed --group manag
 
 `proxy` 管理配置和执行记录，`callers` 管理授权和预算，两者限定随包实现。`routing.select` 是按应用绑定的私有只读能力。Codex 和 AGY 默认分别绑定 `routing-fixed`，升级时已有选择优先。`routing.compare` 仅在本机用样例离线比较。安装或启用其他策略、发现新模型均不会改变路由。
 
-本机协议实现 `gateway.local.*` 可单独按应用替换。它可读取请求正文和上游凭据，只有随包 `gateway` 支持具名调用方和自动重试。切换协议实现或多供应商策略后重新预演、确认配置并重启客户端。详见[路由策略](../../plugins/routing/README.md)和[本机模型代理](local-proxy.md)。
+本机协议实现 `gateway.local.*` 可单独按应用替换。它可读取请求正文和上游凭据，只有随包 `gateway` 支持具名调用方、[原文处理阶段](local-proxy.md#选择原文处理阶段)和自动重试。切换协议实现或多供应商策略后重新预演、确认配置并重启客户端。详见[路由策略](../../plugins/routing/README.md)和[本机模型代理](local-proxy.md)。
 
 ### 套件、检查与版本
 
@@ -91,7 +91,7 @@ Linux 上更换受管实现用 `plugin replace codex codex-managed --group manag
 
 节点投递的 v1/v2 与完整账本快照的版本分别核对。含维护标记或导入明细的原生覆盖依据时，完整快照要求 schema 3。旧实现不能接替，勿用示例账本覆盖这种数据。详见[快照和恢复兼容性](ledger-retention.md#快照和恢复兼容性)。
 
-宿主为每次发现或调用启动一个进程。输入输出为 UTF-8 单行 JSON-RPC 2.0，结尾 LF，单帧含换行最多 8 MiB。插件将最后一条响应写入 stdout 并正常退出。stdout 不能放启动横幅或调试日志。宿主不把 stderr 返回给调用者。清单发现限时 5 秒，一般调用 90 秒，流式转发 600 秒。每次调用内的跨插件请求按序发送，最多 256 次回调，调用链深度上限 8，禁止循环依赖。
+宿主为每次发现或调用启动一个进程。输入输出为 UTF-8 单行 JSON-RPC 2.0，结尾 LF，单帧含换行最多 8 MiB。插件将最后一条响应写入 stdout 并正常退出。stdout 不能放启动横幅或调试日志。宿主不把 stderr 返回给调用者。清单发现限时 5 秒，一般调用 90 秒，流式转发 600 秒。每次调用内的跨插件请求按序发送，调用链深度上限 8，禁止循环依赖。普通回调和已批准的流式事件分开计次，见[流式回调与计量](#流式回调与计量)。
 
 最小清单交互如下。示例中的每个 JSON 对象独占一行。
 
@@ -140,7 +140,23 @@ agentdrome plugin authorize my-reporter --apply
 
 `--allow` 可以重复。每次授权替换全部清单，最后一条撤回全部。也可安装时一并授予。安装、授权和账本搬迁只接受目标机器上的本机 CLI。私有授权如 `account.resolve` 会接触真实凭据，请只交给经过审查的插件。
 
+### 宿主提供的依赖信息
+
+在 `invoke` 帧中，宿主通过与 `params` 同级的 `resolved` 按能力列出当前目标已声明、可解析且调用者有权使用的依赖。Rust SDK 可用 `ctx.resolutions()` 读取。该快照只描述实现和授权，后续 `host.call` 仍需逐次核验。依赖实现和回调使用同一份注册表快照。
+
+- `id`、`version` 标识程序，外装程序另有已安装文件的 SHA-256 `digest`。存在显式绑定时提供 `bound:true`。`cursor_version` 和 `parallel` 分别用于游标兼容和获准的并行刷新。
+- 对已授权的私有依赖，随包调用者还能看到目标的 `permissions`、`grants`、`requires` 和能力的 `effect`。外部调用者对私有写依赖仅额外看到前两项。未提供某字段不能推断它已获批准或为空。
+- 本机代理按应用检查 `gateway.filter.request`、`gateway.filter.privacy`、`gateway.filter.event`。每个独立程序只能选择一次，需明确绑定、私有只读、只声明 `model-content`，且 `grants` 和 `requires` 均为空。控制器仅核对配置和授权。发送方核对整份清单后才把原文交给已批准的处理器。具体输入、返回格式和可变字段见[处理器契约](../../plugins/filters/README.md#调用约定与验证)。
+
+本机 `proxy.configure` 的 `filters` 输入按顺序列出每个 `stage` 和 `id`。控制器在预览中补全 `version`、`digest`、`timeout_ms=2000` 与 `on_error=stop`，确认时重新核对。调用者不能覆盖超时和失败策略。已启用路由和各次尝试保留当时确认的处理顺序与程序信息，不把它们当作计量数据。
+
+### 流式回调与计量
+
+普通依赖调用每次执行最多 256 次。`host.call_many` 按输入数扣减，空批和无效调用也计次。每次随包 `gateway` 流式执行另有最多 4096 次单条 `host.call`，仅供 `gateway.filter.event` 使用。其他能力、批量调用、第三方协议实现均不能占用这份单独额度。网关只对已授权的本机成功 SSE 流启用事件处理。三个处理阶段每次调用的期限均为 2 秒，不延长整条流的期限。
+
 流式能力通过 `host.emit` 单向通知宿主。网关向客户端先发状态（如 `{"status":200,"sse":true}`），再发若干 `{"chunk":"Base64"}`。`pending_observation` 暂存在宿主内存中，`observation` 交给实际发送端入账。中心固定转发在中心入账，本机代理在本机入账。计量通知不会作为响应发给客户端。非流式执行拒绝该通知。
+
+网关在放行事件前独立提取计量。处理器拒绝、超时或返回非法结果时，发送方只在私有响应中标明失败阶段 `filter_failure`。已经发出 SSE 响应头时宿主会中断传输，不补造公共帧、不重发。路由记录保存当次批准的 `filters` 及失败阶段，计量仍使用实际收到的结构化上游数据。
 
 ## 实现建议
 

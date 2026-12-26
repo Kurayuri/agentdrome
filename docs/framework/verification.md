@@ -58,11 +58,29 @@
 | [受管组迁移](managed-transfer.md)与反向回读，权限变化、缺失清单、中断、默认与具名实例、来源索引 | `managed_transfer.py`、`managed_usage.py`、`usage_attribution.py` |
 | [账本维护](ledger-retention.md)的压缩、晚到投递、混合来源、重扫、拒绝旧写入者及备份冲突 | `ledger_retention.py`、`ledger_backup.py`、`collector_guard.py`、`plugins/telemetry/src/tests/retention/coverage.rs` |
 | [本机代理](local-proxy.md)的四种协议、流式取消、临时凭据、外部适配器与本机补记 | `gateway_protocols.py`、`local_proxy.py` |
+| [原文处理阶段](local-proxy.md#选择原文处理阶段)的独立授权、默认关闭、顺序、字段限制、拒绝、超时和断流计量 | `gateway_filters.py`、`plugins/filters/tests/process.rs`、`plugins/gateway/src/filters/tests.rs`、`plugins/gateway/src/response/events/tests.rs`、`crates/core/src/execute/callbacks.rs` |
 | 固定默认、顺序与权重策略、双上游拒绝与断流、逐次预留、重启收尾与去重 | `routing.py`、`routing_dispatch.py`、`callers.py`、`plugins/gateway/src/bin/agentdrome-proxy/tests.rs`、`plugins/callers/src/tests.rs` |
 | 跨版本同名冲突、升级回退、套件引用与供应商迁移 | `name_conflict.py`、`versions.py`、`suites.py`、`provider_transfer.py` |
 | 浏览器逐项核对 CLI、导入补价、视图替换、备份、重启与移动端 | `apps/web/test/browser.mjs` 及同目录的 `*-browser.mjs` |
 
-旧版兼容用例需要完整的 0.1.1 发行目录。将 `AGENTDROME_OLD_HOST` 设为其中宿主的绝对路径，保留相邻插件。未提供时依赖该程序的用例会跳过。以下三项长测试只收录进源码包，需要另行执行。
+### 长流与大批量回归
+
+以下脚本收录进源码包，需要单独执行。网关长流测试可直接使用本机完整构建的宿主及同目录的示例处理器，无需旧版程序或真实凭据。测试使用临时 HOME、独立账本和回环上游。
+
+```sh
+python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/debug/agentdrome"
+```
+
+`gateway_filter_stream.py` 分别在不启用过滤、只处理请求和隐私、再加事件处理时发送相同的 262 块 SSE。它逐字节核对内容、顺序和边界，报告首块延迟与整条流的处理速度，并核对本机路由记录和计费。第 4 次请求在完整终态后附加无效事件，客户端应断流。四次合成请求各计量一次，每次 12 个输入和 260 个输出 Token。按每百万输入 Token 1 美元、输出 Token 3 美元计算，每次费用为 0.000792 美元。
+
+要验证事件次数上限，建议用同一份 release 构建加 `--check-limit`。这还会发送第 5 次请求。前 4096 个心跳块全部通过，第 4097 块包含终态用量，网关保留该次计量并中断传输，客户端不能收到该块。每块都要核对外装程序摘要和启动进程，调试程序的大小及机器负载会显著影响结果。上游请求限时 570 秒，宿主整次流式调用限时 600 秒，可能在达到次数上限前超时。请用与部署一致的构建评估吞吐量。
+
+```sh
+CARGO_BUILD_JOBS=5 cargo build --locked --offline --release --workspace
+python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/release/agentdrome" --check-limit
+```
+
+另有采集、维护和升级回归。旧版兼容用例需要完整的 0.1.1 发行目录。将 `AGENTDROME_OLD_HOST` 设为其中宿主的绝对路径，保留相邻插件。未提供时依赖该程序的用例会跳过。
 
 ```sh
 export AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.1.1-x86_64-unknown-linux-gnu/agentdrome"
