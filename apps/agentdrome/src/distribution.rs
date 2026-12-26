@@ -23,6 +23,7 @@ const BUNDLED: &[&str] = &[
     "usage",
     "quota",
     "balance",
+    "callers",
     "telemetry",
     "analysis",
     "display",
@@ -119,9 +120,23 @@ pub const MANAGED: &[&str] = &[
     "runtime.transcripts",
 ];
 
+const CALLERS: &[&str] = &[
+    "caller.list",
+    "caller.save",
+    "caller.revoke",
+    "caller.audit",
+    "caller.check",
+    "caller.reserve",
+    "caller.finish",
+];
+
 pub fn grants(new_home: bool) -> Grants {
     state::policy(Grants::default())
         .suites(suites::SUITES)
+        .builtin_only("callers", CALLERS)
+        .serialized_service("caller.check")
+        .serialized_service("caller.reserve")
+        .serialized_service("caller.finish")
         .own("telemetry", &[LEDGER, LEDGER_OPTIONAL].concat())
         .global_group(&[
             "account.list",

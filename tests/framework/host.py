@@ -48,7 +48,7 @@ class HostTests(unittest.TestCase):
         host.env["UNRELATED_SECRET"] = "not-inherited"
         host.start()
         info = host.json("plugin", "list")
-        expected = {"accounts", "providers", "codex", "antigravity", "pricing", "litellm",
+        expected = {"accounts", "providers", "codex", "antigravity", "pricing", "litellm", "callers",
                     "usage", "telemetry", "sync", "gateway", "proxy", "importer", "quota", "balance", "analysis",
                     "presets", "models", "routing-fixed", "display", "account-manual"}
         self.assertEqual({item["manifest"]["id"] for item in info}, expected)

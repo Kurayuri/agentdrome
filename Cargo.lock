@@ -96,6 +96,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-callers"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-metrics",
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-codex"
 version = "0.2.0"
 dependencies = [

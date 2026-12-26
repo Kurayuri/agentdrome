@@ -51,6 +51,7 @@ pub struct Grants {
     pub(crate) calls: Vec<(String, String)>,
     environment: Vec<(&'static str, &'static str)>,
     pub(crate) owners: Vec<(&'static str, Vec<&'static str>)>,
+    pub(crate) builtin_only: std::collections::BTreeMap<&'static str, &'static str>,
 }
 impl Grants {
     /// A target has durable local data owned by this entire implementation.
@@ -124,6 +125,12 @@ impl Grants {
     pub fn own(mut self, initial: &'static str, ids: &[&'static str]) -> Self {
         self.owners.push((initial, ids.to_vec()));
         self
+    }
+    /// Host admission must be decided by a known bundled implementation.
+    /// Preserve legacy bindings for diagnosis, but never trust another owner.
+    pub fn builtin_only(mut self, owner: &'static str, ids: &[&'static str]) -> Self {
+        self.builtin_only.extend(ids.iter().map(|&id| (id, owner)));
+        self.own(owner, ids)
     }
     pub fn inherit(mut self, names: &[&'static str]) -> Self {
         self.environment

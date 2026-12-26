@@ -305,7 +305,15 @@ impl Registry {
             "plugin.unbind" => {
                 let binding: Binding = serde_json::from_value(req.input.clone())
                     .map_err(|_| bad("Expected an exact binding"))?;
-                if self.migration_required(&binding.capability) {
+                // A legacy external registration cannot serve a newly
+                // reserved capability. Permit its explicit removal.
+                let legacy = self
+                    .builtin_only
+                    .get(binding.capability.as_str())
+                    .is_some_and(|&owner| {
+                        owner != binding.plugin || self.name_conflict(owner).is_some()
+                    });
+                if self.migration_required(&binding.capability) && !legacy {
                     return Err(bad("Use plugin replace for this capability family"));
                 }
                 let binding = if settings.bindings.contains(&binding) {
