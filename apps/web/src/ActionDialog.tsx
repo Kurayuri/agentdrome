@@ -336,18 +336,33 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     api,
     local,
     actions,
-    snapshot: { node },
+    snapshot: { node, supports_expected_plugin },
   } = useDashboard()
   const client = useQueryClient()
   const { action, options, fixed } = request
   const { capability } = action
   const isAccount = capability.id === 'account.save'
+  const localAccount = isAccount && node.id === local.id
+  const reauthorize =
+    isAccount &&
+    !!request.input?.id &&
+    request.input.kind === 'api_key' &&
+    request.input.status === 'unavailable'
+  const checkRevision = localAccount && capability.input_schema.properties?.if_revision?.type === 'integer'
+  const revision = request.input?.revision
+  const [staleAccount, setStaleAccount] = useState(false)
   // Discard the credential form if a refreshed snapshot reports an owner
   // change during a CLI handover.
   const unavailableAccount =
     isAccount &&
-    (local.id !== node.id ||
+    (staleAccount ||
+      !localAccount ||
+      !action.plugin ||
       capability.visibility !== 'local' ||
+      capability.effect !== 'write' ||
+      (checkRevision &&
+        (reauthorize || revision !== undefined) &&
+        !(typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0)) ||
       findAction(actions, capability.id, action.app, action.instance)?.plugin !== action.plugin)
   const changeCaller = ['caller.save', 'caller.revoke'].includes(capability.id)
   const unavailableCaller =
@@ -428,7 +443,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     return (
       <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
         <div className="modal-body">
-          <Notice>本机账号库已切换或不可用，请关闭窗口并刷新后核对账号。</Notice>
+          <Notice>本机账号库已切换或账号资料已变化，请关闭窗口并刷新后核对账号和授权。</Notice>
         </div>
       </Modal>
     )
@@ -446,7 +461,16 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
       else {
         values = fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget))
         if (isLogin) setLoginAccount(values.account_id)
-        response = await api.invoke(node.id, action, values)
+        // readFields supplies [] for absent array fields. Reauthorization must
+        // never send a stale grant list, or clear labels via those defaults.
+        if (reauthorize && input) {
+          const { id, name, app, kind, custody } = input
+          values = { id, name, app, kind, custody, api_key: values.api_key }
+        }
+        if (checkRevision && input?.id && revision !== undefined) values.if_revision = revision
+        response = localAccount && supports_expected_plugin === true
+          ? await api.invoke(node.id, action, values, { localNode: local.id })
+          : await api.invoke(node.id, action, values)
       }
       if (
         (preview && !continuing) || isRead
@@ -464,6 +488,11 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
       setReply({ ...response, result: safeResult(response.result, schema, capability.output_schema) })
       if (response.status === 'ok' && !isRead) void client.invalidateQueries()
     } catch (cause) {
+      if (isAccount && cause instanceof ApiError && cause.code === 'conflict') {
+        setStaleAccount(true)
+        void client.invalidateQueries()
+        return
+      }
       const message = cause instanceof Error ? cause.message : '操作失败'
       // A confirmation is single-use. Do not replay after losing the result.
       if ((preview && !continuing) || (cause instanceof ApiError && cause.code === 'invalid_response')) {
@@ -509,6 +538,9 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         <div className="modal-body">
           {capability.description && <p className="helper">{capability.description}</p>}
           {error && <Notice>{error}</Notice>}
+          {!reply && reauthorize && (
+            <p className="helper">仅补录此账号的密钥，保留当前分组、标签和节点授权。请在预览中核对授权期限。</p>
+          )}
           {unavailableCaller && <Notice>本机调用方授权已不可用，请关闭窗口并刷新。</Notice>}
           {!reply &&
             !unavailableCaller &&
@@ -523,6 +555,12 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
             ) : (
               fields.map(([key, field]) => {
                 const editing = Boolean(input?.id)
+                if (isAccount && key === 'if_revision') return null
+                if (reauthorize && key !== 'api_key') {
+                  return ['id', 'name', 'app', 'kind', 'custody'].includes(key) && input?.[key] ? (
+                    <input type="hidden" key={key} name={key} value={String(input[key])} />
+                  ) : null
+                }
                 if (options && (isAccount || isProvider || isInstance)) {
                   if (
                     isProvider &&

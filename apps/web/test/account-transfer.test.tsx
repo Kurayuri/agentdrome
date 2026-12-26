@@ -41,6 +41,9 @@ const edit: Capability = {
       kind: { type: 'string' }, custody: { type: 'string' },
       api_key: { type: 'string', writeOnly: true, format: 'password' },
       nodes: { type: 'array', items: { type: 'string' } },
+      tags: { type: 'array', items: { type: 'string' } },
+      group: { type: 'string' },
+      if_revision: { type: 'integer', minimum: 1 },
     },
   },
 }
@@ -72,6 +75,8 @@ function registry(reverse = false): Snapshot {
   const owner = reverse ? 'accounts-reauth' : 'accounts'
   return {
     node: home,
+    host_version: '0.2.0',
+    supports_expected_plugin: true,
     nodes: [],
     bindings: members.map((c) => ({ capability: c.id, app: '', instance: '', plugin: owner })),
     requires_transfer: members.map((c) => c.id),
@@ -193,18 +198,30 @@ it('hides guidance for peers, partial candidates, ambiguous owners and legacy ho
 const pending = {
   id: 'kept', app: 'codex', name: '开发账号', kind: 'api_key', status: 'unavailable',
   custody: 'hub', nodes: ['prior-device'], expiry: { 'prior-device': 9000 },
+  revision: 7, group: 'Demo', tags: ['prior-tag'],
 }
-function responses() {
-  const requests: { capability?: string; node: string; input?: unknown; operation_id?: string }[] = []
+function responses(account = pending, conflict?: 'preview' | 'confirm') {
+  const requests: {
+    capability?: string
+    node: string
+    input?: unknown
+    operation_id?: string
+    expected_plugin?: string
+  }[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     requests.push(body)
     if (body.capability === 'account.list')
-      return Response.json({ status: 'ok', result: { accounts: [pending] } })
+      return Response.json({ status: 'ok', result: { accounts: [account] } })
+    if (
+      (conflict === 'preview' && body.capability === 'account.save') ||
+      (conflict === 'confirm' && url.endsWith('/confirm'))
+    )
+      return Response.json({ error: { code: 'conflict' } }, { status: 409 })
     if (body.capability === 'account.save')
       return Response.json({
         status: 'preview', operation_id: 'once',
-        result: { previous: pending, replace_secret: true, api_key: 'synthetic-only' },
+        result: { previous: account, replace_secret: true, api_key: 'synthetic-only' },
       })
     if (body.capability === 'caller.list')
       return Response.json({ status: 'ok', result: { callers: [] } })
@@ -224,15 +241,21 @@ it('reuses local account editing and existing grants after transfer, keeps calle
   expect(key.type).toBe('password')
   expect(key.required).toBe(true)
   expect(key.value).toBe('')
-  expect((dialog.getByLabelText(/prior-device/) as HTMLInputElement).checked).toBe(true)
+  expect(dialog.getByText(/保留当前分组、标签和节点授权/)).toBeTruthy()
+  expect(dialog.queryByLabelText(/prior-device/)).toBeNull()
+  for (const name of ['nodes', 'tags', 'group', 'if_revision']) {
+    expect(document.querySelector('[name="' + name + '"]')).toBeNull()
+  }
   await user.type(key, 'synthetic-only')
   await user.click(dialog.getByRole('button', { name: '预览操作' }))
   await dialog.findByRole('button', { name: '确认执行' })
   expect(document.body.innerHTML).not.toContain('synthetic-only')
   expect(requests.map((r) => r.capability)).toEqual(['account.list', 'account.save'])
+  expect(requests[0]).not.toHaveProperty('expected_plugin')
+  expect(requests.at(-1)?.expected_plugin).toBe('accounts-reauth')
   expect(requests.at(-1)?.input).toEqual({
     id: pending.id, app: pending.app, name: pending.name, kind: pending.kind, custody: pending.custody,
-    nodes: pending.nodes, api_key: 'synthetic-only',
+    if_revision: pending.revision, api_key: 'synthetic-only',
   })
   await user.click(dialog.getByRole('button', { name: '确认执行' }))
   await dialog.findByText('操作已完成')
@@ -259,4 +282,76 @@ it('drops stale credential entry after an ownership change and never offers reau
   await screen.findByText('待补录密钥')
   expect(screen.queryByRole('button', { name: '补录密钥' })).toBeNull()
   expect(requests.every((r) => r.capability === 'account.list')).toBe(true)
+})
+
+it.each(['preview', 'confirm'] as const)('discards an old local form on %s conflict before a snapshot refresh', async (phase) => {
+  const requests = responses(pending, phase)
+  const user = userEvent.setup()
+  const update = renderPage(registry(), 'accounts')
+  await user.click(await screen.findByRole('button', { name: '补录密钥' }))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.type(dialog.getByLabelText(/API Key/), 'synthetic-only')
+  await user.click(dialog.getByRole('button', { name: '预览操作' }))
+  if (phase === 'confirm') await user.click(await dialog.findByRole('button', { name: '确认执行' }))
+  await dialog.findByText(/关闭窗口并刷新/)
+  // A later stale refresh must not turn the rejected form back into a valid one.
+  update(registry())
+  expect(document.querySelector('input[type=password]')).toBeNull()
+  expect(dialog.queryByRole('button', { name: '预览操作' })).toBeNull()
+  expect(dialog.queryByRole('button', { name: '确认执行' })).toBeNull()
+  const saves = requests.filter((r) => r.capability === 'account.save')
+  expect(saves).toHaveLength(1)
+  expect(saves[0].expected_plugin).toBe('accounts')
+  expect(saves[0].input).toMatchObject({ if_revision: pending.revision })
+  expect(requests.filter((r) => r.operation_id)).toHaveLength(phase === 'confirm' ? 1 : 0)
+})
+
+it('ordinary edits keep their original revision and editable fields', async () => {
+  const requests = responses({ ...pending, status: 'ready' })
+  const user = userEvent.setup()
+  renderPage(registry(), 'accounts')
+  await user.click(await screen.findByRole('button', { name: '编辑' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect((dialog.getByLabelText(/prior-device/) as HTMLInputElement).checked).toBe(true)
+  expect(document.querySelector('[name="if_revision"]')).toBeNull()
+  await user.click(dialog.getByRole('button', { name: '预览操作' }))
+  await dialog.findByRole('button', { name: '确认执行' })
+  expect(requests.at(-1)?.expected_plugin).toBe('accounts')
+  expect(requests.at(-1)?.input).toEqual({
+    id: pending.id, app: pending.app, name: pending.name, kind: pending.kind, custody: pending.custody,
+    if_revision: pending.revision, nodes: pending.nodes, group: pending.group, tags: pending.tags,
+  })
+})
+
+it.each([
+  { version: '0.2.0', pin: undefined, revision: false },
+  { version: '0.2.0', pin: false, revision: true },
+  { version: '0.2.0', pin: true, revision: false },
+  { version: '0.3.0', pin: true, revision: true },
+])('uses advertised account preconditions on $version (pin=$pin, revision=$revision)', async ({ version, pin, revision }) => {
+  const requests = responses()
+  const user = userEvent.setup()
+  const snapshot = registry()
+  snapshot.host_version = version
+  if (pin === undefined) delete snapshot.supports_expected_plugin
+  else snapshot.supports_expected_plugin = pin
+  if (!revision) delete snapshot.plugins[0].manifest.capabilities[1].input_schema.properties!.if_revision
+  renderPage(snapshot, 'accounts')
+  await user.click(await screen.findByRole('button', { name: '补录密钥' }))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.type(dialog.getByLabelText(/API Key/), 'synthetic-only')
+  await user.click(dialog.getByRole('button', { name: '预览操作' }))
+  await dialog.findByRole('button', { name: '确认执行' })
+  const request = requests.at(-1)!
+  expect(request.expected_plugin).toBe(pin ? 'accounts' : undefined)
+  if (revision) expect(request.input).toHaveProperty('if_revision', pending.revision)
+  else expect(request.input).not.toHaveProperty('if_revision')
+  for (const key of ['nodes', 'tags', 'group']) expect(request.input).not.toHaveProperty(key)
+})
+
+it('never attaches the local expected owner to a peer request', async () => {
+  const requests = responses()
+  const action = discover(registry(), true).actions.find((a) => a.capability.id === 'account.save')!
+  await apiClient('test', vi.fn()).invoke('peer', action, {}, { localNode: home.id })
+  expect(requests[0]).not.toHaveProperty('expected_plugin')
 })

@@ -135,12 +135,23 @@ export function apiClient(token: string, expire: () => void) {
     return data as T
   }
 
-  function invoke(node: string, action: Action, input: Fields, signal?: AbortSignal) {
+  function invoke(
+    node: string,
+    action: Action,
+    input: Fields,
+    options?: { signal?: AbortSignal; localNode?: string },
+  ) {
     const { app, instance, capability } = action
+    // The account owner may change while a credential form is open. Older
+    // peers reject unknown envelope fields, so never forward a local guard.
+    const expected_plugin =
+      node === options?.localNode && capability.id === 'account.save' && capability.effect === 'write'
+        ? action.plugin
+        : undefined
     return request<Reply>(
       'invoke',
-      { node, capability: capability.id, app: app || undefined, instance, input },
-      signal,
+      { node, capability: capability.id, app: app || undefined, instance, input, expected_plugin },
+      options?.signal,
     )
   }
   return {
@@ -154,7 +165,7 @@ export function apiClient(token: string, expire: () => void) {
     invoke,
     async read<T>(node: string, action: Action, input: Fields, signal: AbortSignal) {
       if (action.capability.effect !== 'read') throw new ApiError('此操作必须先预览。', 'preview_required')
-      const reply = await invoke(node, action, input, signal)
+      const reply = await invoke(node, action, input, { signal })
       if (reply.status !== 'ok') throw new ApiError('读取请求需要确认，已停止。', 'unexpected_preview')
       return reply.result as T
     },

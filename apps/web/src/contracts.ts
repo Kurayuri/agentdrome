@@ -118,6 +118,7 @@ export interface Diagnostics {
 
 export interface Snapshot {
   host_version?: string
+  supports_expected_plugin?: boolean
   suites?: Suite[]
   node: Host
   nodes: Host[]

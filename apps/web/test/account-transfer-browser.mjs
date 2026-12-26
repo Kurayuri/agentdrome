@@ -50,7 +50,7 @@ export async function verifyAccountTransfer({
     const row = page.getByRole('row').filter({ has: button('补录密钥') }).filter({ hasText: initial.id })
     await button('补录密钥', row).click()
     assert.equal(await field('id').inputValue(), initial.id)
-    assert(await field('nodes').isChecked())
+    for (const key of ['nodes', 'group', 'tags', 'if_revision']) assert.equal(await field(key).count(), 0)
     assert.equal(await field('api_key').inputValue(), '')
     assert.equal(await field('api_key').getAttribute('type'), 'password')
     const dummy = 'synthetic-reauthorization-only'
