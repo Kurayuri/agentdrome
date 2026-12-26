@@ -1,8 +1,9 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, Clock3, RefreshCw } from 'lucide-react'
 import { appName, roleName, type Host } from './contracts'
 import { useDashboard } from './dashboard'
-import { Badge, Notice, Panel, Pending, Table, time, translate } from './ui'
+import { Badge, Modal, Notice, Panel, Pending, Table, time, translate } from './ui'
 import './fleet.css'
 
 interface Entry {
@@ -14,10 +15,29 @@ interface Entry {
   warning: boolean
 }
 
+interface Contract {
+  state: 'ready' | 'disabled' | 'unavailable'
+  versions: number[]
+}
+
+interface Comparison {
+  host_match: boolean | null
+  total: number
+  truncated: boolean
+  changes: { target: string; hub: Contract | null; node: Contract | null }[]
+}
+
 interface Row {
   node: Host
   mode: 'live' | 'historical' | 'unknown' | 'restricted'
-  observation?: { at: number; entries: Entry[]; partial: boolean } | null
+  observation?: {
+    at: number
+    entries: Entry[]
+    partial: boolean
+    host_version?: string | null
+    public_targets?: number | null
+  } | null
+  comparison?: Comparison | null
 }
 
 interface Report {
@@ -62,6 +82,58 @@ function Results({ entries, live }: { entries: Entry[]; live: boolean }) {
   )
 }
 
+function declaration(contract: Contract | null) {
+  if (!contract) return '未声明'
+  const status = { ready: '已启用', disabled: '已停用', unavailable: '不可用' }
+  return [status[contract.state], ...contract.versions.map((v) => 'v' + v)].join(' ')
+}
+
+function Differences({ row, live }: { row: Row; live: boolean }) {
+  const [open, setOpen] = useState(false)
+  const diff = row.comparison
+  if (!diff) return null
+  if (!diff.total) return <small>{live ? '公开声明一致' : '历史声明一致'}</small>
+  return (
+    <>
+      <button className="link fleet-compare" onClick={() => setOpen(true)}>
+        {live ? '公开能力差异' : '历史能力差异'} {diff.total} 项
+      </button>
+      {open && (
+        <Modal
+          title={row.node.name + ' · 公开能力差异'}
+          detail={`${live ? '实时观测' : '仅历史记录'} · ${time(row.observation?.at)}`}
+          onClose={() => setOpen(false)}
+        >
+          <div className="modal-body">
+            <small>
+              按能力、应用和实例比较公开声明，星号表示不限范围。接口版本独立于宿主版本，停用的能力可能是节点的主动选择。
+            </small>
+            <Table columns={['能力 / 应用 / 实例', '当前中心', live ? '此节点' : '此节点（历史）']}>
+              {diff.changes.map((change) => (
+                <tr key={change.target}>
+                  <td className="mono wrap">{change.target}</td>
+                  <td>{declaration(change.hub)}</td>
+                  <td>{declaration(change.node)}</td>
+                </tr>
+              ))}
+            </Table>
+            {diff.truncated && (
+              <small>
+                共 {diff.total} 项差异，仅显示前 {diff.changes.length} 项。
+              </small>
+            )}
+          </div>
+          <footer>
+            <button className="btn" onClick={() => setOpen(false)}>
+              关闭窗口
+            </button>
+          </footer>
+        </Modal>
+      )}
+    </>
+  )
+}
+
 export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
   const { local, nodes, switchTo } = useDashboard()
   const rows = query.data?.nodes ?? []
@@ -81,7 +153,7 @@ export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
       {query.isPending ? (
         <Pending />
       ) : (
-        <Table columns={['节点', '连接', '最近观测', ...apps.map(appName), '操作']}>
+        <Table columns={['节点', '服务连接', '最近观测', ...apps.map(appName), '操作']}>
           {nodes.map((host) => {
             const row = rows.find((item) => item.node.id === host.id)
             const observation = row?.observation
@@ -105,10 +177,20 @@ export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
                     <small>
                       {roleName(host.role)} · <span className="mono">{host.id.slice(0, 12)}</span>
                     </small>
+                    {row && <Differences row={row} live={live} />}
                   </span>
                 </td>
                 <td>
-                  <Badge status={online ? 'online' : 'offline'} />
+                  <span className="stack">
+                    <Badge status={online ? 'online' : 'offline'} />
+                    {observation && (
+                      <small className="wrap">
+                        {live ? '宿主' : '历史宿主'}
+                        {observation.host_version ? ' ' + observation.host_version : '版本未报告'}
+                        {row?.comparison?.host_match === false && ' · 与中心不同'}
+                      </small>
+                    )}
+                  </span>
                 </td>
                 <td>
                   <span className="stack">

@@ -1,6 +1,7 @@
 //! Versioned, transport-independent vocabulary. No product logic belongs here.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub const PROTOCOL: u16 = 1;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -241,10 +242,17 @@ pub enum BindingScope {
 pub struct BindingGroup {
     pub scope: BindingScope,
     pub members: Vec<String>,
+    /// Fallback routes for targets that own persistent state. An explicit
+    /// binding wins. A null owner is unavailable on this discovery interface.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_owners: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Set by the serving application. Older hosts do not publish a version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires_transfer: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,6 +292,33 @@ impl Snapshot {
         self.bindings.retain(|b| public.contains(&b.capability));
         self.groups.retain_mut(|group| {
             group.members.retain(|id| public.contains(id));
+            // Only disclose applications offered for a public group member.
+            // If an alternative is public but the actual owner is not, keep
+            // the target blocked without revealing the private owner's ID.
+            group.target_owners.retain(|app, owner| {
+                let mut public_app = false;
+                let mut public_owner = false;
+                for plugin in &self.plugins {
+                    let manifest = &plugin.manifest;
+                    if !manifest
+                        .capabilities
+                        .iter()
+                        .any(|c| group.members.contains(&c.id))
+                    {
+                        continue;
+                    }
+                    let listed = manifest.apps.contains(app);
+                    public_app |= listed;
+                    if owner.as_ref() == Some(&manifest.id) && (listed || manifest.apps.is_empty())
+                    {
+                        public_owner = true;
+                    }
+                }
+                if !public_owner {
+                    *owner = None;
+                }
+                public_app
+            });
             !group.members.is_empty()
         });
     }
@@ -421,7 +456,7 @@ mod tests {
             "nodes":[],
             "bindings":[{"capability":"read","plugin":"demo"},{"capability":"internal","plugin":"demo"}],
             "plugins":[{
-                "manifest":Manifest::new("demo","Demo","")
+                "manifest":Manifest::new("demo","Demo","").app("visible").app("blocked")
                     .capability(Capability::new("read","Read",Effect::Read))
                     .capability(Capability::new("internal","Internal",Effect::Read).visibility(Visibility::Private))
                     .capability(Capability::new("edit","Edit",Effect::Write).visibility(Visibility::Local))
@@ -431,24 +466,42 @@ mod tests {
             }]
         })).unwrap();
         assert!(snapshot.groups.is_empty());
+        assert!(snapshot.host_version.is_none());
+        assert!(json!(snapshot).get("host_version").is_none());
+        snapshot.host_version = Some("1.2.3".into());
         assert!(snapshot.requires_transfer.is_empty());
         snapshot.requires_transfer = vec!["internal".into()];
-        snapshot.groups = vec![
-            BindingGroup {
-                scope: BindingScope::Global,
-                members: vec!["read".into(), "internal".into()],
-            },
-            BindingGroup {
-                scope: BindingScope::Application,
-                members: vec!["edit".into()],
-            },
-        ];
+        snapshot.groups = serde_json::from_value(json!([
+            {"scope":"target","members":["read","internal"],"target_owners":{
+                "visible":"demo", "blocked":"internal-owner", "unpublished":"demo"
+            }},
+            {"scope":"application","members":["edit"]}
+        ]))
+        .unwrap();
+        // A v1 group without this optional field must retain its wire shape.
+        let legacy = &snapshot.groups[1];
+        assert!(legacy.target_owners.is_empty());
+        assert!(
+            serde_json::to_value(legacy)
+                .unwrap()
+                .get("target_owners")
+                .is_none()
+        );
         snapshot.retain_public();
+        assert_eq!(snapshot.host_version.as_deref(), Some("1.2.3"));
         assert_eq!(snapshot.groups.len(), 1);
         assert_eq!(snapshot.groups[0].members, ["read"]);
+        assert_eq!(
+            json!(snapshot.groups[0].target_owners),
+            json!({"visible":"demo","blocked":null})
+        );
         assert_eq!(snapshot.bindings.len(), 1);
         let encoded = serde_json::to_string(&snapshot).unwrap();
-        assert!(!encoded.contains("internal") && !encoded.contains("edit"));
+        assert!(
+            !encoded.contains("internal")
+                && !encoded.contains("edit")
+                && !encoded.contains("unpublished")
+        );
     }
     #[test]
     fn request_may_not_grant_itself_permissions() {

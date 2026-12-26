@@ -178,11 +178,25 @@ fn quota_status(data: &Value) -> String {
     out
 }
 
+fn contract(value: &Value) -> String {
+    if value.is_null() {
+        return "not declared".into();
+    }
+    let versions = rows(&value["versions"])
+        .iter()
+        .filter_map(Value::as_u64)
+        .map(|v| format!("v{v}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{} {versions}", field(value, "state"))
+}
+
 fn fleet(data: &Value) -> String {
     let mut out = String::new();
     for row in rows(&data["nodes"]) {
         let node = &row["node"];
         let observation = &row["observation"];
+        let comparison = &row["comparison"];
         writeln!(
             out,
             "{}  {}  {}  {}",
@@ -208,6 +222,47 @@ fn fleet(data: &Value) -> String {
             observed(&observation["at"])
         )
         .unwrap();
+        if !observation.is_null() {
+            let version = if observation["host_version"].is_string() {
+                field(observation, "host_version")
+            } else {
+                "not reported".to_owned()
+            };
+            let note = if comparison["host_match"] == false {
+                " (different from hub)"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "  host {version}{note}  public targets {}",
+                field(observation, "public_targets")
+            )
+            .unwrap();
+        }
+        if !comparison.is_null() {
+            writeln!(
+                out,
+                "  public differences vs hub: {}{}",
+                field(comparison, "total"),
+                if comparison["truncated"] == true {
+                    " (first targets shown)"
+                } else {
+                    ""
+                }
+            )
+            .unwrap();
+            for change in rows(&comparison["changes"]) {
+                writeln!(
+                    out,
+                    "    {}  hub={}  node={}",
+                    field(change, "target"),
+                    contract(&change["hub"]),
+                    contract(&change["node"])
+                )
+                .unwrap();
+            }
+        }
         for item in rows(&observation["entries"]) {
             writeln!(
                 out,
@@ -363,6 +418,19 @@ fn audit(data: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fleet_shows_history_without_guessing_a_host_version() {
+        let text = fleet(
+            &json!({"nodes":[{"node":{"online":false}, "mode":"historical",
+            "observation":{"at":1700000000}, "comparison":{"total":1,"changes":[{
+                "target":"status/a/default", "hub":{"state":"ready","versions":[2]},
+                "node":{"state":"disabled","versions":[1]}}]}}]}),
+        );
+        assert!(text.contains("offline") && text.contains("historical"));
+        assert!(text.contains("host not reported"));
+        assert!(text.contains("status/a/default  hub=ready v2  node=disabled v1"));
+    }
 
     #[test]
     fn status_preserves_target_and_neutralizes_control_characters() {

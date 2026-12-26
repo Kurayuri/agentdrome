@@ -53,6 +53,9 @@ esac
         self.assertIn("runtime.status", offered)
         self.assertNotIn("runtime.diagnostics", offered)
         self.assertNotIn("runtime.align", offered)
+        group = next(g for g in remote["groups"] if "provider.activate" in g["members"])
+        self.assertEqual(group["target_owners"], {"codex": "codex", "agy": "antigravity"})
+        self.assertEqual(set(group["members"]), {"provider.activate", "provider.deactivate"})
         self.assertNotIn("telemetry.sources", offered)
         self.assertFalse({"hub.check", "hub.install", "hub.rollback", "hub.verify"} & offered)
         for name, app in [("runtime.diagnostics", "codex"), ("runtime.diagnostics", "agy"),

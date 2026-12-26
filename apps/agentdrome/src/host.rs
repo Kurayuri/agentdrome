@@ -7,13 +7,11 @@ use crate::{
 };
 use agentdrome_contracts::*;
 use agentdrome_core::{Core, Origin, Store};
-use agentdrome_transport::{
-    Events, Handler, Identity, Network, Peer, PublicIdentity, Request, check_peers,
-};
+use agentdrome_transport::{Events, Handler, Identity, Network, PublicIdentity, Request};
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 pub struct App {
     pub core: Arc<Core>,
@@ -60,36 +58,6 @@ impl App {
             fleet: crate::fleet::Fleet::default(),
             public,
         }))
-    }
-    pub fn pair(&self, peer: Option<Peer>, unpair: Option<&str>) -> Result<Value> {
-        let mut peers: Vec<Peer> = self.core.store().get("paired")?.unwrap_or_default();
-        if let Some(id) = unpair {
-            let len = peers.len();
-            peers.retain(|p| p.identity.id != id);
-            ensure!(peers.len() < len, "unknown paired node");
-        }
-        if let Some(peer) = peer {
-            peers.push(peer)
-        }
-        check_peers(&self.public, self.core.node.role, &peers)?;
-        if self.core.node.role == Role::Hub {
-            // Account assignments name a node UUID. A different certificate
-            // must never inherit that UUID's grants after an unpair/re-pair.
-            let mut pins: BTreeMap<String, String> =
-                self.core.store().get("node_pins")?.unwrap_or_default();
-            for paired in &peers {
-                let id = &paired.identity.id;
-                let pin = paired.identity.fingerprint()?;
-                ensure!(
-                    pins.get(id).is_none_or(|previous| previous == &pin),
-                    "The node certificate changed. Pair a new node identity and assign access explicitly."
-                );
-                pins.insert(id.clone(), pin);
-            }
-            self.core.store().set("node_pins", &pins)?;
-        }
-        self.core.store().set("paired", &peers)?;
-        Ok(json!({"peers":peers.iter().map(|p|&p.identity.id).collect::<Vec<_>>()}))
     }
     pub fn local(&self, id: &str) -> bool {
         id.is_empty() || id == self.core.node.id
@@ -165,6 +133,7 @@ impl App {
                     vec![self.core.node.clone()]
                 };
                 let mut snapshot = self.core.snapshot(nodes).await;
+                snapshot.host_version = Some(env!("CARGO_PKG_VERSION").to_owned());
                 crate::worker::advertise(self, &mut snapshot).await;
                 if from == Origin::Remote {
                     snapshot.retain_public();

@@ -2,6 +2,7 @@
 mod display;
 mod ledger;
 mod local;
+mod pair;
 mod quota;
 #[cfg(target_os = "linux")]
 mod service;
@@ -14,13 +15,12 @@ use crate::{
     native,
 };
 use agentdrome_contracts::{Invoke, Role};
-use agentdrome_transport::{Peer, PublicIdentity};
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
+use pair::PairCommand;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    fs,
     io::{self, IsTerminal, Read, Write},
     net::SocketAddr,
     path::PathBuf,
@@ -175,26 +175,6 @@ enum Command {
         #[arg(long)]
         revision: u64,
     },
-}
-#[derive(Subcommand)]
-enum PairCommand {
-    /// Write the public identity to a new file. Never exports the private key
-    Export {
-        file: PathBuf,
-    },
-    /// Trust a peer's public identity. Only nodes specify --endpoint wss://host:port
-    Add {
-        file: PathBuf,
-        #[arg(long)]
-        endpoint: Option<String>,
-        /// Verify the SHA-256 certificate fingerprint received from the owner
-        #[arg(long)]
-        fingerprint: Option<String>,
-    },
-    Remove {
-        id: String,
-    },
-    List,
 }
 #[derive(Subcommand)]
 enum PluginCommand {
@@ -404,37 +384,7 @@ impl Cli {
                     .core
                     .node
             ),
-            Command::Pair { command } => {
-                let app = App::open(&dir, None, None)
-                    .await
-                    .context("pairing requires a stopped host")?;
-                match command {
-                    PairCommand::Export { file } => {
-                        let mut out = fs::File::create_new(&file)?;
-                        out.write_all(&serde_json::to_vec_pretty(&app.public)?)?;
-                        out.sync_all()?;
-                        json!({"id":app.public.id,"file":file,"fingerprint":app.public.fingerprint()?})
-                    }
-                    PairCommand::List => json!(app.network.nodes()),
-                    PairCommand::Add {
-                        file,
-                        endpoint,
-                        fingerprint,
-                    } => {
-                        let identity: PublicIdentity = serde_json::from_slice(&fs::read(file)?)?;
-                        let actual = identity.fingerprint()?;
-                        ensure!(
-                            fingerprint
-                                .is_none_or(|expected| expected.eq_ignore_ascii_case(&actual)),
-                            "Peer certificate fingerprint mismatch"
-                        );
-                        let mut paired = app.pair(Some(Peer { identity, endpoint }), None)?;
-                        paired["fingerprint"] = json!(actual);
-                        paired
-                    }
-                    PairCommand::Remove { id } => app.pair(None, Some(&id))?,
-                }
-            }
+            Command::Pair { command } => command.run(&dir).await?,
             cmd => {
                 let client = Client::open(&dir).await?;
                 match cmd {

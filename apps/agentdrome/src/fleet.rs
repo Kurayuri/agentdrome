@@ -1,6 +1,8 @@
 //! This console's view of its paired nodes, using existing authorized reads.
 //! Cache only a fixed set of status fields. Never retain a raw plugin response,
 //! command, credential, client path, or an action that could be replayed.
+mod public;
+
 use crate::host::{App, invalid};
 use agentdrome_contracts::{
     Effect, Fault, Invoke, Node, Outcome, Role, Snapshot, Visibility, now, valid_id,
@@ -66,6 +68,20 @@ struct Observation {
     at: i64,
     entries: Vec<Entry>,
     partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public: Option<public::Catalog>,
+}
+
+impl Observation {
+    fn summary(&self) -> Value {
+        json!({
+            "at":self.at, "partial":self.partial, "entries":self.entries,
+            "host_version":self.host_version,
+            "public_targets":self.public.as_ref().map(public::Catalog::len),
+        })
+    }
 }
 
 fn targets(snapshot: &Snapshot) -> (BTreeSet<Target>, bool) {
@@ -178,19 +194,20 @@ async fn observe(app: &App, node: &Node) -> Outcome<Observation> {
     }
     let (targets, truncated) = targets(&snapshot);
     let count = targets.len();
+    let public = public::catalog(&snapshot);
     let entries: Vec<Entry> = stream::iter(targets)
         .map(|target| read(app, node, target))
         .buffered(4)
         .filter_map(std::future::ready)
         .collect()
         .await;
-    if count > 0 && entries.is_empty() {
-        return Err(Fault::new("unavailable", "No runtime observations"));
-    }
+    // The host responded even if every native status probe failed.
     Ok(Observation {
         at: now(),
-        partial: truncated || entries.len() != count,
+        partial: truncated || entries.len() != count || public.is_none(),
         entries,
+        host_version: public::version(snapshot.host_version.as_deref()),
+        public,
     })
 }
 
@@ -228,21 +245,25 @@ impl Fleet {
             }
         }
 
-        let mut rows = vec![];
         let current = app.network.nodes();
         observations.retain(|id, _| {
             current
                 .iter()
                 .any(|node| node.id == *id && allowed(app, node))
         });
-        for node in current {
+        let mut modes = Vec::with_capacity(current.len());
+        let mut hub_live = false;
+        for node in &current {
             let id = &node.id;
-            let mode = if !allowed(app, &node) {
+            let mode = if !allowed(app, node) {
                 "restricted"
             } else if let Some((session, report)) = results.remove(id)
                 && (app.local(id)
                     || (node.online && session.is_some() && session == app.network.session_id(id)))
             {
+                if app.local(id) && app.core.node.role == Role::Hub {
+                    hub_live = true;
+                }
                 observations.insert(id.clone(), report);
                 "live"
             } else if observations.contains_key(id) {
@@ -250,7 +271,35 @@ impl Fleet {
             } else {
                 "unknown"
             };
-            rows.push(json!({"node":node, "mode":mode, "observation":observations.get(id)}));
+            modes.push(mode);
+        }
+        let baseline = observations.get(&app.core.node.id).filter(|_| hub_live);
+        let mut rows = vec![];
+        for (node, mode) in current.into_iter().zip(modes) {
+            let observation = observations.get(&node.id);
+            let comparison = if app.local(&node.id) {
+                None
+            } else {
+                baseline.zip(observation).and_then(|(hub, peer)| {
+                    let mut diff = public::compare(hub.public.as_ref()?, peer.public.as_ref()?);
+                    diff["host_match"] = json!(
+                        hub.host_version
+                            .as_ref()
+                            .zip(peer.host_version.as_ref())
+                            .map(|(left, right)| left == right)
+                    );
+                    Some(diff)
+                })
+            };
+            let summary = observation.map(Observation::summary);
+            rows.push(
+                json!({"node":node, "mode":mode, "observation":summary, "comparison":comparison}),
+            );
+        }
+        // Local contracts can always be rediscovered. Only remote observations
+        // need their public projection retained for offline comparisons.
+        if let Some(local) = observations.get_mut(&app.core.node.id) {
+            local.public = None;
         }
         store.set(KEY, &observations).map_err(storage)?;
         Ok(json!({"at":now(), "nodes":rows}))
@@ -260,6 +309,18 @@ impl Fleet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observations_created_before_host_versions_still_load_as_unknown() {
+        let legacy: Observation = serde_json::from_value(json!({
+            "at":4,"entries":[],"partial":false
+        }))
+        .unwrap();
+        let view = legacy.summary();
+        assert_eq!(view["at"], 4);
+        assert!(view["host_version"].is_null());
+        assert!(view["public_targets"].is_null());
+    }
 
     #[test]
     fn projects_only_matching_targets_and_known_status_values() {

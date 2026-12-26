@@ -121,19 +121,23 @@ class Schedule(unittest.TestCase):
         h = self.host.start()
         baseline = h.invoke("instance.list", app="codex")
         manifest = next(p["manifest"] for p in h.json("plugin", "list") if p["manifest"]["id"] == "codex")
-        members = next(g["members"] for g in h.json("capabilities")["groups"] if "runtime.launch" in g["members"])
+        def profile_group():
+            return next(g for g in h.json("capabilities")["groups"] if "runtime.launch" in g["members"])
+        members = profile_group()["members"]
         manifest["id"] = "test-adapter"
         manifest["capabilities"] = [c for c in manifest["capabilities"] if c["id"] in members]
         alternative = h.root / "adapter"
         alternative.write_text(probe(manifest))
         h.json("plugin", "install", alternative, "--trust")
         h.json("plugin", "enable", manifest["id"], "--apply")
+        self.assertEqual(profile_group()["target_owners"], {"codex": "codex", "agy": "antigravity"})
         self.assertEqual(h.invoke("instance.list", app="codex"), baseline)
         for scope in ([], ["--instance", "default"], ["--instance", "desktop"]):
             h.run("plugin", "bind", "provider.activate", manifest["id"], *scope, "--apply", fail=True)
         h.json("plugin", "bind", "provider.activate", "codex", "--apply")
         h.json("plugin", "unbind", "provider.activate", "codex", "--apply")
         h.json("plugin", "disable", "codex", "--apply")
+        self.assertEqual(profile_group()["target_owners"]["codex"], "codex")
         self.assertIn("unavailable", h.invoke("instance.list", app="codex", fail=True))
         h.json("plugin", "enable", "codex", "--apply")
         self.assertEqual(h.invoke("instance.list", app="codex"), baseline)
@@ -162,6 +166,21 @@ class Schedule(unittest.TestCase):
         self.assertIn("managed profiles", rejected.stderr)
         self.assertEqual(h.json("capabilities")["bindings"], before)
         self.assertEqual(h.invoke("instance.list", app="codex"), baseline)
+
+    def test_ordinary_seeded_groups_still_allow_replacement_and_persist_an_unbind(self):
+        # No serving process. Each CLI call reopens the same registry.
+        h = self.host
+        def selection():
+            snapshot = h.json("capabilities")
+            group = next(g for g in snapshot["groups"] if "pricing.quote" in g["members"])
+            self.assertNotIn("target_owners", group)
+            return [b["plugin"] for b in snapshot["bindings"] if b["capability"] in group["members"]]
+        self.assertEqual(selection(), ["litellm"] * 3)
+        h.json("plugin", "bind", "pricing.quote", "pricing", "--apply")
+        self.assertEqual(selection(), ["pricing"] * 3)
+        h.json("plugin", "unbind", "pricing.quote", "pricing", "--apply")
+        self.assertEqual(selection(), [])
+        self.assertEqual(selection(), [])
 
 
 if __name__ == "__main__":

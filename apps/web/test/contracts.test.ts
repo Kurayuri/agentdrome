@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../src/api'
-import { discover, type Action, type Capability, type Plugin, type Snapshot } from '../src/contracts'
+import {
+  discover,
+  findAction,
+  type Action,
+  type Capability,
+  type Plugin,
+  type Snapshot,
+} from '../src/contracts'
 import { readFields, safeResult, secret } from '../src/fields'
 
 export function capability(id: string, overrides: Partial<Capability> = {}): Capability {
@@ -83,6 +90,48 @@ describe('discovery', () => {
     one.enabled = false
     s.bindings[0].plugin = 'one'
     expect(discover(s, true).actions).toHaveLength(0)
+  })
+
+  it('honours a protected fallback and more specific legacy routes without offering ordinary replacements', () => {
+    const caps = [capability('provider.activate'), capability('instance.list', { visibility: 'local' })]
+    const owner = plugin('owner', caps, ['demo'])
+    const alternative = plugin('other', caps, ['demo'])
+    owner.manifest.instances = alternative.manifest.instances = ['default', 'desktop']
+    const s = snapshot([alternative, owner])
+    s.groups = [{ scope: 'target', members: caps.map((c) => c.id), target_owners: { demo: 'owner' } }]
+    const hosted = discover(s, true)
+    expect(hosted.actions).toHaveLength(4)
+    expect(hosted.actions.every((a) => a.plugin === 'owner')).toBe(true)
+    expect(hosted.alternatives).toHaveLength(0)
+    expect(hosted.conflicts).toHaveLength(0)
+    expect(discover(s, false).actions.map((a) => a.plugin)).toEqual(['owner', 'owner'])
+    s.bindings.push({ capability: 'provider.activate', app: 'demo', instance: 'desktop', plugin: 'other' })
+    const legacy = discover(s, true)
+    expect(findAction(legacy.actions, 'instance.list', 'demo')?.plugin).toBe('owner')
+    expect(findAction(legacy.actions, 'instance.list', 'demo', 'desktop')?.plugin).toBe('other')
+    owner.enabled = false
+    expect(discover(s, true).actions.map((a) => a.instance)).toEqual(['desktop', 'desktop'])
+    s.bindings = []
+    expect(discover(s, true)).toEqual({ actions: [], alternatives: [], conflicts: [] })
+  })
+
+  it('does not fall back through a wildcard if the host withheld a protected owner', () => {
+    const s = snapshot([plugin('generic', [capability('provider.activate')])])
+    s.groups = [{ scope: 'target', members: ['provider.activate'], target_owners: { demo: null } }]
+    const { actions } = discover(s, false)
+    expect(findAction(actions, 'provider.activate', 'demo')).toBeUndefined()
+    expect(findAction(actions, 'provider.activate', 'new')?.plugin).toBe('generic')
+  })
+
+  it('keeps ordinary v1 groups ambiguous until bound and respects a seeded global owner', () => {
+    const caps = [capability('pricing.list'), capability('pricing.quote')]
+    const s = snapshot([plugin('manual', caps), plugin('catalog', caps)])
+    s.groups = [{ scope: 'global', members: caps.map((c) => c.id) }]
+    expect(discover(s, true).conflicts).toHaveLength(2)
+    s.bindings.push({ capability: 'pricing.list', plugin: 'catalog', app: '', instance: '' })
+    const bound = discover(s, true)
+    expect(findAction(bound.actions, 'pricing.quote', 'codex')?.plugin).toBe('catalog')
+    expect(bound.alternatives).toHaveLength(2)
   })
 
   it('uses the host group for new members and routes scheduled calls only on default instances', () => {

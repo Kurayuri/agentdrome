@@ -71,6 +71,7 @@ export interface Binding {
 export interface BindingGroup {
   scope: 'global' | 'application' | 'target'
   members: string[]
+  target_owners?: Record<string, string | null>
 }
 
 export interface SuiteMember {
@@ -116,6 +117,7 @@ export interface Diagnostics {
 }
 
 export interface Snapshot {
+  host_version?: string
   suites?: Suite[]
   node: Host
   nodes: Host[]
@@ -182,7 +184,15 @@ export function bindingFor({ capability, plugin, app, instance, group }: Action)
   return { capability: capability.id, plugin, app: global ? '' : app, instance: global ? '' : instance }
 }
 
-function choose(options: Action[], bindings: Binding[]) {
+// The host can reserve the default route for an application's persistent
+// profiles. A redacted or unavailable owner must never select an alternative.
+function targetOwner(group: BindingGroup | undefined, app: string) {
+  const owners = group?.scope === 'target' ? group.target_owners : undefined
+  if (!owners || !Object.hasOwn(owners, app)) return undefined
+  return typeof owners[app] === 'string' ? owners[app] : null
+}
+
+function choose(options: Action[], bindings: Binding[], fallback: string | null | undefined) {
   const { capability, app, instance, group } = options[0]
   const family = bindings.filter((b) =>
     group ? group.members.includes(b.capability) : b.capability === capability.id,
@@ -196,6 +206,7 @@ function choose(options: Action[], bindings: Binding[]) {
     .filter((b) => !b.instance || b.instance === instance)
     .sort((a, b) => specificity(b) - specificity(a))
   const best = ordered[0]
+  if (!best && fallback !== undefined) return options.find((a) => a.plugin === fallback)
   if (!best) return options.length === 1 ? options[0] : undefined
   if (ordered.some((b) => specificity(b) === specificity(best) && b.plugin !== best.plugin)) return
   return options.find((a) => a.plugin === best.plugin)
@@ -233,7 +244,14 @@ export function discover(snapshot: Snapshot, local: boolean) {
       )
       return offered ? [{ capability: offered, plugin: manifest.id, app, instance, group }] : []
     })
-    const selected = choose(options, snapshot.bindings)
+    const fallback = targetOwner(group, app)
+    const selected = choose(options, snapshot.bindings, fallback)
+    // A binding alone cannot move protected profiles. Do not offer a
+    // replacement or an apparent conflict the ordinary bind form cannot fix.
+    if (fallback !== undefined) {
+      if (selected) actions.push(selected)
+      continue
+    }
     if (selected) {
       actions.push(selected)
       if (options.length > 1) alternatives.push(options.filter((a) => a.plugin !== selected.plugin))
@@ -248,7 +266,10 @@ function specificity(binding: Binding) {
 
 export function findAction(actions: Action[], id: string, app = '', instance = 'default') {
   const candidates = actions.filter((a) => a.capability.id === id && a.instance === instance)
-  return candidates.find((a) => a.app === app) ?? candidates.find((a) => !a.app)
+  return (
+    candidates.find((a) => a.app === app) ??
+    candidates.find((a) => !a.app && targetOwner(a.group, app) === undefined)
+  )
 }
 
 export function record(value: unknown): value is Fields {

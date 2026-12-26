@@ -423,6 +423,7 @@ impl Registry {
     }
     pub fn snapshot(&self, node: Node, nodes: Vec<Node>) -> Snapshot {
         Snapshot {
+            host_version: None,
             requires_transfer: self
                 .config
                 .bindings
@@ -443,6 +444,12 @@ impl Registry {
                 .map(|group| BindingGroup {
                     scope: group.scope,
                     members: group.members.iter().map(|id| (*id).to_owned()).collect(),
+                    target_owners: self
+                        .target_owners
+                        .iter()
+                        .filter(|((member, _), _)| *member == group.members[0])
+                        .map(|((_, app), owner)| ((*app).to_owned(), Some((*owner).to_owned())))
+                        .collect(),
                 })
                 .collect(),
         }

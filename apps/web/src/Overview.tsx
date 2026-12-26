@@ -1,3 +1,4 @@
+import { PairingGuide } from './PairingGuide'
 import { lazy, useState } from 'react'
 import {
   ArrowUpRight,
@@ -484,6 +485,13 @@ export function Nodes() {
             : '如需管理其他设备，请从中心控制台切换节点。'}
         </p>
       </Panel>
+      {node.id === local.id && (
+        <PairingGuide
+          key={local.id}
+          local={local}
+          paired={nodes.some((n) => n.role === 'hub' && n.id !== local.id)}
+        />
+      )}
     </>
   )
 }

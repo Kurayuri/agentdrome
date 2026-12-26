@@ -28,3 +28,8 @@
   .local-row .btn { margin-top: 5px; }
   .local-service pre { font-size: 12px; }
 }
+.pairing-guide { overflow-wrap: anywhere; }
+.pairing-guide .local-row { margin-top: 16px; justify-content: space-between; }
+.pairing-guide .local-row .btn { margin-left: 0; }
+.pairing-guide .field { max-width: 360px; margin-top: 16px; }
+.pairing-guide summary { cursor: pointer; }

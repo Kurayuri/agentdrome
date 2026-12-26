@@ -145,17 +145,29 @@ impl Store {
         Ok(())
     }
     pub fn append(&self, value: &Audit) -> Result<()> {
-        self.record(None, value)
+        self.record(&[], value)
     }
     /// Persist a local setting and its audit event in the same transaction.
     /// Callers must serialize changes to each key.
     pub fn set_with_audit<T: Serialize>(&self, key: &str, state: &T, event: &Audit) -> Result<()> {
-        self.record(Some((key, serde_json::to_string(state)?)), event)
+        self.record(&[(key, serde_json::to_string(state)?)], event)
     }
-    fn record(&self, update: Option<(&str, String)>, value: &Audit) -> Result<()> {
+    /// Atomically publish a set of related local settings with one audit row.
+    pub fn set_many_with_audit(
+        &self,
+        updates: &[(&str, serde_json::Value)],
+        event: &Audit,
+    ) -> Result<()> {
+        let entries = updates
+            .iter()
+            .map(|(key, data)| (*key, data.to_string()))
+            .collect::<Vec<_>>();
+        self.record(&entries, event)
+    }
+    fn record(&self, updates: &[(&str, String)], value: &Audit) -> Result<()> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
-        if let Some((key, payload)) = update {
+        for (key, payload) in updates {
             tx.execute(
                 "INSERT OR REPLACE INTO kv VALUES(?1,?2)",
                 params![key, payload],
