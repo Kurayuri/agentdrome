@@ -35,7 +35,10 @@ def graph(target):
     # The host needs platform-neutral state placement. Native adapters must
     # remain diagnostics only. Review any new direct OS integration explicitly.
     platform = packages("--depth", "1", "-p", "agentdrome-platform")
-    unexpected = platform - {"agentdrome-platform", "agentdrome-native-spec", "anyhow", "serde", "url"}
+    allowed = {"agentdrome-platform", "agentdrome-native-spec", "anyhow", "serde", "url"}
+    if target.endswith("-apple-darwin"):
+        allowed.add("libc")
+    unexpected = platform - allowed
     if unexpected:
         raise SystemExit(f"{target}: review new platform dependencies {sorted(unexpected)}")
     host = packages("--depth", "1", "-p", "agentdrome")

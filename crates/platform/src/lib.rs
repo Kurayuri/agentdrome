@@ -3,6 +3,9 @@
 pub mod proxy;
 pub mod state;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod peer;
+
 #[cfg(target_os = "linux")]
 pub mod command;
 #[cfg(target_os = "linux")]
