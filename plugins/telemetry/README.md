@@ -9,6 +9,8 @@
 | sync | `telemetry.sync` 组织采集与写入，`telemetry.health` 返回采集状态。按节点、应用和用量或额度通道维护游标、预写批次和待发送队列。Hub 用私有 `telemetry.observe` 接收网关响应计数，用 `telemetry.flush` 重试本机入账。 |
 | telemetry | `telemetry.summary`、`telemetry.history` 和 `telemetry.quota` 返回账本数据。`telemetry.import` 仅接收本机历史快照。内部写入使用 `telemetry.ingest`，插件互换用 `telemetry.export` 与 `telemetry.restore`。 |
 
+定时采集、诊断和投递重试见[同步插件](../sync/README.md)。查看指定账号余额或原生窗口见[定向配额](../quota/README.md)。历史趋势、性能和配额周期见[分析查询](../analysis/README.md)。
+
 ## 单机采集
 
 ```sh
@@ -26,8 +28,14 @@ agentdrome invoke telemetry.health --app codex --input '{}'
 
 - Codex 使用 `AGENTDROME_CODEX_HOME`、`CODEX_HOME`、`~/.codex` 中第一个已设置的路径，扫描 `sessions` 和 `archived_sessions` 下的 `rollout-*.jsonl` 及 `.jsonl.zst`。优先读取单次请求计数，缺省时按累计差值计算。识别重复快照、父线程回放前缀、分页基线和压缩请求的空快照补记。缺少父会话、父关系冲突、残缺压缩文件等情况推迟重读，体现在 `deferred`。部分写入的 JSON 尾行等待下一次扫描。
 - Antigravity 默认读取 `~/.gemini/{antigravity-cli,antigravity}/brain/*/.system_generated/logs/transcript_full.jsonl`，可用 `AGENTDROME_AGY_HOME` 指定 Gemini 根或应用根。未设置时优先使用 `GEMINI_CLI_HOME`，再回退到默认路径。只统计已完成的 `PLANNER_RESPONSE`，同一步骤保留最后状态。缺模型标记为 `unknown`。当前不会读取私有原生对话库恢复缺失的模型或耗时。
-- Linux 下按应用同步也包含 `agentdrome launch` 创建的独立原生账号与 Gemini 供应商目录，包括仍保留在磁盘的旧配置修订。原生适配器通过私有能力 `runtime.transcripts` 返回目录，采集器只读取其中同格式的日志，使用原有游标及会话 ID 去重。路径和账号 ID 不会随账本上传。直接查询 `usage.collect --app codex` 或 `--app agy` 时，`managed_profiles` 是发现的目录数。适配器禁用或发现失败时该值为空，`deferred` 加一，默认目录仍可采集。清理磁盘目录不会移除历史账本。原生配额仅针对当前可查询的官方登录。
+- Linux 下按应用同步也包含 `agentdrome launch` 创建的独立原生账号与 Gemini 供应商目录，包括仍保留在磁盘的旧配置修订。原生适配器通过私有能力 `runtime.transcripts` 返回目录，采集器只读取其中同格式的日志，使用原有游标及会话 ID 去重。路径、对话正文和登录凭据保留在本机。来源证据支持的账号和供应商引用可以随计量上报。直接查询 `usage.collect --app codex` 或 `--app agy` 时，`managed_profiles` 是发现的目录数。适配器禁用或发现失败时该值为空，`deferred` 加一，默认目录仍可采集。清理磁盘目录不会移除历史账本。原生配额仅针对当前可查询的官方登录。
 - `input` 是未缓存的输入，`cache_read`、`cache_write`、`output` 单列。新安装默认使用离线 LiteLLM 目录。旧节点保留手工表及原有绑定，须显式迁入覆盖项再切换。详见[计价与补价指南](../pricing/README.md)。
+
+## 归属与证据
+
+在 `telemetry.history` 展开 `metadata_v2`。受管来源可按请求时间附带来源引用、配置修订、实例、账号和供应商引用。配置选择与客户端实际核实分开。若历史证据不足，保留未知，尤其是共享钥匙串或从其他目录复制的会话。原始目录和会话正文不作为归属依据传到中心。需要跨节点合并时，使用明确的节点、应用、账号引用映射，避免用显示名猜测身份。
+
+请求、响应与计价模型可能不同，服务等级也可能在响应中降档。已确认失败、取消或缺少计量的请求可以保留状态，未测量的 Token 不按已知零统计。会话和网关通道可用 `telemetry.reconcile` 检查共同请求引用，缺少依据时分别核对。
 
 ## 核对费用
 
@@ -48,11 +56,13 @@ agentdrome invoke telemetry.summary --input '{"channel":"gateway","app":"codex"}
 agentdrome invoke telemetry.history --input '{"channel":"gateway","limit":20}'
 ```
 
-网关成功响应包含可解析的计量字段时，宿主以认证节点名义调用 `telemetry.observe`。使用 `source=gateway`、`gateway:` 前缀 ID 和响应报告的服务档位，保留可用的延迟、首 Token 时间与状态码。计量字段来自响应，金额仍为本机价目表估算。计价插件不可用时按未知金额入账。
+网关为同一次请求保留一个 `gateway:` 前缀 ID，宿主以认证节点名义调用 `telemetry.observe`，来源为 `source=gateway`。可区分成功、失败、取消和未完成，保留可用的延迟、首 Token 时间与 HTTP 状态码。请求档位与响应档位分别记录，优先按响应档位计价。响应中有明确计量时，即使请求失败也可以按本机价目表估算费用。未返回计量、计数为空值或互相矛盾时，`metadata_v2.tokens_known=false`，费用未知。此时协议中的零占位不能视为实际零用量。
+
+成功响应的原始内容按流转发。网关只分析大小不超过 4 MiB 的 JSON 正文或单个 SSE 事件。HTTP 非成功响应只向客户端返回统一错误提示。网关最多用 750 毫秒检查不超过 64 KiB 的结构化错误响应，超过上限、读取中断或超时均不采用其中的计量数据。只保留允许的计量字段，不保存错误正文或上游响应头，不会为获取计量而重发请求。
 
 中心观测先进入 Hub 私有的 `data/sync/gateway.db`，按节点、应用和 ID 去重，只存计量字段。投递到本机账本前保存这次报价，未收到完整确认时保留待投记录。宿主定期对仍有配对关系的节点分应用调用一次 `telemetry.flush`，每次最多 50 条，冲突批次拆成单条重试。没有向上游重新发送推理请求的步骤。节点会话补传和 Hub 自身积压相互隔离。
 
-在 Hub 查看 `telemetry.health` 的 `gateway_pending` 和 `gateway_pending_by_node`。未配对的原始节点会一直暂停重试。缺少响应计数、插件未运行或宿主在首次持久化前退出时，实测账本仍可能缺项。
+在 Hub 查看 `telemetry.health` 的 `gateway_pending` 和 `gateway_pending_by_node`。未配对的原始节点会一直暂停重试。插件未运行或宿主在首次持久化前退出时，实测账本仍可能缺项。
 
 ## 断线和重复投递
 

@@ -4,11 +4,11 @@
 
 [English](README.md) | 简体中文
 
-## 插件框架 · 0.1
+## 插件框架 · 0.2
 
-新版以 Rust 宿主、10 个独立进程插件和中文 Web 控制台管理 Codex 与 Antigravity。
+Rust 宿主与独立进程插件在 Linux 上管理 Codex 与 Antigravity。各节点可离线记账和估价，重连后向原中心补传。
 一台机器可以独立使用，也可以作为中心查看和操作多台在线节点。控制台使用回环地址，
-设备间通过独立的双向 TLS 连接通信。第一版面向 Linux。
+设备间通过独立的双向 TLS 连接通信。
 
 ```bash
 ./scripts/framework build
@@ -23,13 +23,15 @@
 [快速开始与设备配对](docs/framework/quickstart.md)。控制台链接含私有访问令牌。
 
 首次查看本地统计，在「用量与配额」分别同步 Codex 和 Antigravity，预览后确认。
-刷新只重读账本。参见[本机采集和定时更新](docs/framework/quickstart.md#第一次查看本地用量)。
+刷新只重读账本。在「本机设置」可分别启用会话索引和联网配额查询。升级旧节点请先看[升级与恢复](docs/framework/upgrade-0.2.md)。参见[本机采集和定时更新](docs/framework/quickstart.md#第一次查看本地用量)。
 
 | 用途 | 入口 |
 | --- | --- |
 | 了解模块分工和原工具的对应关系 | [框架设计](docs/framework/architecture.md) · [领域词汇](CONTEXT.md) |
 | 自行安装或切换实现 | [插件开发与替换](docs/framework/plugins.md) · [离线配额示例](examples/sample-quota/plugin.py) |
 | 启停、登录、激活供应商 | [Codex](plugins/codex/README.md) · [Antigravity](plugins/antigravity/README.md) · [托管与转发](docs/framework/custody.md) |
+| 更换采集器、核对补传和回退 | [同步与切换](plugins/sync/README.md) · [定向配额](plugins/quota/README.md) · [计价与补价](plugins/pricing/README.md) |
+| 原生诊断和版本管理 | [Linux 诊断](docs/framework/native-diagnostics.md) |
 | 一次性迁入和核账 | [账号和供应商目录](plugins/importer/README.md) · [历史用量、配额与计价](plugins/telemetry/README.md) |
 | 开发、审查、测试与打包 | [工程验收](docs/framework/verification.md) · [控制台](apps/web/README.md) |
 

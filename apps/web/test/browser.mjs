@@ -14,6 +14,7 @@ import { chromium } from 'playwright'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
+import { verifyMaintenance } from './maintenance-browser.mjs'
 
 const web = resolve(import.meta.dirname, '..')
 const target = resolve(web, '../../target')
@@ -252,6 +253,21 @@ async function verify() {
   await page.getByRole('heading', { name: '节点管理' }).waitFor()
   await verifyMobileTables()
   await capture('mobile-nodes')
+  const guide = page.getByText(/配对向导 · /)
+  await guide.click()
+  const pendingDownload = page.waitForEvent('download')
+  await page.getByRole('link', { name: '下载本机步骤' }).click()
+  const download = await pendingDownload
+  assert.equal(download.suggestedFilename(), 'agentdrome-pair-hub.txt')
+  const checklist = readFileSync(await download.path(), 'utf8')
+  assert(checklist.includes('agentdrome pair review node.public.json'))
+  assert(checklist.includes('--expect "$PAIR_PLAN"'))
+  assert(!checklist.includes('--endpoint'))
+  await button('下一步').click()
+  await page.getByText(/agentdrome pair review/).waitFor()
+  await verifyMobileTables()
+  await capture('mobile-pair-review')
+  await guide.click()
   await page.setViewportSize({ width: 1366, height: 900 })
   assert.equal(await page.getByRole('row').count(), 3)
   await capture('nodes')
@@ -559,6 +575,8 @@ async function verify() {
   await capture('audit')
   checkpoint('Compare history reports with CLI, switch dashboard plugins and inspect mobile charts')
   await verifyAnalysis({ page, hub, nav, button, modal, billing, capture, verifyMobileTables })
+  checkpoint('Review two legacy snapshots and reprice only the selected historical page')
+  await verifyMaintenance({ page, hub, temp, nav, button, quick, modal, field, preview, confirm, capture })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
   await verifyLocal({
     page,

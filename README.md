@@ -4,11 +4,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-## Plugin framework · 0.1
+## Plugin framework · 0.2
 
-The Rust host and ten independent process plugins manage Codex and Antigravity
-on Linux. Use the CLI on one machine, or pair personal devices for remote
-control from a local Web console. Each node works independently while offline.
+Manage Codex and Antigravity from one Linux machine or a fleet of paired personal devices. Each node has its own ledger, offline prices and retry queue. The Rust host discovers independent plugins for collection, quota queries, pricing and reports. You can replace a collector and check the new results against existing history before switching.
 
 ```bash
 ./scripts/framework build
@@ -24,7 +22,9 @@ a private state directory. Third-party plugins run with your OS permissions.
 Install only trusted executables.
 
 To populate a new ledger, open **用量与配额**, choose each app's sync action
-and confirm the preview. Refresh only reads the ledger. See the
+and confirm the preview. For scheduled collection, open **本机设置**. Local indexing and network quota queries have separate controls. Refresh only reads the ledger.
+
+Upgrading from 0.1.1? Read the [upgrade and recovery guide](docs/framework/upgrade-0.2.md) first. See the
 [local usage guide](docs/framework/quickstart.md#第一次查看本地用量) for CLI and scheduled collection.
 
 The [quick start](docs/framework/quickstart.md), [architecture](docs/framework/architecture.md),

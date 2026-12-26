@@ -144,6 +144,7 @@ def bundle_guides(folder):
         "在本目录执行 `sha256sum --check --quiet SHA256SUMS`。核对通过后，"
         "执行 `./agentdrome serve`，另开终端在本目录运行 `./agentdrome ui`。"
         "使用输出的私有链接打开控制台。首次使用建议先看[快速开始](docs/framework/quickstart.md)。\n\n"
+        "- [升级与恢复](docs/framework/upgrade-0.2.md) · [采集器切换与补传](plugins/sync/README.md)\n"
         "- [账号托管与转发](docs/framework/custody.md) · [控制台](apps/web/README.md)\n"
         "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "

@@ -40,6 +40,29 @@
 
 集成测试使用临时数据目录、合成凭据和本机模拟上游。无需设置真实模型密钥或登录旧服务。测试运行时不应把家目录替换为日常账号目录。测试和包内示例均不会自动导入旧工具的数据。
 
+### 0.2 新增验收
+
+多数场景同时使用 CLI 与多个真实插件进程。`tests/framework/` 下的 Python 脚本用 `--bin` 指定本次构建的宿主，工作区一次构建全部插件。对照结果时区分临时服务、旧版宿主、客户端替身和真实上游。
+
+| 要核对的行为 | 主要用例 |
+| --- | --- |
+| 无客户端第三方来源、断网补传、丢确认、原中心指纹和多节点隔离 | `pair_review.py`、`discovery.py`、`queue_transfer.py`、`network.py`、`gateway_measurements.py` |
+| 新旧扫描代际、分段核对、重复别名、冲突和暂存恢复 | `replacement.py`、`review_pages.py`、`collector_guard.py`、`queue_fragments.py` |
+| 归属、改名、目标修订、限流、同池去重与批量查询 | `usage_attribution.py`、`quota_targets.py`、`quota_refresh.py`、`local_quota.py` |
+| 估价、离线目录、展示与计价隔离、旧快照和合并恢复 | `pricing.py`、`pricing_transfer.py`、`analysis.py`、`identity_import.py`、`ledger_backup.py` |
+| 用户服务、授权浏览器、离线总览、任务退避、投递和展示 | `local.py`、`local_fleet.py`、`collection_jobs.py`、`schedule_isolation.py`、`local_delivery.py`、`local_views.py` |
+| 受管配置、分配撤权、登录、版本校验和配置对齐 | `provider_tools.py`、`managed_instances.py`、`assignment_topology.py`、`login_verification.py`、`local_native.py`、`local_alignment.py` |
+| 跨版本同名冲突、升级回退、套件引用与供应商迁移 | `name_conflict.py`、`versions.py`、`suites.py`、`provider_transfer.py` |
+| 浏览器逐项核对 CLI、导入补价、视图替换、备份、重启与移动端 | `apps/web/test/browser.mjs` 及同目录的 `*-browser.mjs` |
+
+旧版兼容和长历史压力测试需要额外准备。将 `AGENTDROME_OLD_HOST` 设为完整 0.1.1 发行目录中宿主的绝对路径，相邻插件必须保留。未提供时依赖该二进制的测试会跳过。长测试单独运行，检查 40,001 条记录的跨进程预演、独立复核、重扫和金额不变。
+
+```sh
+export AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.1.1-x86_64-unknown-linux-gnu/agentdrome"
+./scripts/framework test --offline --browser
+python3 -B tests/framework/stress/collector.py --bin "$PWD/target/debug/agentdrome"
+```
+
 ## 上线前仍需核对
 
 1. 对照目标机器的 [Codex](../../plugins/codex/README.md) 和 [Antigravity](../../plugins/antigravity/README.md) 版本、安装路径和登录方式。测试替身只能验证协议和控制逻辑。

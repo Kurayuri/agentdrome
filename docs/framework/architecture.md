@@ -6,7 +6,7 @@
 
 | 参考 | 本版承担的职责 | 保留边界 |
 | --- | --- | --- |
-| 仓库内旧 `agentctl` | Codex daemon、AGY SSH Hub、桌面进程、登录诊断 | 独立实现。安装和升级原生客户端仍用官方工具。旧脚本可继续单独运行 |
+| 仓库内旧 `agentctl` | Codex daemon、AGY SSH Hub、桌面进程、登录诊断 | 独立实现。AGY SSH Hub 可在本机显式检查、校验、安装和回退。其他原生客户端由官方工具安装。旧脚本可继续单独运行 |
 | [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) | 多账号目录、原生账号的受管启动、配额窗口 | 可迁入公开摘要索引。没有自动唤醒、十余种 IDE 与通用多开管理 |
 | [Auth Hub](https://github.com/Rain-Swift/auth-hub) | 账号托管位置、节点关联、分配与撤权 | 迁入账号标签。旧设备、登录文件和刷新令牌不迁入，重新配对和登录 |
 | [CC Switch](https://github.com/farion1231/cc-switch) | 供应商目录、原生配置适配、切换前预览 | 迁入可识别的供应商元数据。不导入脚本、密钥或自定义认证命令，MCP、Skills 和 Prompts 尚未实现 |
@@ -55,15 +55,21 @@
 
 | 进程插件 | 主要能力 | 数据归属 |
 | --- | --- | --- |
-| codex / antigravity | `runtime.*`、`account.status`、`account.login`、`provider.activate`、`quota.collect` | 应用实例、受管 CLI 配置、会话日志目录发现、与原生客户端的交互 |
-| accounts | `account.list/get/save/remove` 和内部授权 | 账号元数据、节点授权及加密 API Key |
-| providers | `provider.list/get/save/remove`、发布与接收授权目录 | 配置修订和节点端授权副本 |
-| gateway | `gateway.forward` | 单次请求和投递给宿主的响应计量 |
-| usage | `usage.collect` | 会话扫描缓存和记录修订 |
-| pricing | `pricing.list/save/quote` | 以模型和服务等级为键的本机费率 |
-| sync | `telemetry.sync/health`、补传、网关观测和重试 | 游标、待确认批次与网关待投记录 |
-| telemetry | `telemetry.summary/history/quota`、接收、迁入和快照 | 单机与中心共用的账本实现 |
-| importer | `migration.accounts/providers` | 只读投影外部快照，目标数据由账号和供应商插件写入 |
+| codex / antigravity | `runtime.*`、`instance.*`、`account.verify`、`provider.activate`、`quota.native` | 原生进程、启动选择、受管目录、官方登录核实、原生配额和[本机诊断](native-diagnostics.md) |
+| accounts / account-manual | `account.*`、`assignment.history`、`account.suggest` | 账号信息、API Key、节点授权和分配历史由账号目录管理。建议策略不直接切号 |
+| providers / presets / models | `provider.*`、`model.*` | 供应商目录和修订、预设、探测及模型映射。发现模型不改变当前路由 |
+| gateway | `gateway.forward` | 一次授权转发及交给宿主的响应计量。请求和响应原文不进入用量看板 |
+| usage | `usage.collect` | 会话扫描缓存和来源代际。原生适配器只提供受管目录和归属证据，停用时仍能扫描默认目录并报告缺口 |
+| quota / balance | `quota.targets`、`quota.query`、`quota.balance` | 目标发现、版本校验和获授权的余额查询。保留原生 `quota.collect` 语义 |
+| litellm / pricing | `pricing.list/save/quote` | 新目录采用离线种子和手工覆盖，已有目录保留原选择。报价不能更改事件 ID、原始计量和归属 |
+| sync | `telemetry.sync/health/quota_refresh` | 已确认游标、暂存、隔离、待传批次和网关补记。按可用来源调度，独立发现重试目标 |
+| telemetry | `telemetry.summary/history/quota`、核账、接收、迁入与恢复 | 单机和中心使用相同账本格式。来源行、历史报价和各次配额观测一起保留 |
+| analysis / display | `analysis.*`、`display.resolve` | 只读分析和展示分组。展示规则不改写历史或计价模型 |
+| importer | `migration.accounts/providers` | 只读投影外部快照，目标目录按各自契约写入 |
+
+`apps/agentdrome/src/distribution.rs` 描述发行版的默认实现、授权和状态组。可选实现随包提供，但安装、授权和启用分别处理。内核只识别通用能力、作用域与治理规则。参考[套件和替换](plugins.md)。
+
+本机调度器把保存的策略与服务环境合并，按应用和通道登记执行结果、退避和审计。启动、周期、策略或来源变化共用执行限制，采集最多六路，重试另有四路并轮转队列。主机中断留下的在途任务标为未知，恢复前要查看已持久化的账本和队列。展示层只能自动读取已审查的快照或统计能力，打开看板不启动扫描或联网配额查询。
 
 ## 一个写操作的路径
 
@@ -76,10 +82,10 @@
 ## 失联与替换
 
 - 原生进程检查、官方登录和本机托管路由始终由目标节点完成。双向连接设置并发、帧和时间上限。流式请求在开始时固定所用实现，网关不会自动重发请求。
-- 每条流最多在途 16 个事件。接收端每向本地消费者交付 8 个事件就通知对端继续发送。等待时只有该流暂停，其他控制命令和流仍使用同一连接。本地消费者长时间不接收时单独取消该流。请给个人机群的中心和节点安装同一版本。
+- 每条流最多在途 16 个事件。接收端每向本地消费者交付 8 个事件就通知对端继续发送。等待时只有该流暂停，其他控制命令和流仍使用同一连接。本地消费者长时间不接收时单独取消该流。滚动升级时先更新中心，参见[跨版本投递](upgrade-0.2.md)。
 - 中心持有上游密钥，按每次请求检查当前授权。节点端转发仅接受本机凭据。断线后等待新会话同步，旧凭据随会话失效。详见[托管与转发](custody.md)。
 - 节点按原中心的 UUID 和证书指纹补传。用量和配额分别落账、发送、核对计数及批次摘要。中心转发的响应计量另有本地待投队列。详见[用量与迁入](../../plugins/telemetry/README.md)。
-- 切换账本时旧实现继续提供读取，宿主串行化写入、逐页迁移、独立回读并验证实际行内容，最后一次性切换所有绑定。其他绑定组只改变路由，不隐式复制账号、密钥、客户端配置或队列。详见[插件契约](plugins.md)。
+- 切换账本时旧实现继续提供读取，宿主串行化写入、逐页迁移、独立回读并验证实际行内容，最后一次性切换所有绑定。价目表、供应商目录和同步队列也有显式迁移流程。普通绑定不迁移历史，受管实例文件归属受保护，账号密钥须单独保管和重新授权。详见[插件契约](plugins.md)。
 
 ## 平台演进
 

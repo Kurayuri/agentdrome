@@ -1,6 +1,6 @@
-# Agentdrome 0.1 · Linux 快速开始
+# Agentdrome 0.2 · Linux 快速开始
 
-Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。此版本优先支持 Linux，首个预构建包面向 x86_64，最高依赖的 glibc 符号版本为 2.34。较旧系统可尝试在目标机从源码构建。
+Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。预构建包面向 Linux x86_64。旧版用户先阅读[升级与恢复](upgrade-0.2.md)，尤其是中心与节点混用不同版本时的投递限制。
 
 ## 1. 准备可执行程序
 
@@ -40,7 +40,7 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 "$AD" ui
 ```
 
-在本机浏览器打开输出的私有链接。链接含本次服务的访问令牌，请勿转发、保存到共享终端日志或粘贴到问题报告。默认只监听 127.0.0.1。停止服务后仍可执行单机命令。再次启动服务后请重新获取链接。
+在本机浏览器打开输出的私有链接。链接含本次服务的访问令牌，请勿转发、保存到共享终端日志或粘贴到问题报告。默认只监听 127.0.0.1。停止服务后仍可执行单机命令。重启会使临时令牌失效。个人浏览器可在「本机设置」预览并确认记住设备，选择 1 至 90 天。该浏览器可行使当前控制台权限，只在可信设备启用。用 `"$AD" session list` 检查设备，`"$AD" session revoke 设备ID --apply` 撤销指定授权。
 
 如果只想查看状态，直接运行 `agentdrome status` 即可。默认目录为 `$XDG_STATE_HOME/agentdrome`，未设置 XDG 目录时为 `~/.local/state/agentdrome`。显式 `--home` 优先于环境变量。目录须由当前用户持有且权限为 0700。隔离 Agentdrome 数据目录并不会隔离已经存在的原生客户端。
 
@@ -84,11 +84,55 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 新建索引时优先处理最近的记录。同步后若还有待入账的记录，再次同步会从上次确认的位置继续。“等待上报”指尚未送到中心的批次。若已完成采集但近 7 天没有记录，可选“查看全部时间”。仍为空时，请检查运行服务的用户和[会话日志目录](../../plugins/telemetry/README.md#单机采集)。费率只影响费用估算。
 
-默认不开启定时采集。要在服务运行时每分钟更新一次用量，可在停止旧服务后执行 `AGENTDROME_SYNC_SECONDS=60 AGENTDROME_SYNC_QUOTA=0 "$AD" serve`。如原来指定了监听端口或其他参数，请保留它们。按需刷新控制台即可看到新数据。
+### 定时采集与恢复
+
+默认只在明确请求时采集。常驻服务运行时，在「本机设置」选择「配置本机索引」，也可在同一数据目录预览并启用每分钟一次的会话扫描。
+
+```sh
+"$AD" collection status
+"$AD" collection set --usage true --quota false --seconds 60
+"$AD" collection set --usage true --quota false --seconds 60 --apply
+"$AD" collection jobs
+"$AD" collection pause --apply
+"$AD" collection resume --apply
+```
+
+`status` 显示保存值、生效值和采集进度。`jobs` 列出最近执行、失败次数与重试时间。可保存的周期是 10 至 86400 秒。用量和配额分别计时，配额开关会调用已绑定的 `quota.collect`，默认查询当前原生登录。指定账号或余额的批量刷新须单独选择。首次启用或新增来源可能立即执行。暂停时已开始的调用可结束，尚未获得执行权的任务会取消。重启和恢复保留退避，已有补传继续。只打开页面或刷新列表不会触发新扫描。
+
+部署中如已指定 `AGENTDROME_SYNC_SECONDS`，正整数会启用用量并覆盖保存的周期，最短 10 秒。只有同时指定 `AGENTDROME_SYNC_QUOTA=1` 才会查询配额。无效或零周期会禁用两者。单独设置 `AGENTDROME_SYNC_QUOTA` 可覆盖已启用策略的配额开关。暂停优先于环境变量。请在常驻服务的环境里设置这些值。
+
+「本机设置」还可为当前浏览器开启低额度、授权到期、采集失败和节点离线提示。默认关闭，需浏览器允许，控制台页面关闭后不会在后台推送。读取的是已有状态。
+
+### 额度与分析
+
+```sh
+"$AD" quota targets --app codex
+"$AD" quota status --app codex
+"$AD" invoke telemetry.history --input '{"channel":"sessions","limit":10}'
+"$AD" invoke telemetry.summary --input '{"channel":"gateway"}'
+```
+
+在「用量与配额」选择目录中显示的账号和供应商，预览后确认刷新。CLI 用 `quota refresh --app codex --target ID@REVISION`，多个目标重复 `--target`，加 `--apply` 才查询和保存。`--node` 选择执行节点，`quota status --source` 只筛选账本来源。登录失效或目标已换绑时，重新查看目录，避免把失败当作额度为零。详见[定向配额](../../plugins/quota/README.md)。
+
+「分析看板」复用账本查询。先统一节点、时区、时间范围和通道，再比较汇总。会话与网关可能记录同一请求，不能相加。展开明细查看归属依据、计价模型、版本和未知原因。参见[计价与补价](../../plugins/pricing/README.md)。
+
+### Linux 用户服务
+
+手动启动和用户服务应使用同一份数据目录，避免同时运行。保留发行目录及其相邻的插件和网页。先停止手动启动的 `serve`，再执行下列操作。中心要在 `install` 时补充原有的 `--peer-listen` 地址，使用自定义端口和网页目录时同样保留 `--port`、`--web-dir`。
+
+```sh
+"$AD" service install
+"$AD" service install --apply
+"$AD" service start --apply
+"$AD" service status
+"$AD" service enable --apply
+```
+
+生成的单元只保存启动路径、数据目录和监听等选项，不复制终端环境。若使用外置密钥文件、自定义客户端路径或代理，请确保用户服务环境也包含相应设置。`enable` 管理用户单元的自动启动。需要在登录前运行时，先检查系统的用户管理策略。`--linger` 影响此用户的全部服务，需另行明确选择。停用时用 `service stop --apply` 和 `service uninstall --apply`，保留节点数据与独立的用户级设置。原生客户端的检查与更新见[Linux 原生诊断](native-diagnostics.md)。
 
 ## 4. 个人多机
 
-请使用两个新的私有数据目录。在服务停止时初始化身份和配对。以下命令在相应设备上运行，假设可执行程序已经在 PATH。通过你信任的渠道交换两个公共身份文件，另外核对导出打印的证书指纹。将两次 `pair export` 返回的 `fingerprint` 分别赋给对端终端里的 `STUDIO_FINGERPRINT` 和 `LAPTOP_FINGERPRINT`。将节点的 `id` 赋给中心终端里的 `LAPTOP_ID`。切换终端时要设置对应的 `AGENTDROME_HOME`。不要复制私有状态目录。
+可先在「节点管理」展开配对向导，下载每台设备的离线操作步骤。配对由本机 CLI 完成，控制台没有建立信任的接口。以下演示使用两个新的私有数据目录。在服务停止时初始化身份和配对。以下命令在相应设备上运行，假设可执行程序已经在 PATH。通过你信任的渠道交换两个公共身份文件，另外核对导出打印的证书指纹。将两次 `pair export` 返回的 `fingerprint` 分别赋给对端终端里的 `STUDIO_FINGERPRINT` 和 `LAPTOP_FINGERPRINT`。将节点的 `id` 赋给中心终端里的 `LAPTOP_ID`。切换终端时要设置对应的 `AGENTDROME_HOME`。每次 `pair review` 后核对双方 ID、证书指纹、连接方向与配对数量。把本机返回的 `plan_sha256` 分别设为所在终端的 `ACCEPT_PLAN` 和 `DIAL_PLAN`。不要复制私有状态目录。
 
 ```bash
 # 中心
@@ -102,12 +146,15 @@ agentdrome init --role node --name Laptop
 agentdrome pair export laptop.public.json
 
 # 中心收到节点的公开文件后
-agentdrome pair add laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT"
+agentdrome pair review laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT"
+agentdrome pair add laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT" --expect "$ACCEPT_PLAN"
 agentdrome serve --peer-listen 127.0.0.1:7841 --port 7840
 
 # 节点收到中心的公开文件后
-agentdrome pair add studio.public.json --fingerprint "$STUDIO_FINGERPRINT" \
+agentdrome pair review studio.public.json --fingerprint "$STUDIO_FINGERPRINT" \
   --endpoint wss://127.0.0.1:7841
+agentdrome pair add studio.public.json --fingerprint "$STUDIO_FINGERPRINT" \
+  --endpoint wss://127.0.0.1:7841 --expect "$DIAL_PLAN"
 agentdrome serve --port 7842
 ```
 
@@ -115,9 +162,14 @@ agentdrome serve --port 7842
 
 ```bash
 agentdrome nodes
+agentdrome fleet
 agentdrome --node "$LAPTOP_ID" status
 agentdrome --node "$LAPTOP_ID" invoke runtime.restart --app agy
 ```
+
+`pair review` 不会联网，也不改变配对和证书记录。带 `--expect` 确认时，公开身份、地址或本机信任状态变化都会中止。重做预演后再确认。中心和节点的配对关系、中心保留的节点证书绑定及本机审计在各自的本机事务中写入。单端操作成功不表示另一端已完成。
+
+`fleet` 和「概览」显示真实宿主版本、运行状态、登录观测及公开能力差异。旧端未提供版本时保留未知，离线显示最近的历史观测。差异只比较声明和能力版本，禁用与缺失分列。明细最多列出 48 项，公开声明超过 1024 条时会提示信息不完整。此结果不能替代目标主机的 `plugin doctor`。
 
 在中心建立托管 API Key 账号时选择已配对节点，再创建供应商。节点收到授权目录后可激活路由。真实密钥保留在中心，请求内容会经过中心。保持两端服务运行和节点端口稳定。改端口后重新激活，重连后使用旧转发凭据的客户端可能需要重新启动。断网时可继续使用节点本机账号和本机账本。离线控制命令不会排队，计量批次重连后只发给原中心。
 

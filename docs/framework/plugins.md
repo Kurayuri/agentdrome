@@ -41,35 +41,45 @@ export AGENTDROME_HOME="$(mktemp -d)/demo"
 
 - 目标由 `node`、`app`、`instance` 和 `capability` 定位。先匹配相同应用和实例的绑定，其次应用，再次实例，最后全局。没有显式绑定时必须恰好有一个匹配的已启用实现。发生歧义时先在目标主机绑定。禁用已绑定插件会让对应能力明确不可用。
 - 对共享状态的能力，显式绑定和自动选择都要求同一个插件完整实现整组，包括私有调用。只实现部分成员的插件可以安装，其余独立能力照常使用。安装结果和 `plugin list` 的 `error` 字段会说明缺少的成员或范围限制，返回的能力列表会排除不可路由的组。
-- 普通绑定只改变操作路由。切换账号库、同步队列或受管目录前，先备份并检查待传批次。只有账本支持通用快照搬迁。插件私有数据保留在 `data/<插件ID>`。
-- 用量账本的六个必需能力为 `telemetry.ingest`、`summary`、`history`、`quota`、`export`、`restore`，后五项同样使用 `telemetry.` 前缀。可选的 `telemetry.import` 也跟随账本切换。替代实现没提供该能力时，旧实现不会偷偷接收迁入。
-- 宿主固定页大小上限 100，核验版本、游标、页链、回执和目标实际回读内容。失败保留源绑定，目标可能有未启用的暂存或完整副本。切换期间控制查询仍能读取原实现，写入串行等待。参考[完整快照示例](../../examples/alternate-telemetry/README.md)。
-- 相同 ID 的不同程序不能直接覆盖当前实现。升级时用新 ID 并核对迁移。若安装文件损坏，重新安装完全相同的文件与摘要可恢复原授权和绑定。卸载要求外部插件已禁用且没有绑定，注销后保留原可执行副本和私有数据。
+- 普通绑定不复制数据。`plugin replace` 为账本、价目表、供应商目录与队列提供显式迁移。数据仍归各插件的 `data/<插件ID>`。替换受管目录所有者或转移账号库不能通过普通绑定搬移历史和密钥。
+- 账本必须提供 `telemetry.ingest`、`summary`、`history`、`quota`、`export`、`restore`（均带 `telemetry.` 前缀）。迁入、补价、核账、来源查询、备份与恢复等可选能力跟随同一实现。目标缺失相应能力时没有隐式回退。
+- 宿主核对版本、游标、页链、回执与回读内容。失败保留源绑定，目标可能有未启用的暂存或完整副本。切换期间原实现继续提供读取，写入串行等待。参考[完整账本示例](../../examples/alternate-telemetry/README.md)。
+- 同一 ID 的不同程序不能直接覆盖现有文件。重新安装完全相同的文件与摘要可以修复损坏的已安装副本。卸载前先禁用外部插件并解除绑定，保留私有数据。
 
 ### 共享状态和绑定范围
 
-`capabilities` 和本机快照的 `groups` 数组提供每组的 `scope` 与 `members`。远程快照只列出公开成员，开发替换实现请以目标主机的本机清单为准。绑定任意成员会展开整组，预览中的 `bindings` 列出将写入的记录，`replaced` 列出会被覆盖的旧记录。解除绑定需匹配原实现和范围。
+以目标主机 `capabilities` 输出的 `groups`、`scope`、`members` 为准。远端快照只显示允许发布的操作。本机预览返回新 `bindings` 及会被覆盖的 `replaced`。绑定任一共享状态成员会展开整组。解除绑定需匹配原实现和范围。
 
-| 共享状态 | 绑定范围 | 同一实现必须提供的能力 |
+| 范围 | 示例 | 如何选择 |
 | --- | --- | --- |
-| 账号目录 | 全局 `global` | `account.list`、`account.get`、`account.save`、`account.remove`、`account.resolve`、`account.import` |
-| 供应商目录 | 全局 `global` | `provider.list`、`provider.get`、`provider.save`、`provider.remove`、`provider.resolve`、`provider.references`、`provider.offers`、`provider.receive`、`catalog.import` |
-| 费率表 | 全局 `global` | `pricing.list`、`pricing.save`、`pricing.quote` |
-| 采集和补传队列 | 按应用 `application` | `telemetry.sync`、`telemetry.health`、`telemetry.ack`、`telemetry.pending`、`telemetry.observe`、`telemetry.flush` |
-| 受管 CLI 的供应商选择和会话目录 | 按目标 `target` | `provider.activate`、`provider.deactivate`、`runtime.launch`、`runtime.transcripts` |
+| 全局 `global` | 账号和分配、供应商目录、费率表、模型发现、展示分组 | 清单中应用及实例为空，绑定时不传应用和实例。调用时仍可按应用筛选 |
+| 应用 `application` | `usage.collect`、`account.suggest`、`quota.targets/query`、同步和补传 | 按 `--app` 选择，使用默认实例。通用队列无需枚举所有来源应用 |
+| 目标 `target` | `instance.*`、`provider.activate/deactivate/selection/rollback`、`runtime.launch/transcripts` | 按应用和实例共同选择，既有原生配置目录不会因启用其他实现而自动易主 |
 
-全局实现的清单应省略 `apps` 和 `instances`，或将它们设为空数组。绑定时也应省略 `--app` 和 `--instance`。调用时仍可指定应用来筛选目录内容。跨应用引用检查、中心分发和模型报价始终使用各自的全局实现。
+如果旧版曾按局部范围绑定全局目录，需要在本机预演并修正整组，例如 `plugin bind account.list accounts`。核对旧记录实际归属后再确认。替换 `usage.collect` 还会执行[采集历史核对](../../plugins/sync/README.md)。当前演示中可为第三个应用单独安装[示例解析器](../../examples/sample-usage/plugin.py)，也可换用[示例分析视图](../../examples/sample-dashboard/README.md)。
 
-队列按应用定时调度，清单须明确列出 `apps` 并支持 `default` 实例。绑定队列时建议指定 `--app`。实例只能使用 `default`。按目标绑定可指定应用和实例。若实现仅声明一个应用或实例，宿主会自动补齐对应的空参数。
+### 迁移演练
 
-旧版本若曾按应用或实例绑定全局目录或计价，升级后该组会暂停调用并提示重新绑定。选择之前实际保存数据的实现，检查预览中的旧记录后再确认。下面用内置账号目录演示恢复步骤。
+先备份并确认源实现仍能读取。目标必须已经安装且禁用。以下两组命令只生成迁移计划，`DIR` 指向可信发行目录，示例以默认供应商目录及队列为源。
 
-```bash
-"$AD" plugin bind account.list accounts
-"$AD" plugin bind account.list accounts --apply
+```sh
+"$AD" plugin install "$DIR/agentdrome-providers-alt" --trust --allow account.resolve --allow account.import
+"$AD" plugin replace providers providers-alt --group providers
+"$AD" plugin install "$DIR/agentdrome-sync-alt" --trust --allow telemetry.compare --allow telemetry.ingest --allow quota.collect --allow quota.query
+"$AD" plugin replace sync sync-alt --group sync
 ```
 
+核对 `plan_sha256`、记录数和目标当前内容。在同一条 `replace` 命令上加 `--expect 计划摘要 --apply` 执行。若目标有数据，先备份，确实允许覆盖时加入 `--overwrite` 重新预演，使用这次的新摘要。反向切换也是一次从当前所有者到旧实现的迁移，应先核对切换之后的新增记录。不要直接启用旧副本。供应商目录迁移不复制账号库或 API Key，队列迁移须保留目标中心指纹、暂存批次及序号。价格表有单独的[覆盖项导入和比较流程](../../plugins/pricing/README.md)。
+
+### 套件、检查与版本
+
+在本机执行 `suite list` 和 `suite show codex`、`suite show agy`、`suite show telemetry`，查看共享依赖、可选组件、授权和绑定差异。`suite install`、`suite upgrade`、`suite remove` 先预览，再用 `--apply` 确认。安装或授权仍由本机可信入口执行。已有自选实现及其他套件引用的插件保留。
+
+`plugin doctor` 可查看冲突、缺失授权及修复建议。`plugin inspect 文件 --trust` 会执行候选清单。只有兼容的独立只读外部实现才适合通过 `plugin upgrade ID 文件 --trust` 与 `plugin rollback ID` 原位升级和回退。先核对契约、作用域、授权和预演，再用 `--apply` 确认。共享状态组使用迁移流程。
+
 ## v1 进程协议
+
+协议版本和计量数据版本分别协商。兼容旧数据的读取端在 `telemetry.ingest` 和 `telemetry.restore` 输入契约中用 `x-data-versions` 声明支持的版本。已有 v1 样本及批次的摘要不变。含 `metadata_v2`、`quote_v2` 或新版目标引用的批次需要支持 v2 的读取端，确认前原批次留在队列。核对能力可在输入契约声明 `x-review-rounds=1` 支持分段预演，最终确认必须独立重新核对。
 
 宿主为每次发现或调用启动一个进程。输入输出为 UTF-8 单行 JSON-RPC 2.0，结尾 LF，单帧含换行最多 8 MiB。插件将最后一条响应写入 stdout 并正常退出。stdout 不能放启动横幅或调试日志。宿主不把 stderr 返回给调用者。清单发现限时 5 秒，一般调用 90 秒，流式转发 600 秒。每次调用内的跨插件请求按序发送，最多 256 次回调，调用链深度上限 8，禁止循环依赖。
 
