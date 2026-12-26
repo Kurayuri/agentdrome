@@ -230,6 +230,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-mcp"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "hex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml_edit 0.22.27",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-metrics"
 version = "0.2.0"
 dependencies = [

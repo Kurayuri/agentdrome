@@ -27,6 +27,8 @@ const BUNDLED: &[&str] = &[
     "kicker",
     "lmfpd",
     "reader",
+    #[cfg(target_os = "linux")]
+    "mcp",
     "telemetry",
     "analysis",
     "display",
@@ -135,6 +137,17 @@ const ACCOUNTS: &[&str] = &[
     "assignment.history",
 ];
 
+const MCP: &[&str] = &[
+    "mcp.list",
+    "mcp.save",
+    "mcp.remove",
+    "mcp.check",
+    "mcp.status",
+    "mcp.plan",
+    "mcp.sync",
+    "mcp.rollback",
+];
+
 const CALLERS: &[&str] = &[
     "caller.list",
     "caller.save",
@@ -150,6 +163,7 @@ pub fn grants(new_home: bool) -> Grants {
         .scoped(crate::library::OPERATIONS)
         .application_group(crate::library::OPERATIONS)
         .default_application_group("reader", crate::library::OPERATIONS, "codex")
+        .own("mcp", MCP)
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
         .serialized_service("caller.check")
