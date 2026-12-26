@@ -7,11 +7,53 @@ use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 use uuid::Uuid;
 
 fn info(path: &Path) -> Result<Option<fs::Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        // Also reject reparse points on the registry and staging directories
+        // before considering files inside them.
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "账号交接不支持重解析点"
+        );
     }
+    Ok(Some(metadata))
+}
+
+#[cfg(windows)]
+fn check_unshared(file: &Path) -> Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_TYPE_DISK,
+        GetFileInformationByHandle, GetFileType,
+    };
+    // Check the type and link count on the same handle without following a
+    // new link. This is a preflight check. SQLite and the SDK reopen paths.
+    let handle = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(file)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: handle remains open for both queries and info is writable.
+    let valid = unsafe {
+        GetFileType(handle.as_raw_handle()) == FILE_TYPE_DISK
+            && GetFileInformationByHandle(handle.as_raw_handle(), &mut info) != 0
+    };
+    ensure!(
+        valid
+            && info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                == 0,
+        "账号库或文件无效"
+    );
+    ensure!(info.nNumberOfLinks == 1, "账号交接不支持共享文件");
+    Ok(())
 }
 
 fn present(file: &Path, allow_empty: bool) -> Result<bool> {
@@ -27,6 +69,8 @@ fn present(file: &Path, allow_empty: bool) -> Result<bool> {
         use std::os::unix::fs::MetadataExt;
         ensure!(metadata.nlink() == 1, "账号交接不支持共享文件");
     }
+    #[cfg(windows)]
+    check_unshared(file)?;
     Ok(true)
 }
 
