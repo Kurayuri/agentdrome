@@ -59,7 +59,8 @@ struct Launch {
 }
 
 fn application(app: &str) -> bool {
-    matches!(app, "codex" | "agy")
+    agentdrome_native_spec::lookup(app)
+        .is_some_and(|spec| spec.direct.is_some() || !spec.proxy_only.is_empty())
 }
 
 async fn route(host: &App, app: &str, generation: Option<&str>) -> Outcome<Value> {
@@ -69,8 +70,11 @@ async fn route(host: &App, app: &str, generation: Option<&str>) -> Outcome<Value
         .await?;
     if result["app"] != app
         || !matches!(
-            (app, result["protocol"].as_str()),
-            ("codex", Some("responses" | "chat" | "anthropic")) | ("agy", Some("gemini"))
+            agentdrome_native_spec::lookup(app)
+                .and_then(|spec| spec.route(result["protocol"].as_str()?)),
+            Some(
+                agentdrome_native_spec::Route::Direct(_) | agentdrome_native_spec::Route::ProxyOnly
+            )
         )
         || !result["generation"].is_string()
         || !result["provider_id"].is_string()
@@ -106,7 +110,12 @@ impl Proxy {
         let route = route(host, &app, None).await?;
         let generation = route["generation"].as_str().ok_or_else(invalid)?;
         let protocol = route["protocol"].as_str().ok_or_else(invalid)?;
-        if native && !matches!(protocol, "responses" | "gemini") {
+        if native
+            && !matches!(
+                agentdrome_native_spec::lookup(&app).and_then(|spec| spec.route(protocol)),
+                Some(agentdrome_native_spec::Route::Direct(_))
+            )
+        {
             return Err(Fault::new(
                 "unavailable",
                 "当前协议不适用于原生客户端，请用 proxy exec 启动兼容程序。",

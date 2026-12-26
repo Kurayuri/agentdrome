@@ -1,6 +1,7 @@
 //! Run one local child with a loopback credential. External commands and
 //! arguments never become part of a host RPC, audit entry, or profile.
 use super::{Client, Command, LaunchPlan, OsString, Path, Result, Value, ensure, json};
+use agentdrome_native_spec::{Route, lookup};
 use anyhow::Context;
 use serde::Deserialize;
 
@@ -51,19 +52,21 @@ impl Grant {
             values.push("127.0.0.1");
             command.env(name, values);
         }
-        let (key, base) = match self.protocol.as_str() {
-            "responses" | "chat" => ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
-            "anthropic" => ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
-            "gemini" => ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"),
-            _ => anyhow::bail!("不支持的本机代理协议"),
-        };
+        let (key, base) =
+            agentdrome_native_spec::proxy_env(&self.protocol).context("不支持的本机代理协议")?;
         command.env(key, &self.api_key).env(base, &self.base_url);
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
     fn profile(&self, cmd: &mut Command, dir: &Path) -> Result<()> {
+        use agentdrome_native_spec::Api;
         use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
+        let spec = lookup(&self.app).context("不支持的本机应用")?;
+        let Some(Route::Direct(api)) = spec.route(&self.protocol) else {
+            anyhow::bail!("当前代理协议不支持原生客户端")
+        };
+        agentdrome_platform::launch::validate_model(&self.model)?;
         let profiles = dir.join("proxy-profiles");
         let home = profiles.join(format!(
             "{}-{}-{}",
@@ -71,18 +74,19 @@ impl Grant {
         ));
         ensure_private_dir(&profiles)?;
         ensure_private_dir(&home)?;
-        match (self.app.as_str(), self.protocol.as_str()) {
-            ("codex", "responses") => {
+        super::profile::isolate(spec, cmd, &home);
+        self.apply(cmd)?;
+        match api {
+            Api::ResponsesHelper => {
                 // Use flags on this child only. Its credential is read from
                 // the environment, never from a TOML file or command line.
-                cmd.env("CODEX_HOME", &home)
-                    .args(["-c","model_provider=\"agentdrome_proxy\""])
+                cmd.args(["-c","model_provider=\"agentdrome_proxy\""])
                     .arg("-c").arg(format!(
                         "model_providers.agentdrome_proxy={{name=\"Agentdrome\",wire_api=\"responses\",base_url=\"{}\",env_key=\"AGENTDROME_PROXY_KEY\",request_max_retries=0,stream_max_retries=0}}",
                         self.base_url))
                     .arg("--model").arg(&self.model);
             }
-            ("agy", "gemini") => {
+            Api::GeminiEnvironment => {
                 let root = home.join(".gemini");
                 let cli = root.join("antigravity-cli");
                 ensure_private_dir(&root)?;
@@ -97,15 +101,8 @@ impl Grant {
                     current["modelProvider"] == "gemini" && current["model"] == self.model,
                     "独立代理配置已改变，请先核对"
                 );
-                cmd.env("HOME", &home)
-                    .env("XDG_CONFIG_HOME", home.join(".config"))
-                    .env("XDG_DATA_HOME", home.join(".local/share"))
-                    .env("XDG_STATE_HOME", home.join(".local/state"))
-                    .env("XDG_CACHE_HOME", home.join(".cache"))
-                    .env_remove("GEMINI_CLI_HOME")
-                    .env("GEMINI_MODEL", &self.model);
+                cmd.env("GEMINI_MODEL", &self.model);
             }
-            _ => anyhow::bail!("当前代理协议不支持原生客户端"),
         }
         Ok(())
     }
@@ -122,7 +119,11 @@ pub async fn run(
     let Client::Running(endpoint) = client else {
         anyhow::bail!("本机代理需要常驻服务，请先运行 agentdrome serve");
     };
-    ensure!(matches!(app, "codex" | "agy"), "请选择 codex 或 agy");
+    let spec = lookup(app).context("不支持的本机应用")?;
+    ensure!(
+        spec.direct.is_some() || !spec.proxy_only.is_empty(),
+        "此应用没有本机代理协议"
+    );
     let native = external.is_none();
     let mut params = json!({"app":app,"native":native});
     if let Some(caller) = caller {
@@ -144,16 +145,21 @@ pub async fn run(
     };
     ensure!(
         grant.app == app
+            && matches!(
+                spec.route(&grant.protocol),
+                Some(Route::Direct(_) | Route::ProxyOnly)
+            )
             && grant.api_key.starts_with("adp-")
             && grant.base_url == format!("http://127.0.0.1:{}/proxy/{app}{suffix}", endpoint.port),
         "本机代理地址或会话不匹配"
     );
-    grant.apply(&mut command)?;
     if native {
         #[cfg(target_os = "linux")]
         grant.profile(&mut command, dir)?;
         #[cfg(not(target_os = "linux"))]
         anyhow::bail!("原生代理启动仅支持 Linux");
+    } else {
+        grant.apply(&mut command)?;
     }
     command.args(args);
     #[cfg(unix)]

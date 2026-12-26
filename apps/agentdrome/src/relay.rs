@@ -1,7 +1,10 @@
 //! Device-local relay. Its short-lived credentials are scoped to one assigned
 //! provider revision and have no authority on the management API or at the hub.
-use crate::host::{App, invalid};
-use agentdrome_contracts::{Fault, Invoke, Outcome, Role};
+use crate::host::App;
+#[cfg(target_os = "linux")]
+use crate::host::invalid;
+#[cfg(target_os = "linux")]
+use agentdrome_contracts::{Fault, Outcome};
 use agentdrome_transport::Request;
 use axum::{
     body::{Body, Bytes},
@@ -18,6 +21,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::mpsc;
+#[cfg(target_os = "linux")]
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -52,7 +56,8 @@ impl StateData {
 #[derive(Default)]
 pub struct Relay(Mutex<StateData>);
 
-fn offline() -> Fault {
+#[cfg(target_os = "linux")]
+pub(crate) fn offline() -> Fault {
     Fault::new(
         "offline",
         "Start the node service and wait for current hub assignments before launching",
@@ -92,7 +97,8 @@ impl Relay {
             .then(|| b.clone())
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)
     }
-    fn lease(&self, session: &str, p: &Value) -> Outcome<String> {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn lease(&self, session: &str, p: &Value) -> Outcome<String> {
         let id = p["id"].as_str().ok_or_else(invalid)?;
         let app = p["app"].as_str().ok_or_else(invalid)?;
         let rev = p["revision"].as_u64().ok_or_else(invalid)?;
@@ -118,64 +124,6 @@ impl Relay {
             },
         );
         Ok(key)
-    }
-}
-
-impl App {
-    async fn credential(&self, app: &str, id: &str, revision: u64) -> Outcome<Value> {
-        let req = Invoke::new("provider.resolve", json!({"id":id,"revision":revision})).app(app);
-        let mut provider = self.local_service(&req).await?;
-        if provider["assigned"] == true {
-            if self.core.node.role != Role::Node {
-                return Err(offline());
-            }
-            let hub = self.network.hub().ok_or_else(offline)?;
-            let session = self.network.session_id(hub).ok_or_else(offline)?;
-            provider["api_key"] = json!(self.relay.lease(&session, &provider)?);
-        }
-        if provider["id"] != id
-            || provider["revision"] != revision
-            || provider["app"] != app
-            || !provider["api_key"].is_string()
-        {
-            return Err(Fault::new(
-                "invalid_provider",
-                "Provider unavailable for this credential request",
-            ));
-        }
-        Ok(provider)
-    }
-    pub(crate) async fn native(&self, req: &Request) -> Outcome<Value> {
-        let app = req.params["app"].as_str().ok_or_else(invalid)?;
-        if req.method == "credential" {
-            let id = req.params["id"].as_str().ok_or_else(invalid)?;
-            let rev = req.params["revision"].as_u64().ok_or_else(invalid)?;
-            return self.credential(app, id, rev).await;
-        }
-        let mut input = json!({});
-        if let Some(id) = req.params["account_id"].as_str() {
-            input["account_id"] = json!(id)
-        }
-        if let Some(id) = req.params["instance_id"].as_str() {
-            if input.get("account_id").is_some() || uuid::Uuid::parse_str(id).is_err() {
-                return Err(invalid());
-            }
-            input["instance_id"] = json!(id)
-        }
-        let mut launch = self
-            .local_service(&Invoke::new("runtime.launch", input).app(app))
-            .await?;
-        if req.params["instance_id"] != launch["instance_id"]
-            || !req.params["instance_id"].is_null() && launch["mode"] != "account"
-        {
-            return Err(invalid());
-        }
-        if launch["mode"] == "provider" {
-            let id = launch["provider_id"].as_str().ok_or_else(invalid)?;
-            let rev = launch["revision"].as_u64().ok_or_else(invalid)?;
-            launch["provider"] = self.credential(app, id, rev).await?;
-        }
-        Ok(launch)
     }
 }
 
