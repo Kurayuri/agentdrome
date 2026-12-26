@@ -150,8 +150,19 @@ fn local_private_scope_and_empty_store_require_confirmation() -> Result<()> {
     }
     assert_eq!(fs::read_dir(root)?.count(), 0);
     assert_eq!(apply(root, &empty)?["complete"], true);
+    #[cfg(not(windows))]
     assert_eq!(fs::metadata(root.join("vault.key"))?.len(), 32);
     assert_eq!(snapshot(root)?, empty);
+    #[cfg(windows)]
+    {
+        let path = root.join("vault.key");
+        assert!(fs::metadata(&path)?.len() > 32);
+        registry::vault::Vault::load(root, false)?;
+        fs::write(&path, [7u8; 32])?;
+        assert!(snapshot(root).is_err());
+        assert!(apply(root, &empty).is_err());
+        assert_eq!(fs::read(&path)?, [7u8; 32]);
+    }
     Ok(())
 }
 
@@ -472,6 +483,22 @@ fn missing_bad_or_mismatched_vault_and_unreadable_later_key_block_both_sides() -
     assert_eq!(fs::read(&key)?, b"broken");
     fs::write(&key, [7_u8; 32])?;
     invalid();
+    #[cfg(windows)]
+    {
+        // A raw 32-byte fixture only tests format rejection on Windows.
+        // A second valid envelope must load but never authenticate these rows.
+        registry::vault::Vault::load(fresh.path(), true)?;
+        let other = fs::read(fresh.path().join("vault.key"))?;
+        let db = a.join("accounts.sqlite3");
+        let before = fs::read(&db)?;
+        fs::write(&key, &other)?;
+        registry::vault::Vault::load(a, false)?;
+        assert!(resolve(a, &first["id"]).is_err());
+        assert!(resolve(a, &second["id"]).is_err());
+        invalid();
+        assert!(fs::read(&db)? == before);
+        assert_eq!(fs::read(&key)?, other);
+    }
     fs::write(&key, &bytes)?;
     assert_eq!(snapshot(a)?["migration"]["summary"]["ready"], 2);
 
