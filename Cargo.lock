@@ -392,6 +392,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-session-migration"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-platform",
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tungstenite",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-sync"
 version = "0.2.0"
 dependencies = [

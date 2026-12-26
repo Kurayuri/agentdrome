@@ -108,6 +108,8 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 若需检索本机 Codex 会话，请先阅读[会话阅读器](../../plugins/reader/README.md)的范围说明。控制台会话还需要单独的访问码。在运行控制台的节点使用 `"$AD" reader allow --minutes 15 --apply` 签发，使用结束后执行 `"$AD" reader revoke --apply`。导出的 JSON 含明文对话，请单独保护。
 
+需要保留分支关系和原始日志时，先关闭写入客户端，再按[本机离线会话迁移](../../plugins/session-migration/README.md)备份、核实和恢复。新目录中的原生客户端需要独立登录。只有在本机交互终端预演并确认 `session-resume` 才会启动选定会话。归档可能含敏感的工具输出，应按原始日志保管。
+
 ### 额度与分析
 
 ```sh

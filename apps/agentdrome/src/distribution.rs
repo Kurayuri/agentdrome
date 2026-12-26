@@ -29,6 +29,8 @@ const BUNDLED: &[&str] = &[
     "lmfpd",
     "reader",
     #[cfg(target_os = "linux")]
+    "session-migration",
+    #[cfg(target_os = "linux")]
     "mcp",
     #[cfg(target_os = "linux")]
     "resources",
@@ -192,6 +194,9 @@ const CALLERS: &[&str] = &[
 
 pub fn grants(new_home: bool) -> Grants {
     let grants = state::policy(Grants::default())
+        .scoped(crate::library::MIGRATION)
+        .application_group(crate::library::MIGRATION)
+        .default_application_group("session-migration", crate::library::MIGRATION, "codex")
         .scoped(crate::library::OPERATIONS)
         .application_group(crate::library::OPERATIONS)
         .default_application_group("reader", crate::library::OPERATIONS, "codex")

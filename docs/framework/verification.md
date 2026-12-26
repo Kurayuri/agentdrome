@@ -31,6 +31,7 @@
 | --- | --- |
 | `tests/framework/host.py` | 进程插件发现、授权、禁用与修复，组合绑定，角色变更，单写入者，预览和审计，控制台鉴权，独立密钥文件 |
 | `tests/framework/library.py`、`session_reader.py` | [会话阅读](../../plugins/reader/README.md)的本机访问边界、临时授权、撤销、检索、归档、导入导出、存储预览与用量隔离。只使用合成日志。 |
+| `tests/framework/session_migration.py`、`session_resume.py` | [离线迁移](../../plugins/session-migration/README.md)核对合成 SQLite、父子关系、项目与供应商映射、回读校验、已有目录保护、独立授权、终端互斥和重启后交互启动。客户端及 Socket 服务均为模拟。 |
 | `tests/framework/mcp.py`、`resources.py` | Linux 两款默认客户端的 MCP 和 Markdown 变更预演、手改保护、按项回退、来源核对、写入中断。未启动客户端或连接 MCP 服务。 |
 | `tests/framework/projects.py` | 全局与项目组合、授权变动、工作区目录替换、跨机引用、本机对应项、丢失回执、恢复与逐项回读 |
 | `tests/framework/simulation.py` | [离线路由比较](../../plugins/routing/SIMULATION.md)核对固定与有序插件结果、自适应额度判断、缺价项和最大请求批次。模拟不会发送模型请求或改变实际绑定。 |

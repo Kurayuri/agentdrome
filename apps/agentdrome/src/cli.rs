@@ -143,6 +143,9 @@ enum Command {
         #[command(subcommand)]
         command: crate::library::Command,
     },
+    /// Preview or explicitly resume one restored Codex conversation in this terminal
+    #[cfg(target_os = "linux")]
+    SessionResume(native::resume::Selection),
     /// Evaluate local evidence or explicitly authorize bounded Codex probes
     #[cfg(target_os = "linux")]
     Probes {
@@ -450,6 +453,13 @@ impl Cli {
                     Command::Session { command } => command.run(&client).await?,
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
                     Command::Fleet => client.rpc("fleet", json!({})).await?,
+                    #[cfg(target_os = "linux")]
+                    Command::SessionResume(selection) => {
+                        let Some(preview) = selection.run(client, &dir).await? else {
+                            return Ok(());
+                        };
+                        preview
+                    }
                     Command::Quota { command } => command.run(&client, node).await?,
                     Command::Reader { command } => {
                         ensure!(

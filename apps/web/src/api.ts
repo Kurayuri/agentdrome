@@ -146,6 +146,8 @@ export function apiClient(token: string, expire: () => void) {
     options?: { signal?: AbortSignal; localNode?: string },
   ) {
     const { app, instance, capability } = action
+    if (capability.id.startsWith('session_migration.'))
+      return Promise.reject(new ApiError('原生归档仅限本机终端。', 'forbidden'))
     if (capability.id.startsWith('sessions.'))
       return Promise.reject(new ApiError('请通过本机会话阅读器访问。', 'forbidden'))
     // A binding may change while a local form is open. Older peers reject
