@@ -138,6 +138,7 @@ pub struct Registry {
     serialized: BTreeSet<&'static str>,
     direct: BTreeSet<&'static str>,
     stateful: BTreeSet<&'static str>,
+    builtin_only: BTreeMap<&'static str, &'static str>,
     groups: Vec<Group>,
     suites: &'static [Suite],
     pub generation: u64,
@@ -218,6 +219,19 @@ impl Registry {
                     "Stateful capability families must be non-empty and disjoint",
                 ));
             }
+            if policy.builtin_only.contains_key(members[0]) {
+                // Seed a fresh family once. Never complete a pre-existing
+                // external family, or recreate a missing admission binding.
+                if config.name_conflicts.contains(*initial)
+                    || config
+                        .bindings
+                        .iter()
+                        .any(|b| members.contains(&b.capability.as_str()))
+                    || !config.initialized.insert(format!("builtin@{}", members[0]))
+                {
+                    continue;
+                }
+            }
             seeded |= config.extend_family(initial, members)?;
         }
         let mut grouped = stateful.clone();
@@ -278,6 +292,7 @@ impl Registry {
             target_owners,
             serialized: policy.serialized.clone(),
             stateful,
+            builtin_only: policy.builtin_only.clone(),
             direct: policy.direct.clone(),
             suites: policy.suites,
             groups: policy.groups.clone(),
@@ -542,7 +557,16 @@ impl Registry {
                 && p.supports(req)
                 && group.is_none_or(|g| g.incompatibility(&p.info.manifest).is_none())
         };
-        if let Some(id) = self.owner(req, group)? {
+        let owner = self.owner(req, group)?;
+        if let Some(&expected) = self.builtin_only.get(req.capability.as_str())
+            && (owner != Some(expected) || !self.plugin(expected)?.info.builtin)
+        {
+            return Err(Fault::new(
+                "unavailable",
+                "The trusted built-in owner is missing or the binding differs",
+            ));
+        }
+        if let Some(id) = owner {
             let p = self.plugin(id)?;
             if !eligible(p) {
                 return Err(Fault::new(
