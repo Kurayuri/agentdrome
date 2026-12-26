@@ -113,6 +113,19 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
          CREATE TABLE IF NOT EXISTS extra_conflicts(id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE seen(file TEXT PRIMARY KEY) WITHOUT ROWID;",
     )?;
+    // Earlier extra journals could advance extra_order but skip the matching
+    // revision when the winner's event clock went backwards. Reconsider just
+    // these cached IDs once, without resetting cursors or rescanning files.
+    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO extra_pending
+             SELECT a.id FROM extra_items a
+             JOIN extra_order o USING(id,priority,updated)
+             JOIN metering m USING(id)
+             WHERE a.payload <> m.payload AND a.at < json_extract(m.payload, '$.at');
+             PRAGMA user_version=1;",
+        )?;
+    }
     let data_version =
         |db: &Connection| db.query_row("PRAGMA data_version", [], |r| r.get::<_, u64>(0));
     let start = data_version(&tx)?;
@@ -155,7 +168,7 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM extra_pending)", [], |r| {
         r.get(0)
     })? {
-        merge(&tx, &mut deferred)?;
+        merge(&tx)?;
     }
     deferred += tx.query_row(
         "SELECT (SELECT count(*) FROM extra_files WHERE deferred=1) +
@@ -168,7 +181,7 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn merge(db: &Connection, deferred: &mut usize) -> Result<()> {
+fn merge(db: &Connection) -> Result<()> {
     // Rank by native evidence first. A newer DB row or completed message
     // disappearing does not authorize a rollback to an old archived copy.
     db.execute_batch(
@@ -195,9 +208,9 @@ fn merge(db: &Connection, deferred: &mut usize) -> Result<()> {
         let item: Usage = serde_json::from_slice(row.get_ref(0)?.as_bytes()?)?;
         batch.push(item);
         if batch.len() == 256 {
-            journal::persist(db, &mut batch, deferred)?;
+            journal::persist_ranked(db, &batch)?;
             batch.clear();
         }
     }
-    journal::persist(db, &mut batch, deferred)
+    journal::persist_ranked(db, &batch)
 }

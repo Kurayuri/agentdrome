@@ -178,7 +178,7 @@ fn refresh(
     Ok(())
 }
 
-pub(crate) fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Result<()> {
+fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Result<()> {
     // Preserve the private journal key and its existing cursor/revision for
     // upgrades. Only an opaque alias can leave the collector below.
     let mut legacy = std::collections::HashMap::new();
@@ -200,10 +200,30 @@ pub(crate) fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usi
             row.id.clone_from(id);
         }
     }
+    write_revisions(db, recent_first(records, deferred), Order::EventTime)
+}
+
+enum Order {
+    EventTime,
+    SourceRank,
+}
+
+/// The caller already checked each unique winner against the last published
+/// source rank. A completed message or corrected creation time can be earlier
+/// than the event it supersedes.
+pub(crate) fn persist_ranked(db: &Connection, winners: &[Usage]) -> Result<()> {
+    write_revisions(db, winners, Order::SourceRank)
+}
+
+fn write_revisions<'a>(
+    db: &Connection,
+    records: impl IntoIterator<Item = &'a Usage>,
+    order: Order,
+) -> Result<()> {
     let mut lookup = db.prepare("SELECT payload, revision FROM metering WHERE id=?1")?;
     let mut write =
         db.prepare("INSERT OR REPLACE INTO metering(id,payload,revision) VALUES (?1,?2,?3)")?;
-    for row in recent_first(records, deferred) {
+    for row in records {
         let mut payload = serde_json::to_string(row)?;
         let previous: Option<(String, u64)> = lookup
             .query_row([&row.id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -214,7 +234,7 @@ pub(crate) fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usi
                 let old: Usage = serde_json::from_str(&body)?;
                 // A newer copy may have moved, been archived, or become
                 // temporarily undiscoverable. Never roll a measurement back.
-                if row.at < old.at {
+                if matches!(order, Order::EventTime) && row.at < old.at {
                     continue;
                 }
                 // Upgrading the parser alone is not a reason to reprice every
