@@ -10,7 +10,7 @@ agentdrome platform --home "/absolute/path/to/state" --json
 agentdrome platform --inspect-state --json
 ```
 
-该命令仅处理本机，拒绝 `--node`。输出含操作系统、处理器架构、`compiled` 后端清单、`host` 状态和 `state` 目录选择。`compiled` 表示构建时包含相关实现，无法证明系统服务管理器已安装、客户端已登录或凭据可用。Linux 的 `private_credential_file` 表示私有密钥文件路径，当前各平台均未提供系统钥匙串后端。
+该命令仅处理本机，拒绝 `--node`。输出含操作系统、处理器架构、`compiled` 后端清单、`host` 状态和 `state` 目录选择。`compiled` 描述宿主集成的后端，无法证明系统服务管理器已安装、客户端已登录或凭据可用。Linux 的 `private_credential_file` 表示私有密钥文件路径，当前宿主均未提供系统钥匙串后端。
 
 `--home` 优先于 `AGENTDROME_HOME`，二者均优先于默认目录。路径只在本机终端显示，可能包含用户名。诊断不创建目录、不打开节点数据库、不获取主机锁、不连接服务、不运行插件。
 
@@ -27,6 +27,14 @@ Windows 和 macOS 的 `host` 为 `unsupported_platform`。即使显式指定 `--
 Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离线会话迁移、MCP、资源管理或项目配置，也不推荐两个原生客户端套件。单独运行 Codex 与 AGY 插件时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。另外五个插件在读取清单前即以 `unsupported_platform` 退出，不发布能力或申请权限。其他应用的[单应用采集器和组合版](../../plugins/usage/README.md)同样需要 Linux，在所有平台都不默认启用。
 
 原有的 `usage` 和 `usage-rescan` 仅在 Linux 声明 `runtime.transcripts` 依赖，用于发现受管目录。非 Linux 构建保留默认目录的解析代码，节点服务仍然关闭。
+
+## Windows 账号库主密钥
+
+仅 Windows 版账号插件实现了本项目账号库的 DPAPI 文件封装。诊断 CLI 不启动该插件，也不打开密钥文件。此实现不改变宿主的 `os_credential_store` 状态。macOS 的系统钥匙串仍待适配。
+
+- Windows 插件首次新建自己的账号库时，使用当前用户的 DPAPI 保护随机生成的 32 字节主密钥。仅写入带格式版本和产品用途的 `vault.key` 封装，不弹出系统认证窗口。不读取原生客户端的登录凭据。
+- 遇到旧裸文件、损坏的封装、共享的主密钥文件或 `AGENTDROME_VAULT_KEY_FILE` 外置模式，Windows 插件拒绝载入，不自动覆盖或迁移。Linux 的文件格式和外置密钥配置保持原样。
+- 使用隔离 Wine 和合成目录验证了生成、跨进程重读、损坏与不匹配的主密钥、迁移拒绝和数据保留。仍需在 Windows 实机独立验证账户与设备隔离、配置文件不可用、文件权限、停机备份与恢复。不要把复制封装文件作为跨用户迁移办法。
 
 ## 验证自己启动的子进程
 

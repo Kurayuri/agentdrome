@@ -1,5 +1,7 @@
 # 本机账号、CLI 实例与选择建议
 
+本文的节点操作面向 Linux。Windows 版账号插件的[主密钥封装](../../docs/framework/platforms.md#windows-账号库主密钥)仅通过隔离测试，Windows 和 macOS 宿主均未开放账号操作。
+
 「账号」页可按名称、应用、分组和标签筛选，进入「账号与实例」后按应用检查本机账号、配置受管启动或查看建议。账号目录默认由全局的 `accounts` 插件保管，启动配置保存在各应用自己的原生适配器中。所有操作继续使用已有账号 ID，旧版目录无需重建。
 
 已有目录可按[交接本机账号库](../../docs/framework/account-transfer.md)切换到随附的 `accounts-reauth` 并反向迁回。两个实现分别保管本机密钥。每次交接后逐个补录 API Key，原生身份继续由对应客户端核实。编辑已有账号时可用 `if_revision` 限定原修订，省略 `nodes`、`group` 和 `tags` 时保留当前范围。
