@@ -1,6 +1,10 @@
 import { record, type Fields, type Schema } from './contracts'
 
 const names: Record<string, string> = {
+  caller: '调用方 ID',
+  callers: '调用方',
+  daily_budget: 'UTC 每日尝试次数',
+  clock_skew: '时钟回退',
   group: '分组',
   tags: '标签',
   tag: '标签',

@@ -14,6 +14,7 @@ import { chromium } from 'playwright'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyProxy } from './proxy-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
+import { verifyCallers } from './callers-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
 
@@ -593,6 +594,8 @@ async function verify() {
   await verifyMaintenance({ page, hub, temp, nav, button, quick, modal, field, preview, confirm, capture })
   checkpoint('Verify explicit local proxy setup, public evidence, revocation and mobile layout')
   await verifyProxy({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
+  checkpoint('Pin local proxy callers to a provider revision, update their budget and revoke')
+  await verifyCallers({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
   await verifyLocal({
     page,

@@ -7,6 +7,8 @@ import { fieldName, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
 import { NativeLogin } from './NativeLogin'
+import { CallerFields, CallerReview } from './callers/CallerFields'
+import { callerAction, isPlan, matchesPlan, samePlan } from './callers/policy'
 import { ArchiveResult, archiveOperation, validArchive } from './LedgerBackups'
 import { MaintenanceDialog } from './ledger/MaintenanceDialog'
 import { maintenanceId } from './ledger/maintenance'
@@ -332,11 +334,19 @@ export function ActionDialog({ request, onClose }: DialogProps) {
 function CapabilityDialog({ request, onClose }: DialogProps) {
   const {
     api,
+    local,
+    actions,
     snapshot: { node },
   } = useDashboard()
   const client = useQueryClient()
   const { action, options, fixed } = request
   const { capability } = action
+  const changeCaller = ['caller.save', 'caller.revoke'].includes(capability.id)
+  const unavailableCaller =
+    changeCaller &&
+    (node.id !== local.id ||
+      action.plugin !== 'callers' ||
+      !callerAction(actions, action.app, capability.id.slice('caller.'.length)))
   const input: Request['input'] =
     request.input ?? (capability.id === 'telemetry.sync' ? { usage: true, quota: false } : undefined)
   const isRead = capability.effect === 'read'
@@ -409,15 +419,16 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (lock.current || !node.online || done || uncertain || blocked) return
+    if (lock.current || !node.online || done || uncertain || blocked || unavailableCaller) return
     setBusy(true)
     lock.current = true
     setError('')
     try {
       let response: Reply
+      let values: NonNullable<Request['input']> = {}
       if (preview && !continuing) response = await api.confirm(node.id, reply.operation_id)
       else {
-        const values = fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget))
+        values = fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget))
         if (isLogin) setLoginAccount(values.account_id)
         response = await api.invoke(node.id, action, values)
       }
@@ -427,6 +438,12 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
           : response.status !== 'preview' || !response.operation_id
       ) {
         throw new ApiError('未收到有效的操作回执。', 'invalid_response')
+      }
+      if (
+        changeCaller &&
+        (preview ? !samePlan(response.result, reply.result) : !matchesPlan(response.result, action, values))
+      ) {
+        throw new ApiError('调用方授权与提交的范围或版本不一致。', 'invalid_response')
       }
       setReply({ ...response, result: safeResult(response.result, schema, capability.output_schema) })
       if (response.status === 'ok' && !isRead) void client.invalidateQueries()
@@ -476,13 +493,17 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         <div className="modal-body">
           {capability.description && <p className="helper">{capability.description}</p>}
           {error && <Notice>{error}</Notice>}
+          {unavailableCaller && <Notice>本机调用方授权已不可用，请关闭窗口并刷新。</Notice>}
           {!reply &&
+            !unavailableCaller &&
             (fixed ? (
               isLogin && !input ? (
                 <p>获取默认客户端的登录指引。</p>
               ) : (
                 <Result value={input} schema={schema} />
               )
+            ) : capability.id === 'caller.save' ? (
+              <CallerFields app={action.app} initial={input} />
             ) : (
               fields.map(([key, field]) => {
                 const editing = Boolean(input?.id)
@@ -570,7 +591,10 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
             </div>
           )}
           {reply &&
-            (archive ? (
+            !unavailableCaller &&
+            (changeCaller && isPlan(reply.result) ? (
+              <CallerReview plan={reply.result} />
+            ) : archive ? (
               <ArchiveResult reply={reply} id={capability.id} />
             ) : capability.id === 'plugin.bind' || capability.id === 'plugin.unbind' ? (
               <BindingResult reply={reply} unbind={capability.id === 'plugin.unbind'} />
@@ -599,7 +623,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
             <button
               className="btn primary"
               type="submit"
-              disabled={busy || !node.online || !!blocked}
+              disabled={busy || !node.online || !!blocked || unavailableCaller}
               key={label}
             >
               {busy ? <LoaderCircle className="spin" size={15} /> : preview && <Check size={16} />}
