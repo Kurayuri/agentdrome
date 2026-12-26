@@ -1,0 +1,48 @@
+# 工程验收
+
+以下命令在源码仓库根目录运行。发行包提供可直接执行的宿主和插件，使用时无需编译 Rust 或运行 Node.js。Python 示例需要 Python 3。
+
+## 本地复现
+
+准备 Rust 1.90+ 和 rustfmt、Clippy，C/C++ 工具链、CMake，Python 3.10+，Node.js 22.12+ 或 24 和 npm。打包还需 GNU sha256sum 以及支持 `tarfile.data_filter` 的 Python，例如 Python 3.12。Chromium 测试需要与锁文件中 Playwright 匹配的浏览器及其系统依赖。
+
+```bash
+./scripts/framework architecture
+./scripts/framework build
+(cd apps/web && npx playwright install chromium)
+./scripts/framework test --browser
+./scripts/framework package --browser
+./scripts/framework source
+```
+
+- `architecture` 用 Cargo 元数据检查工作区依赖方向，检查协议、核心、SDK、传输源文件中的固定产品名和已知业务能力前缀。检查范围见[架构分层](architecture.md)，不能替代语义审查。
+- `build` 使用 Cargo.lock 和 package-lock.json 生成工作区所有可执行程序、完成 TypeScript 检查和生产网页构建。npm ci 会重建前端 node_modules。
+- `test` 依次执行架构检查、格式、Clippy（警告视为失败）、Rust 测试、构建、Vitest 与 Python 集成测试。加 `--browser` 后再用 Chromium 运行界面工作流。截图位于 `target/verification/web-*.png`。
+- `package` 编译 release 版并重建网页。打包时只收录宿主、随附插件、网页、使用手册和指定示例，检查手册链接与各文件校验值。随后在临时目录解压，使用其中的二进制与网页重跑集成测试。通过后才在 `dist/` 生成 tar.gz 和外部 SHA-256 校验文件。打包前仍应执行 `test`。
+- `source` 单独打包 Rust 工作区、前端、依赖锁文件、构建脚本、示例、测试与文档。源码包去掉旧脚本和仓库历史，解压后可直接在新目录执行同一组命令。离线构建仍需 Cargo 和 npm 缓存。
+- `portable` 在当前平台运行 `cargo check --workspace --all-targets`，再解析 Windows x86_64 与 macOS arm64 的依赖树，检查宿主和两个原生适配器未链接 Linux 运行库。依赖解析不等于跨平台编译或实机验证。
+- 依赖已缓存后，所有命令均可附加 `--offline` 限制 Cargo 和 npm 使用本机缓存。浏览器须事先安装。网络集成测试仍需创建回环 TCP 与 Unix 套接字。
+
+## 审查和回归范围
+
+| 入口 | 核验内容 |
+| --- | --- |
+| `tests/framework/host.py` | 进程插件发现、授权、禁用与修复，组合绑定，角色变更，单写入者，预览和审计，控制台鉴权，独立密钥文件 |
+| `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
+| `tests/framework/managed_usage.py` | 默认目录与独立账号、Gemini 供应商目录的会话合并、重复日志、增量游标及适配器恢复 |
+| `tests/framework/identity_import.py` | Auth Hub 和 Cockpit 摘要快照、过滤、待补录状态、已删除身份、拒绝详情与视图 |
+| `tests/framework/network.py` | 一中心双节点的授权、确认与账本隔离，真宿主双向 TLS、离线写入和补传、撤权、合成流响应和账本恢复 |
+| `crates/transport/src/wire/tests.rs` | 共享连接上的突发分块顺序、消费停顿、单流取消、并发控制、断线结果与帧大小限制 |
+| `tests/framework/telemetry.py` | 首次批量入账和增量复查、账本双向替换、目标回读不一致、切换期间读取、旧中心队列、历史去重和定价 |
+| `plugins/sync/tests/isolated.py` | 本机批次计量、独立进度、响应等级定价、会话与网关分账 |
+| `examples/alternate-telemetry/test_roundtrip.py` | Rust 与 Python 账本多页双向搬迁和并发写入 |
+| `apps/web/test/browser.mjs` | 在两个独立宿主上用 Chromium 实际操作节点、账号、插件、路由、网关计量以及 360px 和 390px 宽度的字段重排 |
+
+集成测试使用临时数据目录、合成凭据和本机模拟上游。无需设置真实模型密钥或登录旧服务。测试运行时不应把家目录替换为日常账号目录。测试和包内示例均不会自动导入旧工具的数据。
+
+## 上线前仍需核对
+
+1. 对照目标机器的 [Codex](../../plugins/codex/README.md) 和 [Antigravity](../../plugins/antigravity/README.md) 版本、安装路径和登录方式。测试替身只能验证协议和控制逻辑。
+2. 先备份私有状态和原生配置，使用新目录核对 [配对](quickstart.md)、路由和授权。确保 Web 入口仍只监听回环地址。跨真实网络的防火墙、连通性和长期稳定性需要按部署环境验证。
+3. [迁入账号目录](../../plugins/importer/README.md)和[历史账本](../../plugins/telemetry/README.md)时先核对只读快照、来源主机和预览统计。迁入后比对同一时区、同一数据来源的记录数和金额。
+4. 在实际客户端执行主动配额刷新、供应商切换或请求会影响当前环境，且可能产生费用。合成回包测试无法证明上游生产配额、权限和账单。

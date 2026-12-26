@@ -1,0 +1,22 @@
+[package]
+name = "agentdrome-codex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentdrome-agent-adapter.workspace = true
+anyhow.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+agentdrome-plugin-sdk.workspace = true
+agentdrome-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+semver = "1"
+tungstenite.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+agentdrome-agent-adapter = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

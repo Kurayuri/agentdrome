@@ -4,6 +4,45 @@
 
 [English](README.md) | 简体中文
 
+## 插件框架 · 0.1
+
+新版以 Rust 宿主、10 个独立进程插件和中文 Web 控制台管理 Codex 与 Antigravity。
+一台机器可以独立使用，也可以作为中心查看和操作多台在线节点。控制台使用回环地址，
+设备间通过独立的双向 TLS 连接通信。第一版面向 Linux。
+
+```bash
+./scripts/framework build
+./target/debug/agentdrome status
+./target/debug/agentdrome serve
+# 另开终端
+./target/debug/agentdrome ui
+```
+
+构建需要 Rust 1.90+、C/C++ 工具链、CMake、Python 3.10+、Node.js 22.12+ 或 24 及 npm。
+默认数据目录是 `~/.local/state/agentdrome`，可用 `--home` 指定。首次体验请先看
+[快速开始与设备配对](docs/framework/quickstart.md)。控制台链接含私有访问令牌。
+
+首次查看本地统计，在「用量与配额」分别同步 Codex 和 Antigravity，预览后确认。
+刷新只重读账本。参见[本机采集和定时更新](docs/framework/quickstart.md#第一次查看本地用量)。
+
+| 用途 | 入口 |
+| --- | --- |
+| 了解模块分工和原工具的对应关系 | [框架设计](docs/framework/architecture.md) · [领域词汇](CONTEXT.md) |
+| 自行安装或切换实现 | [插件开发与替换](docs/framework/plugins.md) · [离线配额示例](examples/sample-quota/plugin.py) |
+| 启停、登录、激活供应商 | [Codex](plugins/codex/README.md) · [Antigravity](plugins/antigravity/README.md) · [托管与转发](docs/framework/custody.md) |
+| 一次性迁入和核账 | [账号和供应商目录](plugins/importer/README.md) · [历史用量、配额与计价](plugins/telemetry/README.md) |
+| 开发、审查、测试与打包 | [工程验收](docs/framework/verification.md) · [控制台](apps/web/README.md) |
+
+新宿主独立实现，启动不会自动导入旧工具、覆盖原生授权或替换旧脚本。
+原生订阅需在节点登录，中心托管的 API Key 由网关代为请求。外部插件以当前系统用户运行，
+只安装你信任的实现。
+
+运行 `./scripts/framework source` 可在 `dist/` 生成含测试与依赖锁文件的独立源码包。
+
+## 旧版 agentctl 脚本
+
+以下说明适用于原有 Python 和 Shell 命令。新旧工具都可能操作同一原生实例，请避免同时控制。
+
 在仓库根目录运行 `./agentctl`，统一管理本机的 Codex 和 Antigravity。各级命令都支持
 `--help`，省略子命令会显示英文帮助，无需安装到 PATH。
 

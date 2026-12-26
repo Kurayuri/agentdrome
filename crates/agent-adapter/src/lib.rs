@@ -1,0 +1,108 @@
+//! Contracts shared by native agent plugins. Only Linux has a native runtime
+//! backend. Other builds publish a diagnostic without control capabilities.
+#[cfg(target_os = "linux")]
+pub mod profile;
+#[cfg(target_os = "linux")]
+pub mod provider;
+#[cfg(target_os = "linux")]
+pub mod quota;
+#[cfg(target_os = "linux")]
+pub mod runtime;
+#[cfg(target_os = "linux")]
+pub mod transcripts;
+#[cfg(any(not(target_os = "linux"), test))]
+pub mod unavailable;
+
+use agentdrome_plugin_sdk::{Capability, Effect};
+#[cfg(target_os = "linux")]
+use agentdrome_plugin_sdk::{Manifest, Visibility};
+use serde_json::{Value, json};
+
+fn runtime_schema() -> Value {
+    json!({"type":"object","required":["app","instance","target","status"]})
+}
+
+fn runtime_status() -> Capability {
+    Capability::new("runtime.status", "运行状态", Effect::Read)
+        .input(json!({"type":"object","properties":{},"additionalProperties":false}))
+        .resource("runtime")
+        .output(runtime_schema())
+}
+
+#[cfg(target_os = "linux")]
+pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
+    let empty = json!({"type":"object","properties":{},"additionalProperties":false});
+    let selector = json!({"type":"object","additionalProperties":false,"properties":{"account_id":{"type":"string","minLength":1}}});
+    let mut manifest = Manifest::new(id, name, "本机实例、原生登录诊断、供应商与配额")
+        .app(app)
+        .instance("default").instance("desktop")
+        .requires("provider.get")
+        .requires("account.get")
+        .capability(Capability::new("runtime.launch","本机 CLI 启动参数",Effect::Read)
+            .input(selector.clone()).visibility(Visibility::Private).resource("runtime")
+            .output(json!({"type":"object","required":["mode"]})))
+        .capability(Capability::new("runtime.transcripts","受管 CLI 会话根目录",Effect::Read)
+            .visibility(Visibility::Private).resource("runtime").input(empty.clone())
+            .output(json!({"type":"object","required":["roots"],"additionalProperties":false,
+                "properties":{"roots":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}}}})))
+        .capability(runtime_status())
+        .capability(Capability::new("account.status", "原生登录状态", Effect::Read)
+            .input(selector.clone()).resource("account")
+            .output(json!({"type":"object","required":["app","instance","status","source","warnings"]})))
+        .capability(Capability::new("account.login", "官方登录指引", Effect::Read)
+            .input(selector.clone()).resource("account")
+            .description("在本机交互终端完成登录，然后重新检查登录状态")
+            .output(json!({"type":"object","required":["status","command"]})))
+        .capability(Capability::new("provider.activate", "启用供应商", Effect::Write)
+            .input(json!({"type":"object","required":["provider_id"],"additionalProperties":false,
+                "properties":{"provider_id":{"type":"string","minLength":1}}}))
+            .resource("provider").description(scope)
+            .output(json!({"type":"object","required":["app","provider_id","scope","revision","status"]})))
+        .capability(Capability::new("provider.deactivate", "清除受管 CLI 选择", Effect::Write)
+            .input(empty.clone()).resource("provider")
+            .description("仅清除 default 实例的受管启动选择。下一次启动使用原生默认配置，保留账号、密钥与客户端设置。")
+            .output(json!({"type":"object","required":["app","scope","status","message"]})))
+        .capability(Capability::new("quota.collect", "刷新原生订阅配额", Effect::Refresh)
+            .input(empty.clone()).resource("quota")
+            .description("向官方客户端查询当前原生账号的配额，可能访问网络，不发送模型请求")
+            .output(json!({"type":"object","required":["id","app","provider","at","status","metrics"]})));
+    for (action, title) in [("start", "启动"), ("stop", "停止"), ("restart", "重启")] {
+        let input = if action == "stop" {
+            empty.clone()
+        } else {
+            json!({"type":"object","additionalProperties":false,
+                "properties":{"proxy":{"type":"string","title":"代理 URL"},"no_proxy":{"type":"boolean","title":"禁用代理"}}})
+        };
+        manifest = manifest.capability(
+            Capability::new(format!("runtime.{action}"), title, Effect::Write)
+                .input(input)
+                .resource("runtime")
+                .description(if action == "start" {
+                    "复用已运行的实例"
+                } else {
+                    "可能中断正在进行的任务"
+                })
+                .output(runtime_schema()),
+        );
+    }
+    manifest
+}
+
+#[cfg(target_os = "linux")]
+pub fn account(
+    app: &str,
+    instance: &str,
+    source: &str,
+    status: &str,
+    mode: &str,
+    warnings: Vec<&str>,
+) -> Value {
+    let mut value = json!({"app":app,"instance":instance,"source":source,"status":status,"mode":mode,"warnings":warnings});
+    if matches!(status, "authenticated" | "signed_out") {
+        value["authenticated"] = json!(status == "authenticated");
+    }
+    value
+}
+
+#[cfg(feature = "test-support")]
+pub mod testing;

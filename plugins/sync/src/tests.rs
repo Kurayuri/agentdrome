@@ -1,0 +1,447 @@
+use super::*;
+use agentdrome_plugin_sdk::Role;
+use tempfile::tempdir;
+
+fn target(app: &str, role: Role) -> Call {
+    Call {
+        capability: "telemetry.sync".to_owned(),
+        node: "node".into(),
+        app: app.into(),
+        instance: "default".into(),
+        input: json!({}),
+        phase: Phase::Apply,
+        preview: None,
+        hub_id: Some("hub-1".to_string()),
+        role,
+    }
+}
+
+fn page(app: &str, n: u64, more: bool) -> Value {
+    json!({"records":[{"id":format!("s:{n}"),"app":app,"provider":"native","model":"m","at":n,
+        "input":71,"output":9,"source":"session"}],"cursor":format!("batch-{n}"),"has_more":more})
+}
+
+fn quota(app: &str, id: &str) -> Value {
+    json!({"id":id,"app":app,"at":1430,"provider":"n","status":"ok","metrics":[{"key":"week","label":"Weekly","percent":12.5}]})
+}
+
+fn ack() -> Value {
+    json!({"inserted":1,"duplicates":0,"conflicts":0,"updated":0})
+}
+
+#[test]
+fn no_side_effects_on_preview_and_no_remote_queue_on_standalone() {
+    let dir = tempdir().unwrap();
+    let mut call = target("codex", Role::Standalone);
+    call.phase = Phase::Preview;
+    let mut ctx = Context::for_test(dir.path());
+    assert_eq!(handle(&mut ctx, &call).unwrap()["quota"], true);
+    assert!(!dir.path().join("delivery.db").exists());
+    call.phase = Phase::Apply;
+    let mut q = Queue::open(dir.path(), &call).unwrap();
+    let result = collect::sync(&mut q, true, false, |method, input| {
+        Ok(match method {
+            "usage.collect" => page("codex", 1, false),
+            "pricing.quote" => input,
+            "telemetry.ingest" => ack(),
+            _ => panic!("unexpected call {method}"),
+        })
+    })
+    .unwrap();
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["pending"], 0);
+    assert_eq!(q.state("usage").unwrap().0.as_deref(), Some("batch-1"));
+    assert!(q.health().unwrap()["last_success"].is_number());
+}
+
+#[test]
+fn offline_replay_and_ack_are_per_app_per_lane_and_in_order() {
+    let dir = tempdir().unwrap();
+    let node = target("codex", Role::Node);
+    let mut q = Queue::open(dir.path(), &node).unwrap();
+    let result = collect::sync(&mut q, true, true, |method, input| {
+        Ok(match method {
+            "usage.collect" => {
+                if input["cursor"].is_null() {
+                    page("codex", 1, true)
+                } else {
+                    page("codex", 2, false)
+                }
+            }
+            "pricing.quote" => input,
+            "quota.collect" => quota("codex", "q1"),
+            "telemetry.ingest" => ack(),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(result["pending"], 3);
+    let first = q.pending("usage").unwrap();
+    let digest = first["digest"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(
+        q.ack("usage", first["id"].as_i64().unwrap() + 1, digest, true)
+            .is_err()
+    );
+    drop(q);
+    let q = Queue::open(dir.path(), &node).unwrap();
+    assert_eq!(first, q.pending("usage").unwrap());
+    let other = Queue::open(dir.path(), &target("agy", Role::Node)).unwrap();
+    assert_eq!(other.count().unwrap(), 0);
+    let quota_head = q.pending("quota").unwrap();
+    let quota_id = quota_head["id"].as_i64().unwrap();
+    let quota_digest = quota_head["digest"].as_str().unwrap();
+    assert!(other.ack("quota", quota_id, quota_digest, true).is_err());
+    assert!(q.ack("quota", quota_id, digest, true).is_err());
+    q.ack("quota", quota_id, quota_digest, true).unwrap();
+    assert!(q.ack("quota", quota_id, quota_digest, true).is_err());
+    assert_eq!(q.count().unwrap(), 2);
+    let id = first["id"].as_i64().unwrap();
+    q.ack("usage", id, digest, false).unwrap();
+    assert_eq!(q.count().unwrap(), 2);
+    q.ack("usage", id, digest, true).unwrap();
+    let last = q.pending("usage").unwrap();
+    assert_eq!(last["batch"]["records"][0]["id"], "s:2");
+    q.ack(
+        "usage",
+        last["id"].as_i64().unwrap(),
+        last["digest"].as_str().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(q.pending("usage").unwrap(), json!({"id":null}));
+}
+
+#[test]
+fn local_rejection_does_not_commit_cursor_or_regenerate_quota() {
+    let dir = tempdir().unwrap();
+    let node = target("agy", Role::Node);
+    let mut q = Queue::open(dir.path(), &node).unwrap();
+    let result = collect::sync(&mut q, true, true, |method, input| {
+        Ok(match method {
+            "usage.collect" => page("agy", 1, false),
+            "pricing.quote" => input,
+            "quota.collect" => quota("agy", "original"),
+            "telemetry.ingest" => json!({"inserted":0,"duplicates":0,"conflicts":0,"updated":0}),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(result["status"], "failed");
+    assert!(q.state("usage").unwrap().0.is_none());
+    assert_eq!(q.count().unwrap(), 0);
+    drop(q);
+    let mut q = Queue::open(dir.path(), &node).unwrap();
+    let result = collect::sync(&mut q, true, true, |method, _| {
+        assert_eq!(method, "telemetry.ingest");
+        Ok(json!({"duplicates":1,"inserted":0,"updated":0,"conflicts":0}))
+    })
+    .unwrap();
+    assert_eq!(result["pending"], 2);
+    assert_eq!(
+        q.pending("quota").unwrap()["batch"]["observations"][0]["id"],
+        "original"
+    );
+    assert_eq!(q.state("usage").unwrap().0.as_deref(), Some("batch-1"));
+    assert!(q.health().unwrap()["last_error"].is_null());
+}
+
+#[test]
+fn conflicting_usage_is_visible_and_the_exact_batch_is_retained() {
+    let dir = tempdir().unwrap();
+    let mut q = Queue::open(dir.path(), &target("codex", Role::Node)).unwrap();
+    let r = collect::sync(&mut q, true, false, |method, input| {
+        Ok(match method {
+            "usage.collect" => page("codex", 3, false),
+            "pricing.quote" => input,
+            "telemetry.ingest" => json!({"inserted":0,"updated":0,"duplicates":0,"conflicts":1}),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(r["status"], "failed");
+    assert_eq!(r["usage"]["conflicts"], 1);
+    assert_eq!(r["pending"], 0);
+    let (cursor, staged) = q.state("usage").unwrap();
+    assert!(cursor.is_none());
+    assert_eq!(staged.unwrap().batch["records"][0]["id"], "s:3");
+    assert_eq!(
+        q.health().unwrap()["usage"]["last_error"],
+        "usage_ingest_conflict"
+    );
+}
+
+#[test]
+fn usage_is_bounded_and_quota_failure_does_not_block_it() {
+    let dir = tempdir().unwrap();
+    let mut q = Queue::open(dir.path(), &target("codex", Role::Node)).unwrap();
+    let mut n = 0;
+    let result = collect::sync(&mut q, true, true, |method, input| {
+        Ok(match method {
+            "usage.collect" => {
+                n += 1;
+                page("codex", n, true)
+            }
+            "pricing.quote" => input,
+            "quota.collect" => anyhow::bail!("SENSITIVE_DETAIL"),
+            "telemetry.ingest" => ack(),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(result["status"], "partial");
+    assert_eq!(result["usage"]["has_more"], true);
+    assert_eq!(n as usize, collect::MAX_PAGES);
+    assert_eq!(result["pending"], collect::MAX_PAGES);
+    assert!(3 * n + 2 <= 256);
+    assert_eq!(q.health().unwrap()["usage"]["has_more"], true);
+    assert!(!result.to_string().contains("SENSITIVE_DETAIL"));
+    assert_eq!(q.health().unwrap()["last_error"], "quota_unavailable");
+}
+
+#[test]
+fn only_acknowledged_usage_advances_the_progress_indicator() {
+    let dir = tempdir().unwrap();
+    let setup = target("codex", Role::Standalone);
+    let mut q = Queue::open(dir.path(), &setup).unwrap();
+    collect::sync(&mut q, false, true, |method, _| match method {
+        "quota.collect" => Ok(quota("codex", "test")),
+        "telemetry.ingest" => Ok(ack()),
+        _ => panic!("usage not requested"),
+    })
+    .unwrap();
+    let health = q.health().unwrap();
+    assert!(health["last_success"].is_number());
+    assert_eq!(health["usage"], json!({}));
+    let mut i = 0;
+    let r = collect::sync(&mut q, true, false, |method, input| match method {
+        "usage.collect" => {
+            i += 1;
+            let mut p = page("codex", i, i == 1);
+            p["remaining"] = json!(2 - i);
+            p["deferred"] = json!(1);
+            Ok(p)
+        }
+        "pricing.quote" => Ok(input),
+        "telemetry.ingest" if i == 1 => Ok(ack()),
+        "telemetry.ingest" => anyhow::bail!("unconfirmed"),
+        _ => panic!(),
+    })
+    .unwrap();
+    assert_eq!(r["status"], "partial");
+    assert_eq!(r["usage"]["remaining"], 1);
+    drop(q);
+    let mut q = Queue::open(dir.path(), &setup).unwrap();
+    let u = &q.health().unwrap()["usage"];
+    assert!(u["last_success"].is_number());
+    assert_eq!(u["last_error"], "usage_ingest_failed");
+    assert_eq!(u["remaining"], 1);
+    assert_eq!(u["has_more"], true);
+    assert_eq!(u["deferred"], 1);
+    collect::sync(&mut q, true, false, |method, _| {
+        assert_eq!(method, "telemetry.ingest");
+        Ok(ack())
+    })
+    .unwrap();
+    let u = &q.health().unwrap()["usage"];
+    assert!(u["last_error"].is_null());
+    assert_eq!(u["has_more"], false);
+    assert_eq!(u["remaining"], 0);
+    assert_eq!(u["deferred"], 1);
+}
+
+#[test]
+fn an_old_queue_can_be_read_without_migration_and_resume_its_staged_batch() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("delivery.db");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE lanes(node TEXT,app TEXT,lane TEXT,cursor TEXT,staged TEXT,
+        last_success INTEGER,last_error TEXT,checked INTEGER,PRIMARY KEY(node,app,lane));
+        CREATE TABLE outbox(id INTEGER PRIMARY KEY,node TEXT,app TEXT,lane TEXT,body TEXT,hub_id TEXT);",
+    )
+    .unwrap();
+    // The 0.1.0 commit compares the original serialized attempt exactly.
+    let body = r#"{"cursor":"page2","batch":{"records":[]},"count":0,"more":false,"deferred":0}"#;
+    db.execute(
+        "INSERT INTO lanes VALUES ('node','codex','usage','page1',?1,123,NULL,123)",
+        [body],
+    )
+    .unwrap();
+    let mut setup = target("codex", Role::Standalone);
+    setup.phase = Phase::Query;
+    let q = Queue::open(dir.path(), &setup).unwrap();
+    let status = q.health().unwrap();
+    assert_eq!(status["usage"]["last_success"], 123);
+    assert!(status["usage"]["has_more"].is_null());
+    assert!(db.prepare("SELECT * FROM usage_progress").is_err());
+    drop(q);
+    setup.phase = Phase::Apply;
+    let mut q = Queue::open(dir.path(), &setup).unwrap();
+    collect::sync(&mut q, true, false, |method, _| {
+        assert_eq!(method, "telemetry.ingest");
+        Ok(json!({"inserted":0,"duplicates":0,"updated":0,"conflicts":0}))
+    })
+    .unwrap();
+    assert_eq!(q.state("usage").unwrap().0.as_deref(), Some("page2"));
+    assert_eq!(q.health().unwrap()["usage"]["has_more"], false);
+    db.execute("UPDATE lanes SET cursor='page3'", []).unwrap();
+    assert!(q.health().unwrap()["usage"]["has_more"].is_null());
+}
+
+#[test]
+fn re_pairing_does_not_redirect_pending_or_interrupted_uploads() {
+    let dir = tempdir().unwrap();
+    let original = target("codex", Role::Node);
+    let mut replacement = original.clone();
+    replacement.hub_id = Some("hub-2".into());
+    let mut first = Queue::open(dir.path(), &original).unwrap();
+    let collected = collect::sync(&mut first, true, true, |method, input| {
+        Ok(match method {
+            "usage.collect" => page("codex", 1, false),
+            "pricing.quote" => input,
+            "quota.collect" => quota("codex", "old"),
+            "telemetry.ingest" if input["records"].is_array() => ack(),
+            "telemetry.ingest" => anyhow::bail!("interrupted"),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(collected["status"], "partial");
+    let old = first.pending("usage").unwrap();
+    drop(first);
+    let mut second = Queue::open(dir.path(), &replacement).unwrap();
+    collect::sync(&mut second, false, true, |method, _| {
+        assert_eq!(method, "telemetry.ingest");
+        Ok(ack())
+    })
+    .unwrap();
+    assert_eq!(second.health().unwrap()["paused"], 2);
+    assert_eq!(
+        second.health().unwrap()["last_error"],
+        "hub_binding_changed"
+    );
+    assert_eq!(second.pending("usage").unwrap()["id"], Value::Null);
+    assert_eq!(second.pending("quota").unwrap()["id"], Value::Null);
+    assert!(
+        second
+            .ack(
+                "usage",
+                old["id"].as_i64().unwrap(),
+                old["digest"].as_str().unwrap(),
+                true
+            )
+            .is_err()
+    );
+    collect::sync(&mut second, true, false, |method, input| {
+        Ok(match method {
+            "usage.collect" => page("codex", 2, false),
+            "pricing.quote" => input,
+            "telemetry.ingest" => ack(),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    let new = second.pending("usage").unwrap();
+    assert_eq!(new["batch"]["records"][0]["id"], "s:2");
+    let id = new["id"].as_i64().unwrap();
+    assert!(
+        second
+            .ack("usage", id, old["digest"].as_str().unwrap(), true)
+            .is_err()
+    );
+    second
+        .ack("usage", id, new["digest"].as_str().unwrap(), true)
+        .unwrap();
+    assert_eq!(second.count().unwrap(), 2);
+    drop(second);
+    let again = Queue::open(dir.path(), &original).unwrap();
+    assert_eq!(again.pending("usage").unwrap(), old);
+    assert_eq!(
+        again.pending("quota").unwrap()["batch"]["observations"][0]["id"],
+        "old"
+    );
+    assert_eq!(again.health().unwrap()["paused"], 0);
+}
+
+#[test]
+fn no_binding_means_local_only_even_when_paired_later() {
+    let dir = tempdir().unwrap();
+    let mut unbound = target("codex", Role::Node);
+    unbound.hub_id = None;
+    let mut q = Queue::open(dir.path(), &unbound).unwrap();
+    let local = collect::sync(&mut q, true, false, |method, input| {
+        Ok(match method {
+            "usage.collect" => page("codex", 1, false),
+            "pricing.quote" => input,
+            "telemetry.ingest" => ack(),
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(local["status"], "ok");
+    assert_eq!(local["pending"], 0);
+    assert_eq!(q.state("usage").unwrap().0.as_deref(), Some("batch-1"));
+    let paired = Queue::open(dir.path(), &target("codex", Role::Node)).unwrap();
+    assert_eq!(paired.pending("usage").unwrap(), json!({"id":null}));
+}
+
+#[test]
+fn old_unbound_outbox_is_never_adopted_implicitly() {
+    let dir = tempdir().unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("delivery.db")).unwrap();
+    db.execute_batch("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, node TEXT NOT NULL, app TEXT NOT NULL, lane TEXT NOT NULL, body TEXT NOT NULL);
+        INSERT INTO outbox(node,app,lane,body) VALUES ('node','codex','usage','{}');").unwrap();
+    drop(db);
+    let mut call = target("codex", Role::Node);
+    for phase in [Phase::Query, Phase::Apply] {
+        call.phase = phase;
+        let q = Queue::open(dir.path(), &call).unwrap();
+        assert_eq!(q.count().unwrap(), 1);
+        assert_eq!(q.pending("usage").unwrap(), json!({"id":null}));
+    }
+}
+
+#[test]
+fn only_hub_observations_enter_the_measured_channel() {
+    let dir = tempdir().unwrap();
+    let mut req = target("codex", Role::Hub);
+    req.capability = "telemetry.observe".into();
+    req.input = json!({"record":{"id":"gateway:r","app":"codex","model":"demo","provider":"p",
+        "source":"gateway","at":100,"input":10,"output":2,"tier":"priority",
+        "tier_source":"response","first_token_ms":0,"status_code":200}});
+    let mut calls = vec![];
+    let reply = gateway::deliver(dir.path(), &req, |name, mut input| {
+        calls.push(name.to_owned());
+        match name {
+            "pricing.quote" => {
+                input["records"][0]["cost_usd"] = json!("0.001");
+                input["records"][0]["cost_kind"] = json!("estimate");
+                Ok(input)
+            }
+            "telemetry.ingest" => {
+                assert_eq!(input["records"][0]["cost_usd"], "0.001");
+                assert_eq!(input["records"][0]["tier_source"], "response");
+                assert_eq!(input["records"][0]["first_token_ms"], 0);
+                Ok(ack())
+            }
+            _ => panic!(),
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, ["pricing.quote", "telemetry.ingest"]);
+    assert_eq!(reply["inserted"], 1);
+    gateway::deliver(dir.path(), &req, |name, input| {
+        if name == "pricing.quote" {
+            anyhow::bail!("catalog unavailable")
+        }
+        assert_eq!(input["records"][0]["cost_kind"], "unknown");
+        Ok(ack())
+    })
+    .unwrap();
+    req.role = Role::Node;
+    assert!(gateway::deliver(dir.path(), &req, |_, _| panic!()).is_err());
+    req.role = Role::Hub;
+    req.input["record"]["source"] = json!("codex_session");
+    assert!(gateway::deliver(dir.path(), &req, |_, _| panic!()).is_err());
+}

@@ -1,0 +1,210 @@
+export type Fields = Record<string, unknown>
+
+export interface Schema {
+  type?: string
+  title?: string
+  description?: string
+  properties?: Record<string, Schema>
+  items?: Schema
+  required?: string[]
+  enum?: (string | number | boolean)[]
+  default?: unknown
+  format?: string
+  writeOnly?: boolean
+  minimum?: number
+  maximum?: number
+  minLength?: number
+  maxLength?: number
+}
+
+export interface Host {
+  id: string
+  name: string
+  role: 'standalone' | 'hub' | 'node'
+  online: boolean
+  last_seen: number
+}
+
+export interface Capability {
+  id: string
+  title: string
+  description: string
+  version: number
+  effect: 'read' | 'write' | 'refresh'
+  visibility: 'public' | 'local' | 'private'
+  resource: string
+  input_schema: Schema
+  output_schema: Schema
+  presentation: string
+}
+
+export interface Plugin {
+  manifest: {
+    id: string
+    name: string
+    version: string
+    protocol: number
+    description: string
+    apps: string[]
+    instances: string[]
+    capabilities: Capability[]
+    requires: string[]
+    permissions: string[]
+  }
+  enabled: boolean
+  grants?: string[]
+  missing_grants?: string[]
+  status: 'ready' | 'disabled' | 'failed' | 'pending'
+  error?: string
+  builtin: boolean
+}
+
+export interface Binding {
+  capability: string
+  plugin: string
+  app: string
+  instance: string
+}
+
+export interface BindingGroup {
+  scope: 'global' | 'application' | 'target'
+  members: string[]
+}
+
+export interface Snapshot {
+  node: Host
+  nodes: Host[]
+  plugins: Plugin[]
+  bindings: Binding[]
+  groups?: BindingGroup[]
+}
+
+export interface Audit {
+  id: string
+  at: number
+  capability: string
+  app: string
+  instance: string
+  plugin: string
+  status: string
+  message: string
+}
+
+export interface Action {
+  group?: BindingGroup
+  capability: Capability
+  app: string
+  instance: string
+  plugin: string
+}
+
+export type Reply =
+  | { status: 'ok'; result: unknown }
+  | { status: 'preview'; result: unknown; operation_id: string }
+
+export type Option = { label: string; value: string; app?: string; kind?: string }
+
+export interface Request {
+  action: Action
+  input?: Fields
+  title?: string
+  options?: Record<string, Option[]>
+  fixed?: boolean
+}
+
+export const appName = (id: string) => (id === 'agy' ? 'Antigravity' : id === 'codex' ? 'Codex' : id)
+export const roleName = (role: Host['role']) => ({ standalone: '单机', hub: '中心', node: '节点' })[role]
+export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
+  [appName(app), instance && instance !== 'default' ? instance : ''].filter(Boolean).join(' · ')
+
+export function visible(cap: Capability, local: boolean) {
+  return cap.visibility === 'public' || (cap.visibility === 'local' && local)
+}
+
+export function actionKey(action: Action) {
+  return JSON.stringify([action.capability.id, action.app, action.instance])
+}
+
+// The host chooses group membership. Older snapshots leave bindings independent.
+export const bindingGroup = (snapshot: Snapshot, id: string) =>
+  snapshot.groups?.find((g) => g.members.includes(id))
+
+export function bindingFor({ capability, plugin, app, instance, group }: Action): Binding {
+  const global = group?.scope === 'global'
+  return { capability: capability.id, plugin, app: global ? '' : app, instance: global ? '' : instance }
+}
+
+function choose(options: Action[], bindings: Binding[]) {
+  const { capability, app, instance, group } = options[0]
+  const family = bindings.filter((b) =>
+    group ? group.members.includes(b.capability) : b.capability === capability.id,
+  )
+  // An old per-app binding must be repaired before a global store can serve
+  // reads. Do not direct a form to a different implementation in the meantime.
+  if (group?.scope === 'global' && family.some((b) => b.app || b.instance)) return
+  const matches = family.filter((b) => !b.app || b.app === app)
+  if (group?.scope === 'application' && matches.some((b) => b.instance && b.instance !== 'default')) return
+  const ordered = matches
+    .filter((b) => !b.instance || b.instance === instance)
+    .sort((a, b) => specificity(b) - specificity(a))
+  const best = ordered[0]
+  if (!best) return options.length === 1 ? options[0] : undefined
+  if (ordered.some((b) => specificity(b) === specificity(best) && b.plugin !== best.plugin)) return
+  return options.find((a) => a.plugin === best.plugin)
+}
+
+// Bindings select an implementation, never a different contract. A conflict is
+// resolved by the operator, never by picking the first plugin returned.
+export function discover(snapshot: Snapshot, local: boolean) {
+  const targets = new Map<string, Action>()
+  const ready = snapshot.plugins.filter(
+    (p) => p.enabled && p.status === 'ready' && p.manifest.protocol === 1,
+  )
+  for (const { manifest } of ready) {
+    for (const capability of manifest.capabilities) {
+      if (!visible(capability, local) || capability.version !== 1) continue
+      const group = bindingGroup(snapshot, capability.id)
+      const apps = manifest.apps.length ? manifest.apps : ['']
+      const instances = manifest.instances.length ? manifest.instances : ['default']
+      for (const app of apps) {
+        for (const instance of instances) {
+          if (group?.scope === 'application' && (!app || instance !== 'default')) continue
+          const action = { capability, plugin: manifest.id, app, instance, group }
+          targets.set(actionKey(action), action)
+        }
+      }
+    }
+  }
+  const actions: Action[] = []
+  const conflicts: Action[][] = []
+  const alternatives: Action[][] = []
+  for (const { capability, app, instance, group } of targets.values()) {
+    const options = ready.flatMap(({ manifest }) => {
+      if (app && manifest.apps.length && !manifest.apps.includes(app)) return []
+      if (manifest.instances.length && !manifest.instances.includes(instance)) return []
+      const offered = manifest.capabilities.find(
+        (c) => c.id === capability.id && c.version === 1 && visible(c, local),
+      )
+      return offered ? [{ capability: offered, plugin: manifest.id, app, instance, group }] : []
+    })
+    const selected = choose(options, snapshot.bindings)
+    if (selected) {
+      actions.push(selected)
+      if (options.length > 1) alternatives.push(options.filter((a) => a.plugin !== selected.plugin))
+    } else conflicts.push(options)
+  }
+  return { actions, conflicts, alternatives }
+}
+
+function specificity(binding: Binding) {
+  return Number(!!binding.app) * 2 + Number(!!binding.instance)
+}
+
+export function findAction(actions: Action[], id: string, app = '', instance = 'default') {
+  const candidates = actions.filter((a) => a.capability.id === id && a.instance === instance)
+  return candidates.find((a) => a.app === app) ?? candidates.find((a) => !a.app)
+}
+
+export function record(value: unknown): value is Fields {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}

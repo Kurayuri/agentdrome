@@ -1,0 +1,155 @@
+//! One invocation per process. Stderr is never forwarded to the public API.
+use crate::{internal_error, storage::private_dir};
+use agentdrome_contracts::{Call, Fault, MAX_FRAME, Manifest, Outcome};
+use serde_json::{Value, json};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdin, ChildStdout, Command},
+    time::timeout,
+};
+
+pub(crate) struct Process {
+    child: tokio::process::Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+fn wire() -> Fault {
+    Fault::new(
+        "plugin_protocol",
+        "Plugin returned an invalid or incomplete JSON-RPC frame",
+    )
+}
+impl Process {
+    pub fn spawn(exe: &Path, home: &Path, plugin: &str, extra_env: &[&str]) -> Outcome<Self> {
+        let dir = home.join("data").join(plugin);
+        private_dir(&dir).map_err(internal_error)?;
+        let mut command = Command::new(exe);
+        // Never inherit admin/CI tokens, ambient provider keys, or unrelated secrets.
+        command.env_clear();
+        for key in [
+            "HOME",
+            "PATH",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "DISPLAY",
+            "XAUTHORITY",
+            "WAYLAND_DISPLAY",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_CURRENT_DESKTOP",
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "TMPDIR",
+            "SystemRoot",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "APPDATA",
+            "PATHEXT",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+        ]
+        .into_iter()
+        .chain(extra_env.iter().copied())
+        {
+            if let Some(val) = std::env::var_os(key) {
+                command.env(key, val);
+            }
+        }
+        let mut child = command
+            .env("AGENTDROME_HOME", home)
+            .env("AGENTDROME_PLUGIN_DATA", &dir)
+            .env(
+                "AGENTDROME_HOST",
+                std::env::current_exe().map_err(internal_error)?,
+            )
+            .current_dir(&dir)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Fault::new("plugin_unavailable", "Cannot start plugin executable"))?;
+        Ok(Self {
+            input: child.stdin.take().ok_or_else(wire)?,
+            output: BufReader::new(child.stdout.take().ok_or_else(wire)?),
+            child,
+        })
+    }
+    pub async fn send(&mut self, value: Value) -> Outcome<()> {
+        let mut data = serde_json::to_vec(&value).map_err(|_| wire())?;
+        if data.len() >= MAX_FRAME {
+            return Err(Fault::new("size_limit", "Plugin frame exceeds limit"));
+        }
+        data.push(b'\n');
+        self.input.write_all(&data).await.map_err(|_| wire())
+    }
+    pub async fn recv(&mut self) -> Outcome<Value> {
+        let mut data = Vec::new();
+        (&mut self.output)
+            .take(MAX_FRAME as u64 + 1)
+            .read_until(b'\n', &mut data)
+            .await
+            .map_err(|_| wire())?;
+        if data.len() > MAX_FRAME || data.last() != Some(&b'\n') {
+            return Err(wire());
+        }
+        let v: Value = serde_json::from_slice(&data).map_err(|_| wire())?;
+        if v["jsonrpc"] != "2.0" {
+            return Err(wire());
+        }
+        Ok(v)
+    }
+    pub async fn invoke(&mut self, call: &Call) -> Outcome<()> {
+        self.send(json!({"jsonrpc":"2.0","method":"invoke","params":call,"id":1}))
+            .await
+    }
+    pub async fn finish(mut self, frame: Value) -> Outcome<Value> {
+        drop(self.input);
+        let status = self.child.wait().await.map_err(|_| wire())?;
+        if !status.success()
+            || frame["id"] != 1
+            || frame.get("method").is_some()
+            || frame.get("error").is_some() == frame.get("result").is_some()
+        {
+            return Err(wire());
+        }
+        if let Some(msg) = frame.get("error") {
+            let text = msg["message"].as_str().unwrap_or("Plugin refused request");
+            return Err(Fault::new(
+                "plugin_error",
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(384)
+                    .collect::<String>(),
+            ));
+        }
+        Ok(frame["result"].clone())
+    }
+}
+
+pub async fn describe(exe: &Path, home: &Path) -> Outcome<Manifest> {
+    timeout(Duration::from_secs(5), async {
+        let mut p = Process::spawn(exe, home, "_discovery", &[])?;
+        p.send(json!({"jsonrpc":"2.0","method":"manifest","params":{},"id":1}))
+            .await?;
+        let msg = p.recv().await?;
+        serde_json::from_value(p.finish(msg).await?).map_err(|_| wire())
+    })
+    .await
+    .map_err(|_| Fault::new("plugin_timeout", "Plugin discovery timed out"))?
+}

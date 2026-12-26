@@ -1,0 +1,402 @@
+//! Local authority for one Agentdrome home. The process lock, mutation gate
+//! and pinned plugin selection are shared by all frontends and transports.
+mod execute;
+mod policy;
+mod process;
+mod registry;
+mod storage;
+mod transfer;
+pub use transfer::Transfer;
+
+use agentdrome_contracts::*;
+use execute::Executor;
+pub use execute::Stream;
+pub use policy::Grants;
+use registry::{Registry, bad};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+pub use storage::{HostBusy, Store, private_dir, write_private};
+use tokio::sync::{Mutex, RwLock, Semaphore, broadcast};
+use uuid::Uuid;
+
+fn internal_error(_: impl std::fmt::Display) -> Fault {
+    Fault::new("storage_error", "Host could not access its private state")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Cli,
+    Local,
+    Remote,
+}
+
+struct Pending {
+    request: Invoke,
+    preview: Value,
+    plugin: String,
+    generation: u64,
+    from: Origin,
+    expires: Instant,
+    bytes: usize,
+    trace: String,
+}
+
+pub struct Core {
+    pub node: Node,
+    hub_id: OnceLock<String>,
+    store: Store,
+    registry: RwLock<Registry>,
+    pending: Mutex<HashMap<String, Pending>>,
+    mutation: Mutex<()>,
+    permits: Semaphore,
+    events: broadcast::Sender<Audit>,
+    grants: Grants,
+}
+
+impl Core {
+    pub async fn open(
+        store: Store,
+        node: Node,
+        bundled: Vec<(String, PathBuf)>,
+        grants: Grants,
+    ) -> anyhow::Result<Arc<Self>> {
+        let registry = Registry::load(&store, bundled, &grants).await?;
+        store.set("identity", &node)?;
+        Ok(Arc::new(Self {
+            node,
+            hub_id: OnceLock::new(),
+            store,
+            registry: RwLock::new(registry),
+            pending: Mutex::new(HashMap::new()),
+            mutation: Mutex::new(()),
+            permits: Semaphore::new(32),
+            events: broadcast::channel(128).0,
+            grants,
+        }))
+    }
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+    pub fn pin_hub(&self, identity: String) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.node.role == Role::Node && !identity.is_empty(),
+            "invalid hub identity"
+        );
+        self.hub_id
+            .set(identity)
+            .map_err(|_| anyhow::anyhow!("already pinned to a hub"))
+    }
+    pub async fn expire_previews(&self) {
+        self.pending
+            .lock()
+            .await
+            .retain(|_, p| p.expires > Instant::now());
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Audit> {
+        self.events.subscribe()
+    }
+    pub async fn snapshot(&self, nodes: Vec<Node>) -> Snapshot {
+        let mut node = self.node.clone();
+        node.last_seen = now();
+        self.registry.read().await.snapshot(node, nodes)
+    }
+    pub async fn generation(&self) -> u64 {
+        self.registry.read().await.generation
+    }
+    /// Discover the explicit application targets of one scheduled capability.
+    /// A wildcard plugin can still be invoked directly by callers.
+    pub async fn applications(&self, capability: &str) -> std::collections::BTreeSet<String> {
+        let registry = self.registry.read().await;
+        registry
+            .plugins
+            .values()
+            .filter(|p| p.info.status == "ready" && p.info.manifest.find(capability).is_some())
+            .flat_map(|p| p.info.manifest.apps.iter())
+            .filter(|app| {
+                registry
+                    .select(&Invoke::new(capability, Value::Null).app(app.as_str()))
+                    .is_ok()
+            })
+            .cloned()
+            .collect()
+    }
+    pub async fn install(&self, exe: &Path, allow: &[String]) -> Outcome<PluginInfo> {
+        let _lock = self.mutation.lock().await;
+        let mut registry = self.registry.write().await;
+        let result = registry.install(&self.store, exe, allow).await?;
+        self.log(
+            &Invoke::new("plugin.install", Value::Null),
+            &result.manifest.id,
+            "installed",
+            "",
+        )?;
+        Ok(result)
+    }
+    fn log(&self, req: &Invoke, plugin: &str, status: &str, message: &str) -> Outcome<()> {
+        self.record(req, plugin, status, message, None)
+    }
+    fn record(
+        &self,
+        req: &Invoke,
+        plugin: &str,
+        status: &str,
+        message: &str,
+        trace: Option<&str>,
+    ) -> Outcome<()> {
+        let entry = Audit {
+            id: Uuid::new_v4().to_string(),
+            operation: trace.map(str::to_owned),
+            at: now(),
+            capability: req.capability.clone(),
+            app: req.app.clone(),
+            instance: req.instance.clone(),
+            plugin: plugin.into(),
+            status: status.into(),
+            message: message.into(),
+        };
+        self.store.append(&entry).map_err(internal_error)?;
+        let _ = self.events.send(entry);
+        Ok(())
+    }
+    fn executor<'a>(&'a self, registry: &'a Registry) -> Executor<'a> {
+        Executor {
+            store: &self.store,
+            registry,
+            grants: &self.grants,
+        }
+    }
+    fn prepare(&self, req: &Invoke, node: &str, phase: Phase, preview: Option<Value>) -> Call {
+        Call {
+            capability: req.capability.clone(),
+            app: req.app.clone(),
+            instance: req.instance.clone(),
+            input: req.input.clone(),
+            node: node.to_owned(),
+            hub_id: self.hub_id.get().cloned(),
+            role: self.node.role,
+            phase,
+            preview,
+        }
+    }
+
+    /// Public invocation never accepts a caller-supplied effect, phase, or plugin.
+    pub async fn invoke(&self, mut req: Invoke, from: Origin) -> Outcome<Reply> {
+        if req.instance.is_empty() {
+            req.instance = "default".into();
+        }
+        if !valid_id(&req.capability)
+            || !valid_id(&req.instance)
+            || (!req.app.is_empty() && !valid_id(&req.app))
+            || !req.input.is_object()
+        {
+            return Err(bad(
+                "Expected valid capability, app, instance and object input",
+            ));
+        }
+        let _slot = self
+            .permits
+            .try_acquire()
+            .map_err(|_| Fault::new("busy", "Host request limit reached"))?;
+        let (plugin, generation, preview) = if req.capability.starts_with("plugin.") {
+            if from == Origin::Remote || req.capability == "plugin.authorize" && from != Origin::Cli
+            {
+                return Err(Fault::new("forbidden", "Manage plugins on the target host"));
+            }
+            let mut registry = self.registry.write().await;
+            (
+                "host".to_string(),
+                registry.generation,
+                registry.manage(&self.store, &req, false)?,
+            )
+        } else {
+            let registry = self.registry.read().await;
+            let p = registry.select(&req)?;
+            let cap = p.capability(&req.capability)?;
+            if cap.visibility == Visibility::Private
+                || from == Origin::Remote && cap.visibility != Visibility::Public
+            {
+                return Err(Fault::new(
+                    "forbidden",
+                    "Capability is unavailable on this interface",
+                ));
+            }
+            let phase = if cap.effect == Effect::Read {
+                Phase::Query
+            } else {
+                Phase::Preview
+            };
+            let call = self.prepare(&req, &self.node.id, phase.clone(), None);
+            let result = self.executor(&registry).call(p, &call, None).await?;
+            if phase == Phase::Query {
+                return Ok(Reply::ok(result));
+            }
+            (p.id().to_owned(), registry.generation, result)
+        };
+        let id = Uuid::new_v4().to_string();
+        let trace = Uuid::new_v4().to_string();
+        let bytes = serde_json::to_vec(&(&req, &preview))
+            .map_err(internal_error)?
+            .len();
+        let mut pending = self.pending.lock().await;
+        pending.retain(|_, p| p.expires > Instant::now());
+        if pending.len() >= 128
+            || bytes + pending.values().map(|p| p.bytes).sum::<usize>() > 24 * 1024 * 1024
+        {
+            return Err(Fault::new(
+                "busy",
+                "Too many operations awaiting confirmation",
+            ));
+        }
+        self.record(&req, &plugin, "preview", "", Some(&trace))?;
+        pending.insert(
+            id.clone(),
+            Pending {
+                request: req,
+                preview: preview.clone(),
+                plugin,
+                generation,
+                from,
+                bytes,
+                trace,
+                expires: Instant::now() + Duration::from_secs(120),
+            },
+        );
+        Ok(Reply {
+            status: "preview".into(),
+            result: preview,
+            operation_id: Some(id),
+        })
+    }
+    pub async fn confirm(&self, id: &str, from: Origin) -> Outcome<Reply> {
+        let op = {
+            let mut pending = self.pending.lock().await;
+            if pending.get(id).is_some_and(|p| p.from != from) {
+                return Err(Fault::new("forbidden", "Confirm on the original interface"));
+            }
+            pending
+                .remove(id)
+                .ok_or_else(|| Fault::new("expired", "Preview expired or already confirmed"))?
+        };
+        let _lock = self.mutation.lock().await;
+        if op.expires <= Instant::now() {
+            return Err(Fault::new("expired", "Preview is no longer valid"));
+        }
+        let req = &op.request;
+        let record = |status: &str, message: &str| {
+            self.record(req, &op.plugin, status, message, Some(&op.trace))
+        };
+        record("started", "")?;
+        let result = self.apply(&op).await;
+        let (status, message) = match &result {
+            Ok(value) => (
+                match value["status"].as_str() {
+                    Some("failed") => "failed",
+                    Some("partial") => "partial",
+                    _ => "ok",
+                },
+                "",
+            ),
+            Err(e) => (
+                if e.code == "outcome_unknown" {
+                    "unknown"
+                } else {
+                    "failed"
+                },
+                e.code.as_str(),
+            ),
+        };
+        record(status, message).map_err(|_| {
+            Fault::new(
+                "outcome_unknown",
+                "Could not record the final result. Verify state before retrying.",
+            )
+        })?;
+        result.map(Reply::ok)
+    }
+    async fn apply(&self, op: &Pending) -> Outcome<Value> {
+        let stale = || Fault::new("conflict", "The target or binding changed. Preview again.");
+        let req = &op.request;
+        if req.capability.starts_with("plugin.") {
+            let mut registry = self.registry.write().await;
+            if registry.generation != op.generation {
+                return Err(stale());
+            }
+            return registry.manage(&self.store, req, true);
+        }
+        let registry = self.registry.read().await;
+        let plugin = registry.select(req)?;
+        if registry.generation != op.generation || plugin.id() != op.plugin {
+            return Err(stale());
+        }
+        let executor = self.executor(&registry);
+        let preview = self.prepare(req, &self.node.id, Phase::Preview, None);
+        if executor.call(plugin, &preview, None).await? != op.preview {
+            return Err(stale());
+        }
+        let call = self.prepare(req, &self.node.id, Phase::Apply, Some(op.preview.clone()));
+        executor.call(plugin, &call, None).await.map_err(|err| {
+            if matches!(err.code.as_str(), "plugin_timeout" | "plugin_protocol") {
+                Fault::new(
+                    "outcome_unknown",
+                    "Connection lost during operation. Check current state before retrying.",
+                )
+            } else {
+                err
+            }
+        })
+    }
+    /// For trusted in-process adapters only. Do not expose this as a generic
+    /// endpoint. Each ingress must have an explicit list of allowed operations.
+    pub async fn service(
+        &self,
+        req: &Invoke,
+        source: &str,
+        stream: Option<Stream>,
+    ) -> Outcome<Value> {
+        // The write gate is always acquired *before* the registry. A read
+        // (notably a credential callback) must never queue behind its caller.
+        // A stream pins its plugin for its lifetime but is not a state writer.
+        if stream.is_some() {
+            // Pin the whole dependency graph, but never hold the registry
+            // read lock during generation. Control operations remain available.
+            let snapshot = self.registry.read().await.clone();
+            let p = snapshot.select(req)?;
+            let call = self.prepare(req, source, Phase::Apply, None);
+            return self.executor(&snapshot).call(p, &call, stream).await;
+        }
+        let writes = self
+            .registry
+            .read()
+            .await
+            .select(req)?
+            .capability(&req.capability)?
+            .effect
+            != Effect::Read;
+        let _gate = if writes {
+            Some(self.mutation.lock().await)
+        } else {
+            None
+        };
+        let registry = self.registry.read().await;
+        let p = registry.select(req)?;
+        let cap = p.capability(&req.capability)?;
+        if !writes && cap.effect != Effect::Read {
+            return Err(Fault::new(
+                "conflict",
+                "Binding changed during service request",
+            ));
+        }
+        let phase = if cap.effect == Effect::Read {
+            Phase::Query
+        } else {
+            Phase::Apply
+        };
+        let call = self.prepare(req, source, phase, None);
+        self.executor(&registry).call(p, &call, stream).await
+    }
+}

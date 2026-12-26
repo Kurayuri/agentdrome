@@ -1,0 +1,63 @@
+mod account;
+mod daemon;
+mod provider;
+mod quota;
+mod rpc;
+
+use agentdrome_agent_adapter::{manifest, runtime::Runtime};
+use agentdrome_plugin_sdk::{Call, Context, Phase, serve};
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+
+pub(super) fn run() -> Result<()> {
+    serve(
+        manifest(
+            "codex",
+            "codex",
+            "Codex",
+            "Responses 更新新会话的默认路由。原生账号仅配置 agentdrome launch codex 的独立 CLI，普通交互启动时指定所选模型。",
+        ),
+        handle,
+    )
+}
+
+fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
+    ensure!(
+        call.app == "codex" && matches!(call.instance.as_str(), "default" | "desktop"),
+        "invalid Codex target"
+    );
+    if let Some(profile) = agentdrome_agent_adapter::profile::Native::selected(ctx, call)? {
+        return Ok(match call.capability.as_str() {
+            "account.login" => profile.login("codex"),
+            "account.status" => profile.status(call, account::check_profile),
+            "runtime.launch" => profile.launch(),
+            _ => bail!("unsupported Codex account operation"),
+        });
+    }
+    match call.capability.as_str() {
+        "runtime.transcripts" => {
+            agentdrome_agent_adapter::transcripts::list(ctx.data_dir(), "codex")
+        }
+        "runtime.launch" => provider::launch(ctx),
+        "account.status" => account::status(&call.instance),
+        "account.login" => {
+            Ok(json!({"status":"action_required","command":"codex login","app":"codex"}))
+        }
+        "provider.activate" => provider::activate(ctx, call),
+        "provider.deactivate" => {
+            agentdrome_agent_adapter::provider::Provider::deactivate(ctx, call)
+        }
+        "quota.collect" if call.phase == Phase::Preview => Ok(
+            json!({"app":"codex","source":"account/rateLimits/read","network":true,"inference":false}),
+        ),
+        "quota.collect" => quota::collect(),
+        action if action.starts_with("runtime.") => {
+            if call.instance == "desktop" {
+                daemon::desktop().dispatch(call)
+            } else {
+                daemon::Daemon::installed().dispatch(call)
+            }
+        }
+        _ => bail!("unsupported Codex capability"),
+    }
+}

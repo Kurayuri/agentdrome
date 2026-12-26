@@ -1,0 +1,194 @@
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use url::Url;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub app: String,
+    pub account_id: String,
+    pub custody: String,
+    pub protocol: String,
+    pub model: String,
+    pub base_url: String,
+    pub revision: u64,
+    #[serde(default)]
+    pub assigned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_revision: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub id: Option<String>,
+    pub name: String,
+    pub app: String,
+    pub account_id: String,
+    pub protocol: String,
+    pub model: String,
+    #[serde(default)]
+    pub base_url: String,
+}
+pub fn open(root: &Path, write: bool) -> Result<Connection> {
+    let path = root.join("providers.sqlite3");
+    let db = if !write && path.try_exists()? {
+        return Ok(Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?);
+    } else if !write {
+        Connection::open_in_memory()?
+    } else {
+        Connection::open(path)?
+    };
+    db.execute_batch("CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY,data TEXT NOT NULL,assigned INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);")?;
+    Ok(db)
+}
+pub fn retired(db: &Connection) -> Result<Vec<String>> {
+    let mut stmt = db.prepare("SELECT id FROM retired ORDER BY id")?;
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn remove(db: &mut Connection, id: &str) -> Result<()> {
+    let tx = db.transaction()?;
+    ensure!(
+        tx.execute("DELETE FROM providers WHERE id=?1 AND assigned=0", [id])? == 1,
+        "供应商已改变"
+    );
+    // Import IDs are deterministic. Never resurrect a previously authorized
+    // provider revision by importing a different endpoint with the same ID.
+    tx.execute("INSERT OR IGNORE INTO retired VALUES (?1)", [id])?;
+    tx.commit()?;
+    Ok(())
+}
+pub fn get(db: &Connection, id: &str) -> Result<Provider> {
+    let data: String = db
+        .query_row("SELECT data FROM providers WHERE id=?1", [id], |r| r.get(0))
+        .optional()?
+        .context("找不到供应商或节点授权已取消")?;
+    Ok(serde_json::from_str(&data)?)
+}
+pub fn list(db: &Connection, app: &str) -> Result<Vec<Provider>> {
+    let mut stmt = db.prepare("SELECT data FROM providers ORDER BY rowid")?;
+    let mut out = Vec::new();
+    for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let p: Provider = serde_json::from_str(&row?)?;
+        if app.is_empty() || p.app == app {
+            out.push(p)
+        }
+    }
+    Ok(out)
+}
+pub fn write(db: &Connection, p: &Provider) -> Result<()> {
+    ensure!(db.execute("INSERT INTO providers VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=excluded.data
+        WHERE assigned=excluded.assigned",params![p.id,serde_json::to_string(p)?,p.assigned])?==1,"供应商标识冲突");
+    Ok(())
+}
+
+fn text(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
+}
+pub fn endpoint(protocol: &str, base: &str) -> Result<String> {
+    if protocol == "native" {
+        ensure!(base.is_empty(), "原生账号不应覆盖官方地址");
+        return Ok(String::new());
+    }
+    let base = match (protocol, base.trim()) {
+        ("responses", "") => "https://api.openai.com/v1",
+        ("gemini", "") => "https://generativelanguage.googleapis.com",
+        (_, s) => s,
+    };
+    let parsed = Url::parse(base).context("无效的供应商地址")?;
+    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+    ensure!(
+        parsed.has_host()
+            && (parsed.scheme() == "https" || (local && parsed.scheme() == "http"))
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && base.len() <= 2048
+            && !base.chars().any(char::is_control),
+        "供应商地址须使用 HTTPS 或本机 HTTP，禁止携带凭据、查询或片段"
+    );
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+impl Edit {
+    pub fn prepare(&self, account: &Value, old: Option<&Provider>) -> Result<Provider> {
+        ensure!(
+            text(&self.name) && text(&self.model),
+            "请提供有效名称和模型"
+        );
+        ensure!(
+            account["id"] == self.account_id && account["app"] == self.app,
+            "供应商与账号不匹配"
+        );
+        ensure!(
+            matches!(
+                (self.app.as_str(), self.protocol.as_str()),
+                ("codex", "responses" | "native") | ("agy", "gemini" | "native")
+            ),
+            "应用与协议不匹配"
+        );
+        let kind = if self.protocol == "native" {
+            "native"
+        } else {
+            "api_key"
+        };
+        ensure!(account["kind"] == kind, "账号认证与供应商协议不匹配");
+        let custody = account["custody"].as_str().context("缺少托管位置")?;
+        ensure!(matches!(custody, "local" | "hub"), "托管位置无效");
+        if let Some(old) = old {
+            ensure!(
+                !old.assigned && old.app == self.app && old.custody == custody,
+                "请在来源端管理供应商，不能改变所属应用或托管位置"
+            );
+        }
+        Ok(Provider {
+            id: self.id.clone().unwrap_or_default(),
+            name: self.name.clone(),
+            model: self.model.clone(),
+            protocol: self.protocol.clone(),
+            account_id: self.account_id.clone(),
+            app: self.app.clone(),
+            custody: custody.into(),
+            base_url: endpoint(&self.protocol, &self.base_url)?,
+            revision: old.map_or(1, |p| p.revision + 1),
+            assigned: false,
+            assigned_by: None,
+            upstream_revision: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_never_points_to_a_custom_endpoint() {
+        assert!(endpoint("native", "https://example.org").is_err());
+        for url in [
+            "http://example.com",
+            "https://a:b@example.com/",
+            "https://example.com/?key=q",
+            "https://example.com/#key",
+        ] {
+            assert!(endpoint("responses", url).is_err());
+        }
+        assert_eq!(
+            endpoint("responses", "http://127.0.0.1:1000/v1/").unwrap(),
+            "http://127.0.0.1:1000/v1"
+        );
+    }
+}

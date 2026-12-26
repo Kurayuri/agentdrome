@@ -4,6 +4,42 @@
 
 English | [简体中文](README.zh-CN.md)
 
+## Plugin framework · 0.1
+
+The Rust host and ten independent process plugins manage Codex and Antigravity
+on Linux. Use the CLI on one machine, or pair personal devices for remote
+control from a local Web console. Each node works independently while offline.
+
+```bash
+./scripts/framework build
+./target/debug/agentdrome status
+./target/debug/agentdrome serve
+# In another terminal
+./target/debug/agentdrome ui
+```
+
+Build with Rust 1.90+, a native C/C++ toolchain, CMake, Python 3.10+, Node.js
+22.12+ or 24 and npm. Keep the console link private. Use `--home` to choose
+a private state directory. Third-party plugins run with your OS permissions.
+Install only trusted executables.
+
+To populate a new ledger, open **用量与配额**, choose each app's sync action
+and confirm the preview. Refresh only reads the ledger. See the
+[local usage guide](docs/framework/quickstart.md#第一次查看本地用量) for CLI and scheduled collection.
+
+The [quick start](docs/framework/quickstart.md), [architecture](docs/framework/architecture.md),
+[plugin guide](docs/framework/plugins.md), [account custody](docs/framework/custody.md)
+and [verification guide](docs/framework/verification.md) are in Chinese.
+See [catalog migration](plugins/importer/README.md) and
+[metering](plugins/telemetry/README.md) for one-time imports.
+Use `./scripts/framework test --browser` to run the full suite with Chromium installed.
+`./scripts/framework source` creates a standalone source archive with tests and lockfiles in `dist/`.
+
+## Legacy agentctl scripts
+
+The rest of this guide covers the existing Python and shell tools. Avoid
+using both managers to change the same native instance simultaneously.
+
 Run `./agentctl` from the repository root to manage local Codex and Antigravity
 instances in one place. Every command level supports `--help`, omitting a
 subcommand prints help, and nothing needs to be installed on `PATH`.

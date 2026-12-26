@@ -1,0 +1,475 @@
+//! A thin client. All plug-in actions take the same JSON input as the GUI.
+mod display;
+
+use crate::{
+    client::{Client, is_running},
+    host::App,
+    http::{self, Endpoint},
+    native,
+};
+use agentdrome_contracts::{Invoke, Role};
+use agentdrome_transport::{Peer, PublicIdentity};
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, IsTerminal, Read, Write},
+    net::SocketAddr,
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "agentdrome",
+    version,
+    about = "Plugin host and console for your coding agents"
+)]
+pub struct Cli {
+    /// Private state directory, separate from native agent data
+    #[arg(long, global = true, env = "AGENTDROME_HOME")]
+    home: Option<PathBuf>,
+    /// Target a paired node for status, capabilities, audit, plugin list, invoke or confirm
+    #[arg(long, global = true, default_value = "")]
+    node: String,
+    /// Print compact machine-readable JSON
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Mode {
+    Standalone,
+    Node,
+    Hub,
+}
+impl From<Mode> for Role {
+    fn from(value: Mode) -> Self {
+        match value {
+            Mode::Standalone => Role::Standalone,
+            Mode::Hub => Role::Hub,
+            Mode::Node => Role::Node,
+        }
+    }
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Initialize a private home and an identity. Omit for standalone use
+    Init {
+        #[arg(long, value_enum)]
+        role: Mode,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Serve the loopback Web UI and optional node connections
+    Serve {
+        #[arg(long, value_enum)]
+        role: Option<Mode>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 7840)]
+        port: u16,
+        /// Hub-only address for mutually authenticated WebSockets
+        #[arg(long)]
+        peer_listen: Option<SocketAddr>,
+        #[arg(long)]
+        web_dir: Option<PathBuf>,
+    },
+    /// Print a private, session-specific console URL
+    Ui,
+    /// List node identities and availability
+    Nodes,
+    /// Discover plugin capabilities and input schemas
+    Capabilities,
+    /// Inspect running agents without model requests or quota refresh
+    Status {
+        #[arg(long)]
+        app: Option<String>,
+    },
+    /// Inspect the last 150 operations, without their inputs
+    Audit,
+    /// Invoke a capability. Writes default to preview. Pass '-' to read JSON from stdin
+    Invoke {
+        capability: String,
+        #[arg(long, default_value = "")]
+        app: String,
+        #[arg(long, default_value = "default")]
+        instance: String,
+        #[arg(long, default_value = "{}")]
+        input: String,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Confirm a pending preview on a running host
+    Confirm { operation_id: String },
+    /// Install and bind trusted implementations
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
+    /// Pair offline by exchanging only public certificates
+    Pair {
+        #[command(subcommand)]
+        command: PairCommand,
+    },
+    /// Run the selected managed CLI profile in this terminal
+    Launch {
+        app: String,
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(last = true)]
+        args: Vec<OsString>,
+    },
+    /// Codex's command-backed authentication helper
+    #[command(hide = true)]
+    Credential {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        revision: u64,
+    },
+}
+#[derive(Subcommand)]
+enum PairCommand {
+    /// Write the public identity to a new file. Never exports the private key
+    Export {
+        file: PathBuf,
+    },
+    /// Trust a peer's public identity. Only nodes specify --endpoint wss://host:port
+    Add {
+        file: PathBuf,
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Verify the SHA-256 certificate fingerprint received from the owner
+        #[arg(long)]
+        fingerprint: Option<String>,
+    },
+    Remove {
+        id: String,
+    },
+    List,
+}
+#[derive(Subcommand)]
+enum PluginCommand {
+    List,
+    /// Trust and install an executable. Initial state is disabled
+    Install {
+        path: PathBuf,
+        #[arg(long)]
+        trust: bool,
+        /// Grant a declared private or mutating dependency (repeatable)
+        #[arg(long)]
+        allow: Vec<String>,
+    },
+    Enable {
+        id: String,
+        #[arg(long)]
+        apply: bool,
+    },
+    Disable {
+        id: String,
+        #[arg(long)]
+        apply: bool,
+    },
+    Bind(BindingArgs),
+    /// Remove an exact binding, including its application and instance scopes
+    Unbind(BindingArgs),
+    /// Unregister a disabled external plugin, retaining local files and data
+    Uninstall {
+        id: String,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Replace grants of a trusted external plugin. Omit --allow to revoke all
+    Authorize {
+        id: String,
+        #[arg(long)]
+        allow: Vec<String>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Transfer a complete telemetry ledger and switch its capabilities together
+    Replace {
+        from: String,
+        to: String,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct BindingArgs {
+    capability: String,
+    plugin: String,
+    #[arg(long, default_value = "")]
+    app: String,
+    #[arg(long, default_value = "")]
+    instance: String,
+    #[arg(long)]
+    apply: bool,
+}
+impl BindingArgs {
+    fn action(self, cap: &'static str) -> (&'static str, Value, bool) {
+        (
+            cap,
+            json!({"capability":self.capability,"plugin":self.plugin,"app":self.app,
+            "instance":self.instance}),
+            self.apply,
+        )
+    }
+}
+
+fn input(text: &str) -> Result<Value> {
+    let s = if text == "-" {
+        let mut value = String::new();
+        io::stdin()
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_string(&mut value)?;
+        ensure!(value.len() <= 4 * 1024 * 1024, "input too large");
+        value
+    } else {
+        text.to_owned()
+    };
+    let value: Value = serde_json::from_str(&s).context("expected JSON input")?;
+    ensure!(
+        text == "-" || value.get("api_key").is_none(),
+        "pass secrets on stdin with --input -"
+    );
+    Ok(value)
+}
+
+fn plugin_action(command: PluginCommand) -> Result<(Invoke, bool)> {
+    let (cap, input, apply) = match command {
+        PluginCommand::Enable { id, apply } => ("plugin.enable", json!({"id":id}), apply),
+        PluginCommand::Disable { id, apply } => ("plugin.disable", json!({"id":id}), apply),
+        PluginCommand::Bind(args) => args.action("plugin.bind"),
+        PluginCommand::Unbind(args) => args.action("plugin.unbind"),
+        PluginCommand::Uninstall { id, apply } => ("plugin.uninstall", json!({"id":id}), apply),
+        PluginCommand::Authorize { id, allow, apply } => {
+            ("plugin.authorize", json!({"id":id,"allow":allow}), apply)
+        }
+        _ => anyhow::bail!("not a plugin action"),
+    };
+    Ok((Invoke::new(cap, input), apply))
+}
+
+fn home_dir() -> Result<PathBuf> {
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        return Ok(state.join("agentdrome"));
+    }
+    Ok(
+        PathBuf::from(std::env::var_os("HOME").context("provide --home")?)
+            .join(".local/state/agentdrome"),
+    )
+}
+impl Cli {
+    pub async fn run(self) -> Result<()> {
+        // Reject accidental local changes before opening or initializing the
+        // data directory. A target passed to a local command must never be ignored.
+        ensure!(
+            self.node.is_empty() || self.command.targetable(),
+            "This command is local only. Run it on the intended host without --node."
+        );
+        let dir = match self.home {
+            Some(p) => std::path::absolute(p)?,
+            None => home_dir()?,
+        };
+        let view = display::renderer(&self.command);
+        let node = &self.node;
+        let value = match self.command {
+            Command::Serve {
+                role,
+                name,
+                port,
+                web_dir,
+                peer_listen,
+            } => {
+                let app = App::open(&dir, role.map(Into::into), name.as_deref()).await?;
+                return http::serve(app, port, peer_listen, web_dir).await;
+            }
+            Command::Ui => {
+                agentdrome_core::private_dir(&dir)?;
+                ensure!(
+                    is_running(&dir)?,
+                    "start the host with agentdrome serve first"
+                );
+                println!("{}", Endpoint::read(&dir)?.url());
+                return Ok(());
+            }
+            Command::Init { role, name } => json!(
+                App::open(&dir, Some(role.into()), name.as_deref())
+                    .await?
+                    .core
+                    .node
+            ),
+            Command::Pair { command } => {
+                let app = App::open(&dir, None, None)
+                    .await
+                    .context("pairing requires a stopped host")?;
+                match command {
+                    PairCommand::Export { file } => {
+                        let mut out = fs::File::create_new(&file)?;
+                        out.write_all(&serde_json::to_vec_pretty(&app.public)?)?;
+                        out.sync_all()?;
+                        json!({"id":app.public.id,"file":file,"fingerprint":app.public.fingerprint()?})
+                    }
+                    PairCommand::List => json!(app.network.nodes()),
+                    PairCommand::Add {
+                        file,
+                        endpoint,
+                        fingerprint,
+                    } => {
+                        let identity: PublicIdentity = serde_json::from_slice(&fs::read(file)?)?;
+                        let actual = identity.fingerprint()?;
+                        ensure!(
+                            fingerprint
+                                .is_none_or(|expected| expected.eq_ignore_ascii_case(&actual)),
+                            "Peer certificate fingerprint mismatch"
+                        );
+                        let mut paired = app.pair(Some(Peer { identity, endpoint }), None)?;
+                        paired["fingerprint"] = json!(actual);
+                        paired
+                    }
+                    PairCommand::Remove { id } => app.pair(None, Some(&id))?,
+                }
+            }
+            cmd => {
+                let client = Client::open(&dir).await?;
+                match cmd {
+                    Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
+                    Command::Capabilities => client.rpc("snapshot", json!({"node":node})).await?,
+                    Command::Status { app } => client.status(node, app).await?,
+                    Command::Audit => client.rpc("audit", json!({"node":node})).await?,
+                    Command::Confirm { operation_id } => {
+                        client
+                            .rpc("confirm", json!({"node":node,"operation_id":operation_id}))
+                            .await?
+                    }
+                    Command::Invoke {
+                        capability,
+                        app,
+                        instance,
+                        input: text,
+                        apply,
+                    } => {
+                        let mut req = Invoke::new(capability, input(&text)?).app(app);
+                        req.instance = instance;
+                        client.action(req, node, apply).await?
+                    }
+                    Command::Plugin { command } => match command {
+                        PluginCommand::List => {
+                            client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
+                        }
+                        PluginCommand::Install { path, trust, allow } => {
+                            ensure!(trust, "pass --trust only for an executable you trust");
+                            client
+                                .rpc(
+                                    "install",
+                                    json!({"path":path.canonicalize()?,"allow":allow}),
+                                )
+                                .await?
+                        }
+                        PluginCommand::Replace {
+                            from,
+                            to,
+                            apply,
+                            overwrite,
+                        } => client
+                            .rpc(
+                                "replace",
+                                json!({"from":from,"to":to,"apply":apply,"overwrite":overwrite}),
+                            )
+                            .await?,
+                        other => {
+                            let (req, apply) = plugin_action(other)?;
+                            client.action(req, node, apply).await?
+                        }
+                    },
+                    Command::Credential {
+                        app,
+                        provider,
+                        revision,
+                    } => {
+                        return native::credential(&client, &app, &provider, revision).await;
+                    }
+                    Command::Launch { app, account, args } => {
+                        return native::launch(client, &app, account, args).await;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        };
+        let mut output = io::stdout().lock();
+        if self.json {
+            writeln!(output, "{}", serde_json::to_string(&value)?)?;
+        } else if output.is_terminal()
+            && let Some(render) = view
+        {
+            write!(output, "{}", render(&value))?;
+        } else {
+            writeln!(output, "{}", serde_json::to_string_pretty(&value)?)?;
+        }
+        ensure!(
+            !(value["status"] == "ok"
+                && matches!(
+                    value["result"]["status"].as_str(),
+                    Some("failed" | "partial")
+                )),
+            "The operation did not complete fully. Inspect its result before retrying."
+        );
+        Ok(())
+    }
+}
+
+impl Command {
+    fn targetable(&self) -> bool {
+        matches!(
+            self,
+            Self::Capabilities
+                | Self::Status { .. }
+                | Self::Audit
+                | Self::Invoke { .. }
+                | Self::Confirm { .. }
+                | Self::Plugin {
+                    command: PluginCommand::List
+                }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_forwarded_commands_can_take_a_node_target() {
+        for (args, expected) in [
+            ("init --role hub", false),
+            ("pair remove device", false),
+            ("serve", false),
+            ("plugin enable demo --apply", false),
+            ("plugin list", true),
+            ("invoke demo.read", true),
+            ("status", true),
+            ("confirm operation", true),
+        ] {
+            let cli = Cli::try_parse_from(
+                ["agentdrome", "--node", "device"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+            assert_eq!(cli.command.targetable(), expected, "{args}");
+        }
+    }
+}

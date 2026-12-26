@@ -1,0 +1,43 @@
+use agentdrome_plugin_sdk::{Capability, Effect, Manifest, Visibility};
+use serde_json::json;
+
+pub fn manifest() -> Manifest {
+    use Effect::*;
+    let id = json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}});
+    let edit = json!({"type":"object","required":["name","app","kind","custody"],"additionalProperties":false,
+    "properties":{
+        "id":{"type":"string","description":"编辑时填写现有账号 ID"},
+        "name":{"type":"string","minLength":1,"maxLength":128},
+        "app":{"type":"string","enum":["codex","agy"]},
+        "kind":{"type":"string","enum":["native","api_key"]},
+        "custody":{"type":"string","enum":["local","hub"]},
+        "api_key":{"type":"string","writeOnly":true,"format":"password","description":"编辑时留空以保留原密钥"},
+        "nodes":{"type":"array","items":{"type":"string"},"maxItems":128}
+    }});
+    Manifest::new("accounts", "账号管理", "本机身份、中心托管和节点授权")
+        .requires("provider.references")
+        .permission("vault")
+        .capability(
+            Capability::new("account.import", "接收待授权账号", Write)
+                .visibility(Visibility::Private),
+        )
+        .capability(Capability::new("account.list", "账号列表", Read).presentation("table"))
+        .capability(Capability::new("account.get", "账号详情", Read).input(id.clone()))
+        .capability(
+            Capability::new("account.resolve", "获取本次调用授权", Read)
+                .input(id.clone())
+                .visibility(Visibility::Private),
+        )
+        .capability(
+            Capability::new("account.save", "保存账号", Write)
+                .input(edit)
+                .visibility(Visibility::Local)
+                .resource("accounts"),
+        )
+        .capability(
+            Capability::new("account.remove", "删除账号", Write)
+                .input(id)
+                .visibility(Visibility::Local)
+                .resource("accounts"),
+        )
+}

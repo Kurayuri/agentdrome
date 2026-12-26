@@ -1,0 +1,489 @@
+import { useRef, useState, type FormEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Check, CircleCheck, LoaderCircle } from 'lucide-react'
+import { record, scope, type Option, type Reply, type Request, type Schema } from './contracts'
+import { ApiError } from './api'
+import { fieldName, readFields, safeResult, secret } from './fields'
+import { useDashboard } from './dashboard'
+import { syncGuidance } from './UsageSync'
+import { Badge, Modal, Notice, Table, time, translate } from './ui'
+
+function Field({
+  name,
+  field,
+  required,
+  initial,
+  options,
+}: {
+  name: string
+  field: Schema
+  required: boolean
+  initial?: unknown
+  options?: Option[]
+}) {
+  const hidden = secret(name, field)
+  const value = hidden ? '' : (initial ?? field.default ?? '')
+  const label = fieldName(name, field)
+  const choices =
+    options ?? field.enum?.map((item) => ({ value: String(item), label: translate(String(item)) }))
+  const numeric = field.type === 'integer' || field.type === 'number'
+  const strings = field.type === 'array' && field.items?.type === 'string'
+  const help = field.description
+  if (field.type === 'boolean') {
+    return (
+      <label className="check-field">
+        <input type="checkbox" name={name} defaultChecked={value === true} />
+        {label}
+      </label>
+    )
+  }
+  if (strings && choices)
+    return (
+      <fieldset className="check-group">
+        <legend>{label}</legend>
+        {choices.map((option) => (
+          <label key={option.value} className="check-field">
+            <input
+              name={name}
+              type="checkbox"
+              value={option.value}
+              defaultChecked={Array.isArray(value) && value.includes(option.value)}
+            />
+            {option.label}
+          </label>
+        ))}
+        {!choices.length && <small>当前没有可分配的节点</small>}
+      </fieldset>
+    )
+  return (
+    <label className="field">
+      <span>
+        {label}
+        {required && <em> *</em>}
+      </span>
+      {choices ? (
+        <select name={name} required={required} defaultValue={String(value)}>
+          <option value="">请选择</option>
+          {choices.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      ) : field.type === 'object' || field.type === 'array' ? (
+        <textarea
+          name={name}
+          rows={strings ? 2 : 5}
+          required={required}
+          spellCheck={false}
+          placeholder={strings ? '使用逗号或换行分隔' : 'JSON'}
+          defaultValue={
+            strings && Array.isArray(value)
+              ? value.join(', ')
+              : typeof value === 'string'
+                ? value
+                : JSON.stringify(value, null, 2)
+          }
+        />
+      ) : (
+        <input
+          name={name}
+          required={required}
+          defaultValue={String(value)}
+          type={hidden ? 'password' : numeric ? 'number' : field.format === 'uri' ? 'url' : 'text'}
+          autoComplete={hidden ? 'new-password' : 'off'}
+          spellCheck={false}
+          min={field.minimum}
+          max={field.maximum}
+          minLength={field.minLength}
+          maxLength={field.maxLength}
+          step={field.type === 'number' ? 'any' : undefined}
+        />
+      )}
+      {help && <small>{help}</small>}
+    </label>
+  )
+}
+
+// Account compatibility is part of the provider.save contract. Limit the
+// choices for known protocols while retaining extensions declared by a plugin.
+function providerChoices(options: Record<string, Option[]>, schema: Schema, app: unknown, id: unknown) {
+  const accounts = options.account_id.filter((a) => a.app === app)
+  const account = accounts.find((a) => a.value === id)
+  const protocols = schema.properties?.protocol?.enum?.map(String).filter((key) => {
+    if (key === 'native') return account?.kind === 'native'
+    if (key === 'gemini') return account?.kind === 'api_key' && app === 'agy'
+    if (key === 'responses') return account?.kind === 'api_key' && app === 'codex'
+    return true
+  })
+  return {
+    ...options,
+    account_id: accounts,
+    protocol: protocols?.map((value) => ({ value, label: translate(value) })),
+  }
+}
+
+function Result({
+  value,
+  schema,
+  view,
+  depth = 0,
+  name = '',
+}: {
+  value: unknown
+  schema?: Schema
+  view?: string
+  depth?: number
+  name?: string
+}) {
+  if (secret(name, schema)) return <>••••••</>
+  if (value == null || value === '' || depth > 8) return <>—</>
+  if (Array.isArray(value)) {
+    if (!value.length) return <>无</>
+    if (value.every(record) && (view === 'table' || (view !== 'cards' && value.length > 1))) {
+      const columns = Array.from(new Set(value.flatMap((row) => Object.keys(row))))
+      return (
+        <Table compact columns={columns.map((key) => fieldName(key, schema?.items?.properties?.[key]))}>
+          {value.map((row, i) => (
+            <tr key={i}>
+              {columns.map((key) => (
+                <td key={key}>
+                  <Result
+                    name={key}
+                    value={row[key]}
+                    schema={schema?.items?.properties?.[key]}
+                    depth={depth + 1}
+                  />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </Table>
+      )
+    }
+    return (
+      <div className="grid gap-2">
+        {value.map((item, i) => (
+          <div key={i} className={view === 'cards' ? 'result-card' : ''}>
+            <Result value={item} depth={depth + 1} schema={schema?.items} />
+          </div>
+        ))}
+      </div>
+    )
+  }
+  if (record(value)) {
+    const order = (key: string) =>
+      ['previous', 'before'].includes(key) ? 0 : ['next', 'after'].includes(key) ? 1 : 2
+    const entries = Object.entries(value).sort(([a], [b]) => order(a) - order(b))
+    if (!entries.length) return <>无额外信息</>
+    return (
+      <dl className="result">
+        {entries.map(([key, item]) => {
+          const property = schema?.properties?.[key]
+          return (
+            <div key={key} className={typeof item === 'object' && item ? 'wide' : ''}>
+              <dt>{fieldName(key, property)}</dt>
+              <dd>
+                <Result value={item} name={key} schema={property} view={view} depth={depth + 1} />
+              </dd>
+            </div>
+          )
+        })}
+      </dl>
+    )
+  }
+  if (name === 'status') return <Badge status={String(value)} />
+  if ((name === 'at' || name === 'reset_at') && typeof value === 'number') return <>{time(value)}</>
+  const text = String(value)
+  return (
+    <>
+      {['scope', 'custody', 'kind', 'effect', 'instance', 'app', 'protocol', 'error', 'channel'].includes(
+        name,
+      ) || typeof value === 'boolean'
+        ? translate(text)
+        : text}
+    </>
+  )
+}
+
+// The host defines shared-state groups. Show its complete expansion, including
+// private members as non-interactive labels, without guessing from the manifest.
+function BindingResult({ reply, unbind }: { reply: Reply; unbind: boolean }) {
+  const value = reply.result
+  if (
+    !record(value) ||
+    !Array.isArray(value.bindings) ||
+    !value.bindings.length ||
+    !value.bindings.every(record)
+  ) {
+    return <Result value={value} />
+  }
+  const members = value.bindings
+  const replaced = Array.isArray(value.replaced) ? value.replaced.filter(record) : []
+  const first = members[0]
+  const common = members.every(
+    (b) => b.plugin === first.plugin && b.app === first.app && b.instance === first.instance,
+  )
+  if (!common) return <Result value={value} />
+  const missing = Array.isArray(value.missing_grants)
+    ? value.missing_grants.filter((id) => typeof id === 'string')
+    : []
+  const action = unbind ? '解除绑定' : '绑定'
+  const timing = reply.status === 'preview' ? '将' : '已'
+  return (
+    <>
+      <div className="stack">
+        <strong>
+          {timing}
+          {members.length > 1 ? '同时' : ''}
+          {action} {members.length} 项能力
+        </strong>
+        {value.migrates_data === false && <p className="muted">只调整调用目标，现有数据不会迁移。</p>}
+      </div>
+      {missing.length > 0 && <Notice>以下依赖尚未授权，相关功能可能受限。{missing.join('、')}</Notice>}
+      <dl className="result">
+        <div>
+          <dt>实现插件</dt>
+          <dd>{String(first.plugin)}</dd>
+        </div>
+        <div>
+          <dt>应用 / 实例</dt>
+          <dd>
+            {first.app ? translate(String(first.app)) : '全部'} /{' '}
+            {first.instance ? translate(String(first.instance)) : '全部'}
+          </dd>
+        </div>
+        <div>
+          <dt>涉及能力</dt>
+          <dd>{members.map((b) => String(b.capability)).join('\n')}</dd>
+        </div>
+        {replaced.length > 0 && (
+          <div>
+            <dt>{timing}替换的绑定</dt>
+            <dd>
+              {replaced
+                .map(
+                  (b) =>
+                    `${b.capability} · ${b.app || '全部应用'} / ${b.instance || '全部实例'} · ${b.plugin}`,
+                )
+                .join('\n')}
+            </dd>
+          </div>
+        )}
+      </dl>
+    </>
+  )
+}
+
+export function ActionDialog({ request, onClose }: { request: Request; onClose: () => void }) {
+  const {
+    api,
+    snapshot: { node },
+  } = useDashboard()
+  const client = useQueryClient()
+  const { action, options, fixed } = request
+  const { capability } = action
+  const input: Request['input'] =
+    request.input ?? (capability.id === 'telemetry.sync' ? { usage: true, quota: false } : undefined)
+  const isRead = capability.effect === 'read'
+  const [reply, setReply] = useState<Reply>()
+  const [error, setError] = useState('')
+  const [uncertain, setUncertain] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const lock = useRef(false)
+  const preview = reply?.status === 'preview'
+  const done = reply?.status === 'ok'
+  const status = reply && record(reply.result) ? reply.result.status : undefined
+  const incomplete = !isRead && ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status))
+  const guidance = done && capability.id === 'telemetry.sync' ? syncGuidance(reply.result) : ''
+  const schema = capability.input_schema
+  const isAccount = capability.id === 'account.save'
+  const isProvider = capability.id === 'provider.save'
+  const [kind, setKind] = useState(input?.kind)
+  const [custody, setCustody] = useState(input?.custody)
+  const [app, setApp] = useState(input?.app)
+  const [accountId, setAccountId] = useState(input?.account_id)
+  const choices: Record<string, Option[] | undefined> | undefined =
+    isProvider && options?.account_id ? providerChoices(options, schema, app, accountId) : options
+  // Keep related fields together even when the wire schema has sorted keys.
+  const order = isAccount
+    ? ['id', 'name', 'app', 'kind', 'custody', 'api_key', 'nodes']
+    : isProvider
+      ? ['id', 'name', 'app', 'account_id', 'protocol', 'base_url', 'model']
+      : capability.id === 'pricing.save'
+        ? ['model', 'tier', 'input', 'output', 'cache_read', 'cache_write']
+        : []
+  const rank = (key: string) => (order.includes(key) ? order.indexOf(key) : order.length)
+  const fields = Object.entries(schema.properties ?? {}).sort(([a], [b]) => rank(a) - rank(b))
+  const needsKey = isAccount && kind === 'api_key' && (!input?.id || input?.status !== 'ready')
+  const title = request.title || capability.title || capability.id
+  const detail = [node.name, scope(action), capability.id].filter(Boolean).join('  /  ')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (lock.current || !node.online || done || uncertain) return
+    setBusy(true)
+    lock.current = true
+    setError('')
+    try {
+      const response = preview
+        ? await api.confirm(node.id, reply.operation_id)
+        : await api.invoke(
+            node.id,
+            action,
+            fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget)),
+          )
+      if (
+        preview || isRead
+          ? response.status !== 'ok'
+          : response.status !== 'preview' || !response.operation_id
+      ) {
+        throw new ApiError('未收到有效的操作回执。', 'invalid_response')
+      }
+      setReply({ ...response, result: safeResult(response.result, schema, capability.output_schema) })
+      if (response.status === 'ok' && !isRead) void client.invalidateQueries()
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '操作失败'
+      // A confirmation is single-use. Do not replay after losing the result.
+      if (preview || (cause instanceof ApiError && cause.code === 'invalid_response')) {
+        setUncertain(true)
+        setError(
+          cause instanceof ApiError && ['conflict', 'expired', 'forbidden'].includes(cause.code)
+            ? message
+            : message + ' 请核对节点状态和操作记录，系统不会自动重试。',
+        )
+        void client.invalidateQueries()
+      } else setError(message)
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
+
+  const label = preview ? '确认执行' : isRead ? '查询' : '预览操作'
+  return (
+    <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
+      <form
+        method="post"
+        onSubmit={submit}
+        autoComplete="off"
+        onChange={(event) => {
+          const target = event.target
+          if (!(target instanceof HTMLSelectElement)) return
+          if (isProvider) {
+            if (target.name === 'app') {
+              setApp(target.value)
+              setAccountId(undefined)
+            }
+            if (target.name === 'account_id') setAccountId(target.value)
+          }
+          if (isAccount) {
+            if (target.name === 'kind') setKind(target.value)
+            if (target.name === 'custody') setCustody(target.value)
+          }
+        }}
+      >
+        <div className="modal-body">
+          {capability.description && <p className="helper">{capability.description}</p>}
+          {error && <Notice>{error}</Notice>}
+          {!reply &&
+            (fixed ? (
+              <Result value={input} schema={schema} />
+            ) : (
+              fields.map(([key, field]) => {
+                const editing = Boolean(input?.id)
+                if (options && (isAccount || isProvider)) {
+                  if (
+                    key === 'id' ||
+                    (editing && (key === 'app' || (isAccount && ['kind', 'custody'].includes(key))))
+                  ) {
+                    return input?.[key] ? (
+                      <input type="hidden" key={key} name={key} value={String(input[key])} />
+                    ) : null
+                  }
+                  if (
+                    isProvider &&
+                    key === 'base_url' &&
+                    choices?.protocol?.length === 1 &&
+                    choices.protocol[0].value === 'native'
+                  )
+                    return null
+                  if (key === 'api_key' && kind !== 'api_key') return null
+                  if (key === 'nodes' && (custody !== 'hub' || kind !== 'api_key')) return null
+                  if (isAccount && key === 'custody' && kind === 'native')
+                    return <input key={key} type="hidden" name={key} value="local" />
+                }
+                return (
+                  <Field
+                    key={isProvider && key === 'protocol' ? key + String(accountId) : key}
+                    name={key}
+                    field={
+                      needsKey && key === 'api_key'
+                        ? { ...field, description: '保存前请补充此账号的密钥。' }
+                        : field
+                    }
+                    required={Boolean(schema.required?.includes(key) || (needsKey && key === 'api_key'))}
+                    initial={
+                      key === 'custody'
+                        ? custody
+                        : key === 'protocol' && choices?.protocol?.length === 1
+                          ? choices.protocol[0].value
+                          : input?.[key]
+                    }
+                    options={choices?.[key]}
+                  />
+                )
+              })
+            ))}
+          {preview && !uncertain && (
+            <div className="result-heading" role="status">
+              <Badge status={capability.effect} />
+              {busy && capability.id === 'telemetry.sync'
+                ? '正在采集并写入账本，首次同步可能需要几十秒。'
+                : '请核对以下变更，确认后执行。'}
+            </div>
+          )}
+          {done && incomplete && (
+            <Notice>
+              {status === 'partial' ? '操作仅部分完成，请查看下方结果。' : '操作未完成，请查看下方结果。'}
+            </Notice>
+          )}
+          {guidance && <Notice>{guidance}</Notice>}
+          {done && !incomplete && !guidance && (
+            <div className="result-heading success" role="status">
+              <CircleCheck size={17} />
+              {isRead ? '查询结果' : '操作已完成'}
+            </div>
+          )}
+          {reply &&
+            (capability.id === 'plugin.bind' || capability.id === 'plugin.unbind' ? (
+              <BindingResult reply={reply} unbind={capability.id === 'plugin.unbind'} />
+            ) : (
+              <Result
+                value={reply.result}
+                schema={capability.output_schema}
+                view={capability.presentation}
+              />
+            ))}
+        </div>
+        <footer>
+          {!done && !uncertain && (
+            <button type="button" className="btn" onClick={onClose} disabled={busy}>
+              取消
+            </button>
+          )}
+          {done || uncertain ? (
+            <button className="btn primary" type="button" onClick={onClose}>
+              关闭窗口
+            </button>
+          ) : (
+            <button className="btn primary" type="submit" disabled={busy || !node.online} key={label}>
+              {busy ? <LoaderCircle className="spin" size={15} /> : preview && <Check size={16} />}
+              {label}
+            </button>
+          )}
+        </footer>
+      </form>
+    </Modal>
+  )
+}

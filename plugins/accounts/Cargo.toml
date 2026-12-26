@@ -1,0 +1,16 @@
+[package]
+name = "agentdrome-accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentdrome-plugin-sdk.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+ring.workspace = true
+zeroize.workspace = true
+tempfile.workspace = true

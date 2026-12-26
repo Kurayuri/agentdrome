@@ -1,0 +1,20 @@
+[package]
+name = "agentdrome-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentdrome-contracts.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+libc.workspace = true
+jsonschema = { version = "0.37", default-features = false }

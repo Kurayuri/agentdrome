@@ -162,3 +162,12 @@ cython_debug/
 
 # Custom
 .planning/
+
+# Agentdrome framework
+node_modules/
+**/.vite/
+*.tsbuildinfo
+playwright-report/
+test-results/
+.agentdrome/
+3rdparty/

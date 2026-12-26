@@ -1,0 +1,303 @@
+import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { appName, findAction, type Fields } from './contracts'
+import { useDashboard, useRead, useReadEach } from './dashboard'
+import { AgentName, Badge, DataState, Empty, Panel, Table, translate } from './ui'
+
+type Account = {
+  id: string
+  name: string
+  app: string
+  custody: string
+  kind: string
+  status: string
+  nodes: string[]
+}
+type Provider = {
+  assigned: boolean
+  custody: string
+  id: string
+  name: string
+  app: string
+  account_id: string
+  protocol: string
+  model: string
+  base_url: string
+}
+
+function EntryButtons({ edit, remove }: { edit?: () => void; remove?: () => void }) {
+  return (
+    <>
+      {edit && (
+        <button className="icon-btn" onClick={edit} title="编辑" aria-label="编辑">
+          <Pencil size={15} />
+        </button>
+      )}
+      {remove && (
+        <button className="icon-btn danger" onClick={remove} title="删除" aria-label="删除">
+          <Trash2 size={15} />
+        </button>
+      )}
+    </>
+  )
+}
+
+export function Accounts() {
+  const {
+    actions,
+    launch,
+    nodes,
+    snapshot: { node },
+  } = useDashboard()
+  const accounts = useRead<{ accounts: Account[] }>('account.list')
+  const providers = useRead<{ providers: Provider[] }>('provider.list')
+  const native = useReadEach<{ status: string; source: string; mode?: string }>('account.status', 'default')
+  const people = accounts.data?.accounts ?? []
+  const items = providers.data?.providers ?? []
+  const saveAccount = findAction(actions, 'account.save')
+  const importer = findAction(actions, 'migration.providers')
+  const saveProvider = findAction(actions, 'provider.save')
+  const removeAccount = findAction(actions, 'account.remove')
+  const removeProvider = findAction(actions, 'provider.remove')
+
+  function accountForm(input?: Fields) {
+    if (!saveAccount) return
+    const available = nodes.filter((n) => n.id !== node.id).map((n) => ({ label: n.name, value: n.id }))
+    if (Array.isArray(input?.nodes))
+      for (const id of input.nodes) {
+        if (!available.some((n) => n.value === id)) available.push({ label: id + '（未连接）', value: id })
+      }
+    launch({
+      action: saveAccount,
+      title: input ? '编辑账号' : '添加账号',
+      input: input ?? { custody: 'local', kind: 'native' },
+      options: {
+        custody: [
+          { value: 'local', label: '本机托管' },
+          ...(node.role === 'hub' ? [{ value: 'hub', label: '中心托管' }] : []),
+        ],
+        nodes: available,
+      },
+    })
+  }
+  function providerForm(input?: Fields) {
+    if (!saveProvider) return
+    launch({
+      action: saveProvider,
+      title: input ? '编辑供应商' : '添加供应商',
+      input,
+      options: {
+        account_id: people
+          .filter((a) => !input || a.custody === input.custody)
+          .map((a) => ({
+            label: [a.name, translate(a.kind), translate(a.custody)].join(' · '),
+            value: a.id,
+            app: a.app,
+            kind: a.kind,
+          })),
+      },
+    })
+  }
+
+  return (
+    <>
+      <Panel title="原生登录">
+        {!native.length && (
+          <Empty title="未发现支持登录诊断的应用">
+            <a href="#plugins">查看插件</a>
+          </Empty>
+        )}
+        <div className="login-list">
+          {native.map(({ action, data, isPending }) => {
+            const login = findAction(actions, 'account.login', action.app)
+            return (
+              <div key={action.app} className="flex items-center gap-4">
+                <AgentName
+                  app={action.app}
+                  detail={data && translate(data.mode && data.mode !== 'unknown' ? data.mode : data.source)}
+                />
+                <div className="ml-auto">
+                  <Badge status={data?.status ?? (isPending ? 'pending' : 'unknown')} />
+                </div>
+                {login && (
+                  <button className="link" onClick={() => launch({ action: login })}>
+                    登录指引
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </Panel>
+      <Panel
+        title="托管账号"
+        extra={
+          saveAccount && (
+            <button className="btn primary small" onClick={() => accountForm()}>
+              <Plus />
+              添加账号
+            </button>
+          )
+        }
+      >
+        <DataState query={accounts} empty={!people.length ? '暂无托管账号' : ''}>
+          <Table columns={['账号', '应用', '认证类型', '托管位置', '状态', '操作']}>
+            {people.map((account) => {
+              const login = account.kind === 'native' && findAction(actions, 'account.login', account.app)
+              return (
+                <tr key={account.id}>
+                  <td>
+                    <span className="stack">
+                      <strong>{account.name}</strong>
+                      <small>{account.id}</small>
+                    </span>
+                  </td>
+                  <td>{appName(account.app)}</td>
+                  <td>{translate(account.kind)}</td>
+                  <td>
+                    <span className="stack">
+                      {translate(account.custody)}
+                      {account.custody === 'hub' && <small>{account.nodes.length} 个授权节点</small>}
+                    </span>
+                  </td>
+                  <td>
+                    {account.kind === 'api_key' && account.status === 'unavailable' ? (
+                      <span className="badge wait">
+                        <i />
+                        待补录密钥
+                      </span>
+                    ) : (
+                      <Badge status={account.status} />
+                    )}
+                  </td>
+                  <td>
+                    {login && (
+                      <button
+                        className="link mr-2"
+                        onClick={() =>
+                          launch({ action: login, fixed: true, input: { account_id: account.id } })
+                        }
+                      >
+                        登录指引
+                      </button>
+                    )}
+                    <EntryButtons
+                      edit={saveAccount && (() => accountForm(account))}
+                      remove={
+                        removeAccount &&
+                        (() =>
+                          launch({
+                            action: removeAccount,
+                            title: '删除账号 ' + account.name,
+                            fixed: true,
+                            input: { id: account.id },
+                          }))
+                      }
+                    />
+                  </td>
+                </tr>
+              )
+            })}
+          </Table>
+          {people.some((a) => a.kind === 'native') && (
+            <p className="panel-note">
+              原生托管账号使用独立 CLI
+              配置。请按登录指引在目标节点确认登录，桌面端和守护进程仍使用原有账号。
+            </p>
+          )}
+        </DataState>
+      </Panel>
+      <Panel
+        title="供应商"
+        extra={
+          <div className="flex flex-wrap gap-2">
+            {importer && (
+              <button className="btn small" onClick={() => launch({ action: importer })}>
+                导入供应商
+              </button>
+            )}
+            {saveProvider && (
+              <button className="btn small" disabled={!people.length} onClick={() => providerForm()}>
+                <Plus />
+                添加供应商
+              </button>
+            )}
+          </div>
+        }
+      >
+        {saveProvider && !people.length && (
+          <p className="panel-note">请先添加对应应用的账号，再为其配置供应商。</p>
+        )}
+        <DataState query={providers} empty={!items.length ? '暂无供应商' : ''}>
+          <Table columns={['供应商', '应用', '关联账号', '模型', '操作']}>
+            {items.map((item) => {
+              const account = people.find((a) => a.id === item.account_id)
+              const activate = findAction(actions, 'provider.activate', item.app)
+              const blocked = item.assigned
+                ? nodes.some((n) => n.role === 'hub' && n.online)
+                  ? ''
+                  : '中心离线'
+                : item.custody === 'hub'
+                  ? '请在授权节点启用'
+                  : !account
+                    ? '关联账号不可用'
+                    : account.kind === 'api_key' && account.status !== 'ready'
+                      ? '请先补录密钥'
+                      : ''
+              return (
+                <tr key={item.id}>
+                  <td>
+                    <span className="stack">
+                      <strong>{item.name}</strong>
+                      <small>
+                        {item.protocol} · {item.base_url}
+                      </small>
+                    </span>
+                  </td>
+                  <td>{appName(item.app)}</td>
+                  <td>{item.assigned ? '中心托管' : account?.name || item.account_id}</td>
+                  <td>{item.model || '—'}</td>
+                  <td>
+                    {!activate || blocked ? (
+                      <small className="mr-2">{blocked || '缺少应用插件'}</small>
+                    ) : (
+                      <button
+                        className="link mr-2"
+                        onClick={() =>
+                          launch({
+                            action: activate,
+                            title: '启用 ' + item.name,
+                            input: { provider_id: item.id },
+                            fixed: true,
+                          })
+                        }
+                      >
+                        启用
+                      </button>
+                    )}
+                    {item.assigned ? (
+                      <small>中心分配</small>
+                    ) : (
+                      <EntryButtons
+                        edit={saveProvider && (() => providerForm(item))}
+                        remove={
+                          removeProvider &&
+                          (() =>
+                            launch({
+                              action: removeProvider,
+                              title: '删除供应商 ' + item.name,
+                              fixed: true,
+                              input: { id: item.id },
+                            }))
+                        }
+                      />
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </Table>
+        </DataState>
+      </Panel>
+    </>
+  )
+}

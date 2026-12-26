@@ -1,0 +1,85 @@
+mod account;
+mod cli;
+mod hub;
+mod profile;
+
+use agentdrome_agent_adapter::{
+    manifest,
+    profile::Native,
+    runtime::{Desktop, Runtime},
+};
+use agentdrome_platform::{command::executable, files::home, proxy::Proxy};
+use agentdrome_plugin_sdk::{Call, Context, Phase, serve};
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{env, path::PathBuf, process::Command};
+
+pub(super) fn run() -> Result<()> {
+    serve(
+        manifest(
+            "antigravity",
+            "agy",
+            "Antigravity",
+            "配置独立的 Antigravity CLI，启动时使用 agentdrome launch agy。桌面和 SSH Hub 仍使用各自的原生登录。",
+        ),
+        handle,
+    )
+}
+
+fn gemini_dir() -> Result<PathBuf> {
+    Ok(env::var_os("AGENTDROME_AGY_HOME")
+        .or_else(|| env::var_os("GEMINI_CLI_HOME"))
+        .map(PathBuf::from)
+        .unwrap_or(home()?.join(".gemini")))
+}
+
+fn desktop() -> Result<impl Runtime> {
+    let path = home()?.join("Application/antigravity/Antigravity-x64/antigravity");
+    Ok(Desktop {
+        executable: executable(&path),
+        prepare: |cmd: &mut Command, _proxy: &Proxy, _apply: bool| {
+            cmd.env("SHELL", "/bin/sh");
+            Ok(())
+        },
+    })
+}
+
+fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
+    ensure!(
+        call.app == "agy" && matches!(call.instance.as_str(), "default" | "desktop"),
+        "invalid Antigravity target"
+    );
+    if let Some(profile) = Native::selected(ctx, call)? {
+        return Ok(match call.capability.as_str() {
+            "account.login" => profile.login("agy"),
+            "account.status" => profile.status(call, |home| cli::check_login(Some(home))),
+            "runtime.launch" => profile.launch(),
+            _ => bail!("unsupported Antigravity account operation"),
+        });
+    }
+    match call.capability.as_str() {
+        "runtime.transcripts" => agentdrome_agent_adapter::transcripts::list(ctx.data_dir(), "agy"),
+        "runtime.launch" => profile::launch(ctx),
+        "account.status" => account::status(&call.instance),
+        "account.login" => Ok(
+            json!({"app":"agy","status":"action_required","command":"agy",
+            "warnings":["system_keyring_may_be_shared"]}),
+        ),
+        "provider.activate" => profile::activate(ctx, call),
+        "provider.deactivate" => {
+            agentdrome_agent_adapter::provider::Provider::deactivate(ctx, call)
+        }
+        "quota.collect" if call.phase == Phase::Preview => {
+            Ok(json!({"app":"agy","source":"agy usage --json","network":true,"inference":false}))
+        }
+        "quota.collect" => cli::collect(),
+        action if action.starts_with("runtime.") => {
+            if call.instance == "desktop" {
+                desktop()?.dispatch(call)
+            } else {
+                hub::Hub::local()?.dispatch(call)
+            }
+        }
+        _ => bail!("unsupported Antigravity capability"),
+    }
+}

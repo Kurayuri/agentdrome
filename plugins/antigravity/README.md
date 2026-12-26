@@ -1,0 +1,51 @@
+# Antigravity 适配器
+
+`agentdrome-antigravity` 使用应用标识 `agy`。它分别管理 Linux SSH Hub 和桌面主进程，另提供受管 CLI 账号和 Gemini API 供应商。以下命令假设 `AD_HOME` 指向当前 Agentdrome 数据目录。
+
+**当前仅支持 Linux。** Linux 后端（源码 `src/linux/mod.rs`） 的 SSH Hub 检查适配 x86_64 与 aarch64 的 ELF 可执行文件，桌面端按下文的 x64 安装位置查找。其他系统的二进制若被手动加载，仅公开只读 `runtime.status`，返回 `status=unavailable` 和 `reason=unsupported_platform`。该诊断不连接 Hub、读取账号或启动进程。
+
+## 实例与配额
+
+```sh
+agentdrome --home "$AD_HOME" status --app agy
+agentdrome --home "$AD_HOME" invoke runtime.start --app agy --instance default
+agentdrome --home "$AD_HOME" invoke runtime.start --app agy --instance desktop
+agentdrome --home "$AD_HOME" invoke account.status --app agy
+agentdrome --home "$AD_HOME" invoke quota.collect --app agy
+```
+
+启动、停止、重启、刷新和激活先预览，确认后追加 `--apply`。启动与重启可传 `{"proxy":"http://127.0.0.1:7890"}` 或 `{"no_proxy":true}`。重启可能中断当前任务。
+
+- `default` 管理工作区 `agy-hub-ssh` 的持久 SSH Hub。启动前检查 `~/.antigravity-hub-server/bin/<版本>/language_server`，选择适配本机架构的可用版本。安装和升级仍由官方客户端负责。进程、共享目录主机标记、发现记录或本地监听归属不一致时停止操作。
+- `desktop` 管理 `~/Application/antigravity/Antigravity-x64/antigravity`，排除 Electron 辅助进程。桌面的实际登录需在客户端确认。
+- `account.status` 优先读取现有 SSH Hub 的认证状态。CLI 仅在 `agy help login` 明确支持 `--status` 时才运行该检查。登录文件只报告槽位和是否存在。无法确认时显示 `unknown` 或 `unavailable`。
+- `quota.collect` 仅在已安装的 CLI 支持时调用 `agy usage --json`。刷新可能访问官方服务，报告默认原生账号的窗口已用百分比或剩余请求数。受管 Gemini API Key 的账单和配额应向其供应商查询。
+
+插件默认从 PATH 查找 `agy`，可用 `AGENTDROME_AGY_BIN` 指定程序。插件依次使用 `AGENTDROME_AGY_HOME`、`GEMINI_CLI_HOME` 或 `$HOME/.gemini` 定位原生配置根目录。覆盖项使用绝对路径，指定的配置目录原样传给 CLI 的 `GEMINI_CLI_HOME`，实际支持取决于客户端版本。服务运行时，`launch agy` 使用服务环境选择程序和默认配置目录。无常驻服务时按当前终端环境查找。状态查询不会自动启动 Hub 或交互式登录。
+
+## 本机授权与切换
+
+在本机账号目录创建 `agy / native / local` 账号，以返回的 UUID 设置 `ACCOUNT_ID`，再运行官方交互客户端。
+
+```sh
+agentdrome --home "$AD_HOME" launch agy --account "$ACCOUNT_ID"
+agentdrome --home "$AD_HOME" invoke provider.activate --app agy \
+  --input '{"provider_id":"替换成供应商 UUID"}'
+agentdrome --home "$AD_HOME" launch agy
+```
+
+每个本机原生账号使用独立的 HOME 和 XDG 目录。**系统钥匙串仍可能共享**，请在客户端核对实际登录账号。`account.status` 和 `account.login` 可传 `{"account_id":"账号 UUID"}`。选中原生供应商后，无附加参数的交互启动使用该账号及所选模型。显式 `--account` 优先，客户端参数放在 `--` 后。
+
+未指定账号的 `account.login` 提示运行官方 `agy`。如果服务使用自定义程序或配置目录，请在目标终端使用同一程序的绝对路径，并将 `GEMINI_CLI_HOME` 设置为服务实际使用的原生配置目录。
+
+Gemini 供应商按 ID 和修订号建立独立目录，首次创建 `.gemini/antigravity-cli/settings.json` 时只写入模型名和 `modelProvider`。已有设置不匹配时拒绝覆盖。授权信息由本机宿主在启动时通过子进程环境注入。两种模式都只影响 `agentdrome launch agy`，返回 `scope=managed_cli`。既有桌面和 SSH Hub 会话沿用原生授权。
+
+## 清除受管 CLI 选择
+
+```sh
+agentdrome --home "$AD_HOME" invoke provider.deactivate --app agy
+```
+
+核对预览中的供应商 ID 和修订号，确认后在命令末尾加 `--apply`。该操作仅清除 `default` 实例的受管选择。原供应商失效或已被撤销时，也可以通过此操作恢复默认启动。下一次不指定账号启动会使用原生默认配置，可能切换账号。独立目录、登录、密钥、桌面和 SSH Hub 会话都会保留。当前没有受管选择时返回 `changed=false`。
+
+参考 [官方 CLI 安装与登录](https://antigravity.google/docs/install/?tab=cli)、[usage 命令](https://antigravity.google/docs/cli/commands/usage/) 和 [CLI 设置](https://antigravity.google/docs/settings/?tab=cli)。

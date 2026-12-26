@@ -1,0 +1,80 @@
+import { createContext, useContext } from 'react'
+import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
+import { findAction } from './contracts'
+import type { Action, Fields, Host, Request, Snapshot } from './contracts'
+import type { Api } from './api'
+
+export interface Dashboard {
+  api: Api
+  local: Host
+  nodes: Host[]
+  snapshot: Snapshot
+  actions: Action[]
+  conflicts: Action[][]
+  alternatives: Action[][]
+  launch: (request: Request) => void
+  switchTo: (host: Host) => void
+}
+
+export const Workspace = createContext<Dashboard | null>(null)
+
+export function useDashboard() {
+  const value = useContext(Workspace)
+  if (!value) throw new Error('Dashboard provider missing')
+  return value
+}
+
+export function useAudit() {
+  const {
+    api,
+    snapshot: { node },
+  } = useDashboard()
+  return useQuery({
+    queryKey: ['audit', node.id],
+    queryFn: ({ signal }) => api.audit(node.id, signal),
+    enabled: node.online,
+    select: (data) => data.entries,
+  })
+}
+
+function readOptions<T>(dashboard: Dashboard, action: Action | undefined, input: Fields, enabled: boolean) {
+  const {
+    api,
+    snapshot: { node },
+  } = dashboard
+  return queryOptions({
+    queryKey: [
+      'read',
+      node.id,
+      action?.plugin,
+      action?.capability.id,
+      action?.app,
+      action?.instance,
+      input,
+    ],
+    enabled: enabled && node.online && action?.capability.effect === 'read',
+    queryFn: ({ signal }) => {
+      if (!action) throw new Error('未找到可用能力')
+      return api.read<T>(node.id, action, input, signal)
+    },
+  })
+}
+
+export function useRead<T>(id: string, input: Fields = {}, enabled = true) {
+  const dashboard = useDashboard()
+  const action = findAction(dashboard.actions, id)
+  const query = useQuery(readOptions<T>(dashboard, action, input, enabled))
+  return { ...query, supported: action?.capability.effect === 'read' }
+}
+
+export function useReadEach<T>(id: string, instance?: string) {
+  const dashboard = useDashboard()
+  const available = dashboard.actions.filter(
+    (a) =>
+      a.capability.id === id && a.capability.effect === 'read' && (!instance || a.instance === instance),
+  )
+  const queries = useQueries({
+    queries: available.map((action) => readOptions<T>(dashboard, action, {}, true)),
+  })
+  return queries.map((query, i) => ({ ...query, action: available[i] }))
+}
