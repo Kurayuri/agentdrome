@@ -282,6 +282,7 @@ pub(super) fn usage(
             entry: Entry {
                 node,
                 rank: source.rank,
+                native_history: false,
                 metric: Metric::Usage(Box::new(metric)),
             },
         })?;
@@ -365,6 +366,7 @@ pub(super) fn quota(
             entry: Entry {
                 node: source.node(host, original.as_deref())?,
                 rank: source.rank,
+                native_history: false,
                 metric: Metric::Quota(Box::new(sample)),
             },
             source_node: original,

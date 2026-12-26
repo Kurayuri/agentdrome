@@ -15,17 +15,20 @@ WITH channels AS (
     SELECT node,app,id,at,until,body,1 AS gateway FROM entries WHERE origin='gateway' AND kind='usage'
 ), scoped AS (
     SELECT node,app,id,at,gateway,
+           CASE WHEN until IS NULL THEN 1 ELSE json_extract(body,'$.metric.usage.requests') END AS requests,
            CASE WHEN until IS NULL THEN json_extract(body,'$.metric.usage.metadata_v2.request_id') END AS ref
     FROM channels
     WHERE (?1 IS NULL OR node=?1) AND (?2 IS NULL OR app=?2)
     AND at>=?3 AND at<?4 AND (until IS NULL OR until<=?4)
 ), keys AS (
-    SELECT node,app,id,at,gateway,
+    SELECT node,app,id,at,gateway,requests,
         CASE WHEN length(ref)=73 AND substr(ref,1,9)='response:'
             AND substr(ref,10) NOT GLOB '*[^0-9a-f]*' THEN ref END AS request_id
     FROM scoped
 )
-SELECT node,app,request_id,COUNT(*)-SUM(gateway),SUM(gateway),
+SELECT node,app,request_id,
+       SUM(CASE WHEN gateway=0 THEN requests ELSE 0 END),
+       SUM(CASE WHEN gateway=1 THEN requests ELSE 0 END),
        MIN(id) FILTER (WHERE gateway=0),MIN(id) FILTER (WHERE gateway=1)
 FROM keys GROUP BY node,app,request_id
 ORDER BY MAX(at) DESC,node,app,request_id";

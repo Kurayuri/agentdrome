@@ -26,12 +26,29 @@ pub struct Entry {
     /// 0 = native, 1 = switch, 2 = client ledger, 3 = committed central history,
     /// 4 = ledger-owned retention marker or additive local rollup.
     pub rank: u8,
+    /// An imported detail can supersede a native measurement, or the
+    /// scanner can encounter that ID after import. Keep this witness separate
+    /// from the winning price, attribution, revision and source authority.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_history: bool,
     pub metric: Metric,
 }
 
 type Projection<'a> = (i64, Option<i64>, &'a str, &'a str, &'a str, String);
 
 impl Entry {
+    pub fn native(&self) -> bool {
+        match &self.metric {
+            Metric::Usage(u) => self.native_history || self.rank == 0 && u.source != "gateway",
+            Metric::Retired(m) => m.native,
+            Metric::Quota(_) => false,
+        }
+    }
+
+    pub fn requires_v3(&self) -> bool {
+        self.rank == retention::RANK || self.native_history
+    }
+
     pub fn key(&self) -> (&str, &str, &str, &str) {
         let (kind, app, id) = match &self.metric {
             Metric::Usage(u) => ("usage", &u.app, &u.id),
@@ -42,6 +59,12 @@ impl Entry {
     }
     pub fn validate(&self) -> Result<()> {
         text(&self.node)?;
+        ensure!(
+            !self.native_history
+                || (1..=3).contains(&self.rank)
+                    && matches!(&self.metric, Metric::Usage(u) if u.end.is_none() && !u.id.starts_with("gateway:")),
+            "unexpected native scanner evidence"
+        );
         if self.rank == retention::RANK {
             return retention::validate(self);
         }
@@ -206,6 +229,8 @@ pub struct Report {
     #[serde(skip_serializing_if = "zero")]
     pub retired: usize,
     pub conflicts: usize,
+    #[serde(skip)]
+    pub(super) coverage_changed: bool,
 }
 
 impl Report {
@@ -216,11 +241,21 @@ impl Report {
     pub fn merge(&mut self, db: &Connection, row: &Entry) -> Result<Option<Entry>> {
         row.validate()?;
         if let Metric::Usage(u) = &row.metric {
-            if let Some(marker) = retention::prior(db, &row.node, &u.app, &u.id)? {
+            if let Some(mut marker) = retention::prior(db, &row.node, &u.app, &u.id)? {
                 // Count towards a valid receipt for old senders. The marker
                 // survives retries, a different timestamp and later revisions.
                 self.duplicates += 1;
                 self.retired += 1;
+                if row.rank == 0
+                    && row.native()
+                    && !marker.native()
+                    && let Metric::Retired(m) = &mut marker.metric
+                {
+                    m.native = true;
+                    marker.validate()?;
+                    marker.write(db)?;
+                    self.coverage_changed = true;
+                }
                 return Ok(Some(marker));
             }
             retention::check_overlap(db, &row.node, u)?;
@@ -239,17 +274,23 @@ impl Report {
         } else {
             row
         };
-        let prior = if let Some(prior) = lookup(db, row.key())? {
-            if prior.metric == row.metric && prior.rank >= row.rank {
-                self.duplicates += 1;
-                return Ok(Some(prior));
-            }
+        let prior = if let Some(mut prior) = lookup(db, row.key())? {
             // A native scan after import sees fewer fields than the original
             // ledger. A matching physical request and counts preserve its price.
             if row.rank == 0
                 && let Metric::Usage(u) = &row.metric
                 && replayed(&prior, u)
             {
+                if row.native() && !prior.native() {
+                    prior.native_history = true;
+                    prior.validate()?;
+                    prior.write(db)?;
+                    self.coverage_changed = true;
+                }
+                self.duplicates += 1;
+                return Ok(Some(prior));
+            }
+            if prior.metric == row.metric && prior.rank >= row.rank {
                 self.duplicates += 1;
                 return Ok(Some(prior));
             }
@@ -271,12 +312,23 @@ impl Report {
             self.inserted += 1;
             None
         };
-        row.write(db)?;
+        if row.rank > 0 && prior.as_ref().is_some_and(Entry::native) {
+            let mut accepted = row.clone();
+            accepted.native_history = true;
+            accepted.validate()?;
+            accepted.write(db)?;
+            self.coverage_changed = true;
+        } else {
+            row.write(db)?;
+        }
         Ok(prior)
     }
 
     pub fn finish(&self, db: &Connection) -> Result<()> {
-        if self.inserted + self.updated > 0 {
+        if self.coverage_changed {
+            retention::protect(db)?;
+        }
+        if self.inserted + self.updated > 0 || self.coverage_changed {
             bump(db)?;
         }
         Ok(())
@@ -326,6 +378,7 @@ pub fn init(db: &Connection) -> Result<()> {
         tx.execute_batch("DROP VIEW IF EXISTS reported; DROP VIEW active_days;")?;
     }
     tx.execute_batch(include_str!("schema.sql"))?;
+    retention::require_coverage(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -385,6 +438,7 @@ pub fn ingest(
             Entry {
                 node: node.to_owned(),
                 rank: 0,
+                native_history: false,
                 metric,
             },
         )?;

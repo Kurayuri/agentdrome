@@ -58,6 +58,7 @@ fn skips_zero_older_amounts_unmeasured_rows_and_day_totals() {
     Entry {
         node: "a".into(),
         rank: 2,
+        native_history: false,
         metric: Metric::Usage(serde_json::from_value(day).unwrap()),
     }
     .write(&db)

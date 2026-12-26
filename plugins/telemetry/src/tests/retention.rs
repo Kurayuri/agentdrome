@@ -1,4 +1,5 @@
 use super::*;
+mod coverage;
 
 const DAY: i64 = 86400;
 
@@ -135,6 +136,7 @@ fn invalid_or_unsafe_scope_never_cleans_nearby_history() {
         ledger::Entry {
             node: "real".into(),
             rank: 3,
+            native_history: false,
             metric: ledger::Metric::Usage(serde_json::from_value(usage).unwrap()),
         }
         .write(&db)
@@ -318,6 +320,15 @@ fn legacy_and_supplement_aliases_cannot_reintroduce_removed_records() {
         )["retired"],
         2
     );
+    // The first native replay of an imported ID only adds a coverage
+    // witness. Neither the original ID nor its measurement returns.
+    assert_eq!(handle(&mut ctx, &comparison).unwrap()["native_matches"], 1);
+    let witnessed = read(&mut ctx, "export", json!({}));
+    assert_eq!(witnessed["total"], post["total"]);
+    assert_ne!(witnessed["snapshot"], post["snapshot"]);
+    assert!(!witnessed.to_string().contains("resp_original"));
+    assert!(!witnessed.to_string().contains(&alias));
+    assert_eq!(ingest(&mut ctx, json!([sample(&alias, 21)]))["retired"], 1);
     legacy.execute_batch(
         "CREATE TABLE usage_daily_rollups(date TEXT,app_type TEXT,model TEXT,request_count INTEGER,
          input_tokens INTEGER,output_tokens INTEGER,total_cost_usd TEXT,day_start_utc INTEGER,day_end_utc INTEGER);
@@ -329,7 +340,7 @@ fn legacy_and_supplement_aliases_cannot_reintroduce_removed_records() {
     proxy["source"] = json!("proxy");
     proxy["status_code"] = json!(200);
     assert!(write(&mut ctx, "ingest", json!({"records":[proxy]})).is_err());
-    assert_eq!(read(&mut ctx, "export", json!({})), post);
+    assert_eq!(read(&mut ctx, "export", json!({})), witnessed);
 }
 
 #[test]

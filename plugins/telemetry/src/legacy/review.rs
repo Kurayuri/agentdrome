@@ -219,6 +219,7 @@ impl Check {
         report.updated += self.report.updated;
         report.duplicates += self.report.duplicates;
         report.retired += self.report.retired;
+        report.coverage_changed |= self.report.coverage_changed;
         report.conflicts += self.report.conflicts;
         let source = &snapshot.source;
         let mut unused: BTreeSet<_> = source.node_map.keys().collect();
