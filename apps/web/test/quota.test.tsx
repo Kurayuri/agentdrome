@@ -234,3 +234,40 @@ it('keeps unsupported target fields out of legacy history reads', () => {
     quotaInput([legacy], 'telemetry.quota', { target_id: 'x', provider: 'p', account_ref: 'u' }, 'n'),
   ).toEqual({ provider: 'p' })
 })
+
+it('marks an earlier default login as historical after the directory binding changes', async () => {
+  const current: QuotaTarget = {
+    node: home.id,
+    app: 'codex',
+    id: 'native:current',
+    revision: 'original',
+    pool_ref: 'pool-A',
+    kind: 'native',
+    capability: 'quota.native',
+    available: true,
+    status: 'ready',
+    login_status: 'authenticated',
+    custody: 'local',
+  }
+  const at = Math.floor(Date.now() / 1000)
+  const sample: Sample = {
+    node: home.id,
+    app: 'codex',
+    provider: 'native',
+    status: 'ok',
+    at,
+    last_success_at: at,
+    target_v2: { id: current.id, revision: current.revision, pool_ref: current.pool_ref },
+    metrics: [{ label: 'Weekly', percent: 93 }],
+  }
+  const { client } = setup([current], [sample])
+  await screen.findByRole('region', { name: 'Codex 配额目标' })
+  const row = within((await screen.findByText('已用 93%')).closest('tr')!)
+  expect(row.getByText('当前原生登录')).toBeTruthy()
+  current.revision = 'changed'
+  current.pool_ref = 'pool-B'
+  await client.invalidateQueries()
+  expect(await row.findByText(/采样时的登录，无法核实为同一账号/)).toBeTruthy()
+  expect(row.queryByText('当前原生登录')).toBeNull()
+  expect(row.getByText(/历史值 · 刚刚/)).toBeTruthy()
+})

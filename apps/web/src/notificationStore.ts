@@ -83,7 +83,7 @@ async function digest(key: string) {
 function body(source: Source, count: number, threshold: number) {
   switch (source) {
     case 'quota':
-      return count + ' 项本机额度剩余不超过 ' + threshold + '%。请查看用量与配额。'
+      return count + ' 项本机额度在采样时剩余不超过 ' + threshold + '%。请在用量与配额中核对账号。'
     case 'auth':
       return count + ' 项配额查询报告授权失效。请在本机核实登录。'
     case 'grants':
