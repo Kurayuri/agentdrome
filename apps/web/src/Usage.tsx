@@ -7,6 +7,7 @@ import { RefreshCw } from 'lucide-react'
 import { Pages, pageSize } from './UsagePages'
 import { UsageFilters, type UsageFilter } from './UsageFilters'
 import { Reconciliation } from './Reconciliation'
+import { accepts, channels, gatewayNote, instanceLabel, usageActions } from './ledger/usage'
 import { appName, findAction } from './contracts'
 import { applicationIds, promptModel, sessionLabels, sourceName } from './applications'
 import { PromptGroups } from './SourceInfo'
@@ -112,7 +113,7 @@ export function Measurement({
     ['计数单位', promptModel(row) ? '提示词 × 模型（每轮可能包含多次调用）' : undefined],
     ['事件修订', row.revision?.toString()],
     ['来源引用', meta?.source_ref],
-    ['客户端实例', meta?.instance],
+    ['客户端实例', instanceLabel(meta?.instance)],
     ['账号引用', meta?.account_ref ?? '未知'],
     ['报表分组', row.account_alias],
     ['身份依据', translate(meta?.evidence ?? 'unknown')],
@@ -240,15 +241,11 @@ const periods = [
 ]
 
 export function Usage() {
-  const { actions, nodes, launch, snapshot, switchTo } = useDashboard()
+  const { actions, nodes, launch, snapshot, local, switchTo } = useDashboard()
   const [channel, setChannel] = useState<'sessions' | 'gateway'>('sessions')
-  const canChoose =
-    snapshot.node.role === 'hub' &&
-    ['telemetry.summary', 'telemetry.history'].every((id) => {
-      const field = findAction(actions, id)?.capability.input_schema.properties?.channel
-      return field && (!field.enum || field.enum.includes('gateway'))
-    })
-  const gateway = canChoose && channel === 'gateway'
+  const { gateway: canChoose, reprice, compare, exclude } = usageActions(actions, snapshot.node.id === local.id)
+  const gateway = channel === 'gateway'
+  const lostChannel = gateway && !canChoose
   const [period, setPeriod] = useState(7)
   const [offset, setOffset] = useState(0)
   const [quotaOffset, setQuotaOffset] = useState(0)
@@ -266,7 +263,6 @@ export function Usage() {
     ...(app && { app }),
     ...(period && { from: start.getTime() / 1000, to: end.getTime() / 1000 }),
   }
-  const reprice = findAction(actions, 'telemetry.reprice')
   const [tools, setTools] = useState<'filters' | 'audit'>()
   const [saved, setSaved] = useState<{ scope: string; fields: UsageFilter }>()
   const supportsFilters = ['telemetry.history', 'telemetry.summary'].every(
@@ -277,20 +273,20 @@ export function Usage() {
   )
   const meter = exactSource ? selectedSource : ''
   const lostSourceFilter = !!selectedSource && !gateway && !exactSource
-  const canReprice = !meter || !!reprice?.capability.input_schema.properties?.source
   const reportScope = JSON.stringify([snapshot.node.id, findAction(actions, 'telemetry.summary')?.plugin])
   const advanced = supportsFilters && saved?.scope === reportScope ? saved.fields : {}
   const usageFilter = { ...filter, ...advanced, ...(canChoose && { channel }), ...(meter && { source: meter }) }
-  const canAudit = Boolean(
-    findAction(actions, 'telemetry.exclusions') || (canChoose && findAction(actions, 'telemetry.reconcile')),
-  )
-  const catalog = useRead<{ providers: Provider[] }>('provider.list', {}, gateway)
-  const summary = useRead<Summary>('telemetry.summary', usageFilter, !lostSourceFilter)
-  const history = useRead<{ records: Detail[]; has_more: boolean }>('telemetry.history', {
-    ...usageFilter,
-    limit: pageSize,
-    offset,
-  }, !lostSourceFilter)
+  const page = { ...usageFilter, limit: pageSize, offset }
+  const canReprice = reprice && (!gateway || channels(reprice.capability.input_schema.properties?.channel)) &&
+    accepts(reprice, page)
+  const auditPage = { ...filter, limit: pageSize, offset: 0 }
+  const canCompare = !!compare && accepts(compare, auditPage)
+  const canExclude = !!exclude && accepts(exclude, auditPage)
+  const canAudit = canCompare || canExclude
+  const catalog = useRead<{ providers: Provider[] }>('provider.list', {}, gateway && canChoose)
+  const canRead = !lostChannel && !lostSourceFilter
+  const summary = useRead<Summary>('telemetry.summary', usageFilter, canRead)
+  const history = useRead<{ records: Detail[]; has_more: boolean }>('telemetry.history', page, canRead)
   const [quotaSelection, setQuotaSelection] = useState<{ scope: string; fields: QuotaFilters }>()
   const quotaScope = JSON.stringify([snapshot.node.id, source, app])
   const quotaFilter = quotaSelection?.scope === quotaScope ? quotaSelection.fields : {}
@@ -342,6 +338,12 @@ export function Usage() {
     setOffset(0)
     setQuotaOffset(0)
   }
+  if (lostChannel) return (
+    <Notice>
+      当前账本已不支持单独查询网关用量，已暂停读取。
+      <button className="link" onClick={() => { setChannel('sessions'); resetPages() }}>返回本地会话与导入</button>
+    </Notice>
+  )
   if (lostSourceFilter) return (
     <Notice>
       当前账本已不支持计量来源筛选，已暂停读取。
@@ -478,7 +480,8 @@ export function Usage() {
       >
         {gateway && (
           <p className="panel-note">
-            仅统计由此中心转发的请求。会话与导入记录单独统计，缺失的计量保留为未知。
+            {gatewayNote(snapshot.node.role)}同一请求可能同时出现在会话与网关中，两侧不能相加。缺少计量时费用未知。
+            {snapshot.node.id !== local.id && '补价需在该设备的本地控制台操作。'}
           </p>
         )}
         <DataState query={summary}>
@@ -585,7 +588,7 @@ export function Usage() {
                 launch({
                   action: reprice,
                   title: '补齐本页未知费用',
-                  input: { ...usageFilter, limit: pageSize, offset },
+                  input: page,
                   fixed: true,
                 })
               }
@@ -595,7 +598,9 @@ export function Usage() {
           )
         }
       >
-        {reprice && !canReprice && <p className="panel-note">当前补价插件不支持计量来源筛选，已停用本页补价。</p>}
+        {reprice && !canReprice && <p className="panel-note">
+          当前补价插件不支持{meter ? '计量来源筛选' : '当前通道或筛选条件'}，已停用本页补价。
+        </p>}
         <DataState query={history} empty={!entries.length ? '暂无请求记录' : ''}>
           <Table
             columns={[
@@ -707,7 +712,8 @@ export function Usage() {
         <Reconciliation
           filter={filter}
           nodeName={nodeName}
-          canCompare={!!canChoose}
+          comparison={canCompare}
+          excluded={canExclude}
           onClose={() => setTools(undefined)}
         />
       )}

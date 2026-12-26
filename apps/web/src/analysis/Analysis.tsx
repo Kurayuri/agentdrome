@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { findAction } from '../contracts'
 import { useDisplay } from './display'
 import { useDashboard } from '../dashboard'
+import { channels, gatewayReader } from '../ledger/usage'
 import { Empty, Notice } from '../ui'
 import { lastMonth, type Scope } from './dates'
 import { Filters } from './Scope'
@@ -41,7 +42,10 @@ export default function Analysis() {
   const source = quotas ? quota : usage
   const properties = name && findAction(actions, name)?.capability.input_schema?.properties
   // Never silently widen a report when switching to a view that cannot represent its filters.
-  const unsupported = Object.keys(source).some(
+  const unsupported = (source.channel === 'gateway' && (
+    !channels(properties?.channel) ||
+    ((name === 'telemetry.summary' || name === 'telemetry.history') && !gatewayReader(actions, name))
+  )) || Object.keys(source).some(
     (k) => !['from', 'to', 'utc_offset_minutes'].includes(k) && !properties?.[k],
   )
   const scope = source

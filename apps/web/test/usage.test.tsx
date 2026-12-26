@@ -10,6 +10,14 @@ import { Usage } from '../src/Usage'
 
 const home: Host = { id: 'h', name: 'Hub', role: 'hub', online: true, last_seen: 1 }
 const peer: Host = { ...home, id: 'n', name: 'Node', role: 'node' }
+const outputs: Record<string, string[]> = {
+  'telemetry.summary': ['requests', 'input', 'output', 'cost_usd', 'groups'],
+  'telemetry.history': ['records', 'has_more'],
+  'telemetry.reprice': ['receipt', 'eligible', 'repriced', 'estimated_usd', 'skipped', 'unknown', 'changes', 'has_more'],
+  'telemetry.reconcile': ['counts', 'pairs', 'has_more'],
+  'telemetry.exclusions': ['items', 'has_more'],
+  'pricing.quote': ['records'],
+}
 
 function action(id: string, app = ''): Action {
   return {
@@ -21,17 +29,22 @@ function action(id: string, app = ''): Action {
       title: id,
       version: 1,
       description: '',
-      visibility: 'public',
+      visibility: ['telemetry.reprice', 'telemetry.exclusions'].includes(id) ? 'local' : 'public',
       effect: ['telemetry.sync', 'quota.collect'].includes(id) ? 'refresh' : 'read',
       resource: '',
-      input_schema: { properties: { channel: { enum: ['sessions', 'gateway'] } } },
-      output_schema: {},
+      input_schema: { properties: {
+        node: { type: 'string' }, app: { type: 'string' }, from: { type: 'integer' }, to: { type: 'integer' },
+        limit: { type: 'integer' }, offset: { type: 'integer' }, instance: { type: 'string' },
+        channel: { type: 'string', enum: ['sessions', 'gateway'] }, records: { type: 'array' },
+      } },
+      output_schema: { type: 'object', required: outputs[id] },
       presentation: '',
     },
   }
 }
 
-function mount(results: Record<string, unknown>, node = home, enhanced = false, repriceSource?: boolean) {
+function mount(results: Record<string, unknown>, node = home, enhanced = false, repriceSource?: boolean,
+  configure?: (actions: Action[]) => void, local = node) {
   const defaults: Record<string, unknown> = {
     'telemetry.summary': { groups: [], requests: 0 },
     'telemetry.history': { records: [] },
@@ -49,7 +62,7 @@ function mount(results: Record<string, unknown>, node = home, enhanced = false, 
   const launch = vi.fn()
   const dashboard = {
     api: apiClient('synthetic', vi.fn()),
-    local: node,
+    local,
     nodes: node.role === 'hub' ? [home, peer] : [node],
     snapshot: { node, nodes: [], bindings: [], plugins: [] },
     actions: [
@@ -79,17 +92,23 @@ function mount(results: Record<string, unknown>, node = home, enhanced = false, 
     for (const row of readers) {
       Object.assign(row.capability.input_schema.properties!, { source: { type: 'string' } })
     }
-    dashboard.actions.push(reprice)
+    dashboard.actions.push(reprice, action('pricing.quote'))
   }
   if ('provider.list' in results) dashboard.actions.push(action('provider.list'))
-  render(
+  configure?.(dashboard.actions)
+  const view = () => (
     <QueryClientProvider client={client}>
-      <Workspace.Provider value={dashboard}>
+      <Workspace.Provider value={{ ...dashboard }}>
         <Usage />
       </Workspace.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { events, launch, switchTo, user: userEvent.setup() }
+  const { rerender } = render(view())
+  const refresh = (change: (actions: Action[]) => void) => {
+    change(dashboard.actions)
+    rerender(view())
+  }
+  return { events, launch, switchTo, refresh, user: userEvent.setup() }
 }
 
 afterEach(() => {
@@ -165,6 +184,128 @@ it('labels legacy health without claiming a successful usage run', async () => {
   expect(screen.getByText(/最近采集（含配额）/)).toBeTruthy()
   expect(screen.queryByText('尚未采集用量')).toBeNull()
 })
+
+const measured = {
+  id: 'probe', app: 'codex', model: 'local-test', at: 1717000000, provider: 'p',
+  cost_kind: 'unknown', requests: 1, input: 9, output: 3, cache_read: 0, cache_write: 0,
+}
+const reconciled = {
+  counts: { linked: 0, ambiguous: 0, sessions_only: 1, gateway_only: 1, no_session_id: 0, no_gateway_id: 0 },
+  pairs: [], has_more: false,
+}
+
+it('requires an explicit return to sessions when gateway support disappears', async () => {
+  const { user, events, refresh } = mount({}, peer)
+  await user.click(screen.getByRole('button', { name: '网关实测' }))
+  await screen.findByText('所选范围暂无网关回包用量')
+  events.length = 0
+  refresh((actions) => { delete actions[1].capability.input_schema.properties!.channel })
+  await screen.findByText(/已不支持单独查询网关用量/)
+  expect(events.some((e) => e.capability === 'telemetry.history')).toBe(false)
+  await user.click(screen.getByRole('button', { name: '返回本地会话与导入' }))
+  await screen.findByText('所选时段暂无用量记录')
+  expect(events.find((e) => e.capability === 'telemetry.history')!.input).not.toHaveProperty('channel')
+})
+
+it('pins the selected repricing plugin only on a supporting local host', async () => {
+  const bodies: Fields[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return Response.json({ status: 'preview', operation_id: 'local' })
+  })
+  const api = apiClient('synthetic', vi.fn())
+  const price = action('telemetry.reprice')
+  price.capability.effect = 'write'
+  await api.invoke(home.id, price, { channel: 'gateway' }, { localNode: home.id })
+  await api.invoke(home.id, price, { channel: 'sessions' })
+  expect(bodies[0].expected_plugin).toBe(price.plugin)
+  expect(bodies[1]).not.toHaveProperty('expected_plugin')
+})
+
+it.each([peer, { ...home, role: 'standalone' as const }])(
+  'reads and previews the exact local gateway page on $role without invoking the upstream', async (node) => {
+    const { user, events, launch } = mount({
+      'telemetry.history': { records: [{ ...measured, node: node.id, source: 'gateway' }], has_more: true },
+      'telemetry.reconcile': reconciled,
+    }, node, true, true)
+    await user.click(screen.getByRole('button', { name: '网关实测' }))
+    await screen.findByText(/同一请求可能同时出现在会话与网关中/)
+    expect(screen.queryByText('配额观测')).toBeNull()
+    await user.selectOptions(screen.getByLabelText('筛选应用'), 'codex')
+    await user.click(await screen.findByRole('button', { name: '下一页' }))
+    await user.click(await screen.findByRole('button', { name: '补齐本页费用' }))
+    const history = events.filter((e) => e.capability === 'telemetry.history').at(-1)!
+    expect(history).toMatchObject({ node: node.id, input: { app: 'codex', channel: 'gateway', offset: 15 } })
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({
+      fixed: true, input: history.input, action: expect.objectContaining({ capability: expect.objectContaining({ id: 'telemetry.reprice' }) }),
+    }))
+    await user.click(screen.getByRole('button', { name: '核账与排除原因' }))
+    await screen.findByText(/仅会话 1 组，仅网关 1 组/)
+    const comparison = events.find((e) => e.capability === 'telemetry.reconcile')!
+    expect(comparison).toMatchObject({ node: node.id, input: { app: 'codex', offset: 0 } })
+    expect(comparison.input).not.toHaveProperty('channel')
+    expect(events.some((e) => !/^telemetry\.(summary|history|quota|health|reconcile)$/.test(e.capability))).toBe(false)
+  },
+)
+
+it.each(['old', 'sessions-only', 'incomplete-output', 'refresh', 'other-ledger'])(
+  'keeps v1 reads unqualified for %s and checks the independent reconciliation contract', async (reason) => {
+    const { user, events } = mount({ 'telemetry.reconcile': reconciled }, peer, true, undefined, (actions) => {
+      const history = actions[1]
+      const cap = history.capability
+      if (reason === 'old') delete cap.input_schema.properties!.channel
+      if (reason === 'sessions-only') cap.input_schema.properties!.channel.enum = ['sessions']
+      if (reason === 'incomplete-output') cap.output_schema.required = ['records']
+      if (reason === 'refresh') cap.effect = 'refresh'
+      if (reason === 'other-ledger') history.plugin = 'other'
+    })
+    await screen.findByText('所选时段暂无用量记录')
+    expect(screen.queryByRole('button', { name: '网关实测' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '核账与排除原因' }))
+    await screen.findByText(/仅会话 1 组，仅网关 1 组/)
+    expect(events.some((e) => Object.hasOwn(e.input, 'channel'))).toBe(false)
+  },
+)
+
+it.each(['remote', 'no-rates', 'wrong-output', 'wrong-visibility', 'no-channel', 'no-offset'])(
+  'keeps the gateway page readable without offering mismatched writes (%s)', async (reason) => {
+    const { user, launch } = mount({
+      'telemetry.history': { records: [{ ...measured, node: peer.id, source: 'gateway' }] },
+    }, peer, true, true, (actions) => {
+      const cap = actions.find((a) => a.capability.id === 'telemetry.reprice')!.capability
+      if (reason === 'no-rates') actions.pop()
+      if (reason === 'wrong-output') cap.output_schema.required = ['receipt']
+      if (reason === 'wrong-visibility') cap.visibility = 'public'
+      if (reason === 'no-channel') delete cap.input_schema.properties!.channel
+      if (reason === 'no-offset') delete cap.input_schema.properties!.offset
+      const compare = actions.find((a) => a.capability.id === 'telemetry.reconcile')!.capability
+      compare.output_schema.required = ['counts']
+    }, reason === 'remote' ? home : peer)
+    await user.click(screen.getByRole('button', { name: '网关实测' }))
+    await screen.findByText('9 / 3')
+    expect(screen.queryByRole('button', { name: '补齐本页费用' })).toBeNull()
+    if (reason === 'remote') {
+      expect(screen.getByText(/补价需在该设备的本地控制台操作/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: '核账与排除原因' })).toBeNull()
+    }
+    expect(launch).not.toHaveBeenCalled()
+  },
+)
+
+it.each([['managed_cli', '受管 CLI（具名实例未知）'], ['named-01', 'named-01']])(
+  'retains the observed instance filter and labels %s accurately', async (instance, label) => {
+    const { user, events } = mount({ 'telemetry.history': {
+      records: [{ ...measured, node: peer.id, source: 'codex_session', metadata_v2: { instance } }],
+    } }, peer, true)
+    await user.click(screen.getByRole('button', { name: '筛选与账号映射' }))
+    expect(screen.getByText(/managed_cli 表示受管 CLI/)).toBeTruthy()
+    await user.type(screen.getByLabelText('实例'), instance)
+    await user.click(screen.getByRole('button', { name: '应用筛选' }))
+    await user.click(await screen.findByRole('button', { name: '计量明细' }))
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(events.filter((e) => e.capability === 'telemetry.history').at(-1)?.input.instance).toBe(instance)
+  },
+)
 
 it('filters pending gateway measurements by source even if the ledger is empty', async () => {
   const { user } = mount({
@@ -323,6 +464,9 @@ it('keeps legacy selectors and daily pricing fields even without live pairings o
       },
     },
     { ...home, role: 'standalone' },
+    false,
+    undefined,
+    (actions) => { for (const row of actions) delete row.capability.input_schema.properties!.channel },
   )
   await user.click(screen.getByRole('button', { name: '全部' }))
   await user.selectOptions(await screen.findByLabelText('筛选来源节点'), 'archive')

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { appName } from './contracts'
 import { Modal, Notice } from './ui'
+import { instanceHint } from './ledger/usage'
 import './usage.css'
 
 type Identity = { node:string; app:string; account_ref:string }
@@ -59,6 +60,7 @@ export function UsageFilters({initial,rows,onApply,onClose,nodeName}:{
           {(Object.keys(fields) as (keyof typeof fields)[]).map(k=>
             <label className="field" key={k}>{fields[k]}<input name={k} defaultValue={initial[k]} placeholder="精确匹配" maxLength={256}/></label>)}
         </div>
+        <small>{instanceHint}</small>
         <div className="stack">
           <strong>跨机账号映射</strong>
           <small>为已核实属于同一账号的多条引用填写相同别名。映射仅用于本页报表，离开页面后清除，原始账目保持不变。</small>
