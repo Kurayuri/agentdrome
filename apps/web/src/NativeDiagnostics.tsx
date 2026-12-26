@@ -44,12 +44,47 @@ const date = (value: unknown) =>
 const version = (value: unknown) =>
   typeof value === 'string' && /^\d+\.\d+\.\d+(-prerelease)?$/.test(value) ? value : '—'
 
-function Features({ report }: { report: Fields }) {
+const revision = (value: unknown) =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : undefined
+
+function Features({ report, action, close }: { report: Fields; action: Action; close: () => void }) {
+  const { actions, launch } = useDashboard()
   const rows = Array.isArray(report.features) ? report.features.filter(record) : []
+  const align = findAction(actions, 'runtime.align', action.app)
+  const daemon = version(report.daemon_version)
+  const configRevision = revision(report.config_revision)
+  const runtimeRevision = revision(report.runtime_revision)
+  const canAlign =
+    align &&
+    align.app === action.app &&
+    align.plugin === action.plugin &&
+    align.instance === 'default' &&
+    align.capability.visibility === 'local' &&
+    align.capability.effect === 'write' &&
+    daemon !== '—' &&
+    configRevision &&
+    runtimeRevision
   return (
     <>
       <small>比较本机默认用户环境下的 CLI 与已运行的 daemon。项目目录和单次命令的参数可能改变结果。</small>
-      <Table columns={['共享开关', '本机配置', '运行状态', '检查结果']}>
+      <dl className="facts">
+        <div>
+          <dt>运行版本</dt>
+          <dd>{daemon}</dd>
+        </div>
+        <div>
+          <dt>共享配置修订</dt>
+          <dd className="mono" title={configRevision}>
+            {configRevision?.slice(0, 12) ?? '—'}
+          </dd>
+        </div>
+      </dl>
+      {canAlign && (
+        <small>
+          逐项对齐会影响共享此 daemon 的全部客户端。已有会话加载时禁止写入。不改配置文件，不重启服务。
+        </small>
+      )}
+      <Table columns={['共享开关', '本机配置', '运行状态', '检查结果', ...(canAlign ? ['单项操作'] : [])]}>
         {flags.map((name) => {
           const row = rows.find((row) => row.name === name)
           return (
@@ -58,6 +93,31 @@ function Features({ report }: { report: Fields }) {
               <td>{yes(row?.config, '开', '关')}</td>
               <td>{yes(row?.daemon, '开', '关')}</td>
               <td>{row?.status === 'match' ? '一致' : row?.status === 'mismatch' ? '不同' : '缺失'}</td>
+              {canAlign && (
+                <td>
+                  {row?.status === 'mismatch' &&
+                  typeof row.config === 'boolean' &&
+                  typeof row.daemon === 'boolean' &&
+                  row.config !== row.daemon ? (
+                    <button
+                      className="btn small"
+                      aria-label={`预览对齐 ${name}`}
+                      onClick={() => {
+                        close()
+                        launch({
+                          action: align,
+                          fixed: true,
+                          input: { name, config_revision: configRevision, runtime_revision: runtimeRevision },
+                        })
+                      }}
+                    >
+                      预览对齐
+                    </button>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+              )}
             </tr>
           )
         })}
@@ -131,6 +191,50 @@ function Slots({ report }: { report: Fields }) {
   )
 }
 
+function HubVersions({ action, close }: { action: Action; close: () => void }) {
+  const { actions, launch } = useDashboard()
+  const buttons = Object.entries({
+    'hub.verify': 'read',
+    'hub.check': 'refresh',
+    'hub.install': 'write',
+    'hub.rollback': 'write',
+  }).flatMap(([id, effect]) => {
+    const next = findAction(actions, id, action.app)
+    if (
+      !next ||
+      next.plugin !== action.plugin ||
+      next.app !== action.app ||
+      next.capability.effect !== effect ||
+      next.capability.visibility !== 'local'
+    )
+      return []
+    return [next]
+  })
+  if (!buttons.length) return null
+  return (
+    <section aria-label="SSH Hub 版本" className="grid gap-2">
+      <strong>SSH Hub 版本</strong>
+      <small>
+        先检查稳定版，再确认安装。检查和下载分别联网。安装和回退只影响下次受管启动，当前进程保持运行。
+      </small>
+      <div className="flex flex-wrap gap-2">
+        {buttons.map((next) => (
+          <button
+            key={next.capability.id}
+            className="btn small"
+            onClick={() => {
+              close()
+              launch({ action: next, fixed: true, input: {} })
+            }}
+          >
+            {next.capability.title}
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 function Report({ action, close }: { action: Action; close: () => void }) {
   const { api, local } = useDashboard()
   const query = useQuery({
@@ -162,13 +266,18 @@ function Report({ action, close }: { action: Action; close: () => void }) {
         ) : (
           <>
             <strong>{statuses[String(report.status)]}</strong>
-            {action.app === 'codex' ? <Features report={report} /> : <Slots report={report} />}
+            {action.app === 'codex' ? (
+              <Features report={report} action={action} close={close} />
+            ) : (
+              <Slots report={report} />
+            )}
             {Array.isArray(report.warnings) &&
               report.warnings.map((code, i) =>
                 typeof code === 'string' && Object.hasOwn(notes, code) ? (
                   <Notice key={i}>{notes[code]}</Notice>
                 ) : null,
               )}
+            {action.app === 'agy' && <HubVersions action={action} close={close} />}
           </>
         )}
       </div>

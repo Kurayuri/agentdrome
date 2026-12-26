@@ -35,16 +35,17 @@ import {
 } from './api'
 import { actionKey, discover, roleName, scope, type Action, type Host, type Request } from './contracts'
 import { Workspace, useDashboard } from './dashboard'
-import { Accounts } from './Accounts'
 import { Agents, AuditLog, Nodes, Overview } from './Overview'
-import { Usage } from './Usage'
-import { Plugins } from './Plugins'
 import { ActionDialog } from './ActionDialog'
 import { CollectionGuide, LocalSettings } from './LocalSettings'
 import { BrowserLogin, revokeRemembered } from './local'
+import { NotificationListener } from './Notifications'
 import { Badge, Brand, Empty, Modal, Notice, Pending, time, translate } from './ui'
 
 const Analysis = lazy(() => import('./analysis/Analysis'))
+const Accounts = lazy(() => import('./Accounts').then(({ Accounts }) => ({ default: Accounts })))
+const Plugins = lazy(() => import('./Plugins').then(({ Plugins }) => ({ default: Plugins })))
+const Usage = lazy(() => import('./Usage').then(({ Usage }) => ({ default: Usage })))
 const pages = [
   { id: 'overview', label: '概览', title: '运行概览', icon: LayoutDashboard, view: Overview },
   { id: 'nodes', label: '节点管理', title: '节点管理', icon: Network, view: Nodes },
@@ -473,6 +474,7 @@ function Session({ token, exit }: { token: string; exit: (expired: boolean) => v
   const [api] = useState(() => apiClient(token, () => exit(true)))
   return (
     <QueryClientProvider client={client}>
+      <NotificationListener api={api} />
       <Console api={api} logout={() => exit(false)} />
     </QueryClientProvider>
   )

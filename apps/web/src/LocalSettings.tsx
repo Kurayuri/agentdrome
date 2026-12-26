@@ -18,6 +18,9 @@ import {
 } from './local'
 import { Sync, type Health } from './UsageSync'
 import { Delivery } from './Delivery'
+import { LedgerBackups } from './LedgerBackups'
+import { JobHistory } from './JobHistory'
+import { NotificationSettings } from './Notifications'
 import { Modal, Notice, Panel, Pending, Table, number, time } from './ui'
 import './local.css'
 
@@ -53,10 +56,11 @@ function scheduleLabel(policy: Schedule) {
 function Effective({ settings }: { settings: Settings }) {
   return (
     <div className="local-effective stack">
-      <strong>生效策略 · {scheduleLabel(settings.effective)}</strong>
+      <strong>生效策略 · {settings.paused ? '定时采集已暂停' : scheduleLabel(settings.effective)}</strong>
+      {settings.paused && <small>保存的采集策略和已有补传保留。恢复后按上次执行时间和退避期限继续。</small>}
       {settings.overrides.length > 0 && (
         <small>
-          服务环境变量 {settings.overrides.join('、')} 优先。移除环境变量并重启后使用已保存的设置 （
+          运行期间优先使用服务环境变量 {settings.overrides.join('、')}。移除环境变量并重启后使用已保存的设置（
           {scheduleLabel(settings.saved)}）。
         </small>
       )}
@@ -112,6 +116,18 @@ function CollectionForm({ settings, change, busy }: Edit & { settings: Settings 
             />
           </label>
           <small>10 至 86,400 秒。两项都关闭时只保留手动同步。</small>
+          {(settings.paused || settings.effective.usage || settings.effective.quota) && (
+            <button
+              className="btn"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                change({ action: 'pause', revision: settings.revision, paused: !settings.paused })
+              }
+            >
+              {settings.paused ? '恢复定时采集' : '暂停定时采集'}
+            </button>
+          )}
           <button type="submit" className="btn primary" disabled={busy}>
             <Settings2 size={16} />
             预览采集设置
@@ -210,15 +226,20 @@ function Review({
 }) {
   const { local } = useDashboard()
   const { result, action } = op
-  const settings = action === 'configure' ? (result as unknown as Settings) : undefined
-  const title = { configure: '确认采集策略', remember: '确认记住浏览器', revoke: '确认撤销登录' }[action]
+  const settings = action === 'configure' || action === 'pause' ? (result as unknown as Settings) : undefined
+  const title = {
+    pause: settings?.paused ? '确认暂停采集' : '确认恢复采集',
+    configure: '确认采集策略',
+    remember: '确认记住浏览器',
+    revoke: '确认撤销登录',
+  }[action]
   return (
     <Modal title={title} detail={'本机 · ' + local.name + ' · ' + local.id} onClose={close} busy={busy}>
       <div className="modal-body">
         {settings && (
           <>
             <Effective settings={settings} />
-            <p>变更生效策略后，已开启的任务会尝试立即执行一次。正在执行的任务仍会完成。</p>
+            <p>首次开启的任务可立即执行。已有任务保留最近执行记录和退避期限，正在执行的任务仍会完成。</p>
             {settings.effective.quota && <Notice>此策略会定期联网查询配额。</Notice>}
             {local.role === 'node' && <p>已配对节点会向原中心补传计量记录。关闭定时采集不清空待传队列。</p>}
           </>
@@ -313,7 +334,10 @@ function LocalControls() {
         <Pending />
       )}
       <Sync app="" health={health} inSettings />
+      <JobHistory />
       <Delivery />
+      <NotificationSettings />
+      <LedgerBackups />
       {sessions.error ? (
         <Notice>{sessions.error.message}</Notice>
       ) : sessions.data ? (

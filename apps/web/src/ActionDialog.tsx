@@ -6,6 +6,8 @@ import { ApiError } from './api'
 import { fieldName, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
+import { NativeLogin } from './NativeLogin'
+import { ArchiveResult, archiveOperation, validArchive } from './LedgerBackups'
 import { Badge, Modal, Notice, Table, time, translate } from './ui'
 
 function Field({
@@ -325,12 +327,24 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
   const lock = useRef(false)
   const preview = reply?.status === 'preview'
   const done = reply?.status === 'ok'
-  const blocked =
+  const continuing =
+    preview &&
     capability.id === 'plugin.bind' &&
-    reply &&
+    fixed &&
     record(reply.result) &&
     record(reply.result.review) &&
+    reply.result.review.continuable === true &&
     reply.result.review.safe === false
+  const archive = archiveOperation(capability.id)
+  const blocked =
+    reply &&
+    (archive
+      ? !validArchive(reply, capability.id)
+      : !continuing &&
+        capability.id === 'plugin.bind' &&
+        record(reply.result) &&
+        record(reply.result.review) &&
+        reply.result.review.safe === false)
   const status = reply && record(reply.result) ? reply.result.status : undefined
   const results = reply && record(reply.result) ? reply.result.results : undefined
   const quotaFailure =
@@ -341,10 +355,13 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
         !results.length ||
         results.some((r) => !record(r) || !['ok', 'replayed'].includes(String(r.status)))))
   const incomplete =
-    !isRead && (quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
+    !isRead &&
+    (blocked || quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
   const guidance = done && capability.id === 'telemetry.sync' ? syncGuidance(reply.result) : ''
   const schema = capability.input_schema
   const isAccount = capability.id === 'account.save'
+  const isLogin = capability.id === 'account.login' && ['codex', 'agy'].includes(action.app)
+  const [loginAccount, setLoginAccount] = useState<unknown>()
   const isProvider = capability.id === 'provider.save'
   const isInstance = capability.id === 'instance.save'
   const [kind, setKind] = useState(input?.kind)
@@ -377,15 +394,17 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
     lock.current = true
     setError('')
     try {
-      const response = preview
-        ? await api.confirm(node.id, reply.operation_id)
-        : await api.invoke(
-            node.id,
-            action,
-            fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget)),
-          )
+      let response: Reply
+      if (preview && !continuing) response = await api.confirm(node.id, reply.operation_id)
+      else {
+        const values = fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget))
+        if (isLogin) setLoginAccount(values.account_id)
+        response = await api.invoke(node.id, action, values)
+      }
       if (
-        preview || isRead ? response.status !== 'ok' : response.status !== 'preview' || !response.operation_id
+        (preview && !continuing) || isRead
+          ? response.status !== 'ok'
+          : response.status !== 'preview' || !response.operation_id
       ) {
         throw new ApiError('未收到有效的操作回执。', 'invalid_response')
       }
@@ -394,7 +413,7 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : '操作失败'
       // A confirmation is single-use. Do not replay after losing the result.
-      if (preview || (cause instanceof ApiError && cause.code === 'invalid_response')) {
+      if ((preview && !continuing) || (cause instanceof ApiError && cause.code === 'invalid_response')) {
         setUncertain(true)
         setError(
           cause instanceof ApiError && ['conflict', 'expired', 'forbidden'].includes(cause.code)
@@ -409,7 +428,7 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
     }
   }
 
-  const label = preview ? '确认执行' : isRead ? '查询' : '预览操作'
+  const label = continuing ? '继续核对' : preview ? '确认执行' : isRead ? '查询' : '预览操作'
   return (
     <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
       <form
@@ -439,7 +458,11 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
           {error && <Notice>{error}</Notice>}
           {!reply &&
             (fixed ? (
-              <Result value={input} schema={schema} />
+              isLogin && !input ? (
+                <p>获取默认客户端的登录指引。</p>
+              ) : (
+                <Result value={input} schema={schema} />
+              )
             ) : (
               fields.map(([key, field]) => {
                 const editing = Boolean(input?.id)
@@ -507,7 +530,11 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
               <Badge status={capability.effect} />
               {busy && capability.id === 'telemetry.sync'
                 ? '正在采集并写入账本，首次同步可能需要几十秒。'
-                : '请核对以下变更，确认后执行。'}
+                : continuing
+                  ? '正在分段预演，尚未变更绑定。'
+                  : blocked
+                    ? '预演未通过，操作已暂停。'
+                    : '请核对以下变更，确认后执行。'}
             </div>
           )}
           {done && incomplete && (
@@ -523,8 +550,12 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
             </div>
           )}
           {reply &&
-            (capability.id === 'plugin.bind' || capability.id === 'plugin.unbind' ? (
+            (archive ? (
+              <ArchiveResult reply={reply} id={capability.id} />
+            ) : capability.id === 'plugin.bind' || capability.id === 'plugin.unbind' ? (
               <BindingResult reply={reply} unbind={capability.id === 'plugin.unbind'} />
+            ) : isLogin && done ? (
+              <NativeLogin action={action} guide={reply.result} accountId={loginAccount} />
             ) : (
               <Result value={reply.result} schema={capability.output_schema} view={capability.presentation} />
             ))}

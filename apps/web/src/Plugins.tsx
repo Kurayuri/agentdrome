@@ -67,6 +67,7 @@ const ledger = new Set(
     'quota_status',
     'sources',
     'backup',
+    'backups',
     'recover',
   ].map((id) => 'telemetry.' + id),
 )

@@ -26,6 +26,8 @@ const labels: Record<string, string> = {
   timeout: '查询超时',
   binding_missing: '缺少绑定',
   binding_changed: '绑定已变化',
+  login_mismatch: '登录状态不一致',
+  current_login: '默认客户端',
   hub_only: '仅中心可查',
   unverified: '未能核实',
   invalid_response: '响应无效',
@@ -186,6 +188,7 @@ export function Badge({ status }: { status: string }) {
             'pending',
             'partial',
             'login_required',
+            'login_mismatch',
             'action_required',
             'refresh',
             'write',
@@ -242,17 +245,19 @@ export function AgentName({ app, detail }: { app: string; detail?: ReactNode }) 
 
 export function Panel({
   title,
+  label,
   extra,
   children,
   className = '',
 }: {
   title: ReactNode
+  label?: string
   extra?: ReactNode
   children: ReactNode
   className?: string
 }) {
   return (
-    <section className={'panel ' + className}>
+    <section aria-label={label} className={'panel ' + className}>
       <div className="panel-head">
         <h2>{title}</h2>
         {extra}

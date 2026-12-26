@@ -32,6 +32,7 @@ export interface Health {
   last_error?: string
   scheduled: boolean
   scheduled_usage?: boolean
+  schedule_paused?: boolean
   quota: boolean
   seconds?: number
 }
@@ -69,7 +70,7 @@ export function syncGuidance(result: unknown) {
   return ''
 }
 
-const coverageLabels: Record<string,string> = {
+const coverageLabels: Record<string, string> = {
   complete: '受管目录已核对',
   partial: '部分受管目录未能采集',
   roots_only: '旧版目录清单，缺少归属依据',
@@ -81,10 +82,12 @@ function UsageState({ data }: { data?: Health }) {
   if (!data) return <>—</>
   const { usage } = data
   if (data.usage_available === false) {
-    return <span className="stack">
-      当前无用量来源
-      {usage?.last_success != null && <small>历史采集 {time(usage.last_success)}</small>}
-    </span>
+    return (
+      <span className="stack">
+        当前无用量来源
+        {usage?.last_success != null && <small>历史采集 {time(usage.last_success)}</small>}
+      </span>
+    )
   }
   // Legacy health reports success for either quota or usage. It cannot prove
   // that the node has collected any sessions.
@@ -104,12 +107,15 @@ function UsageState({ data }: { data?: Health }) {
         : usage.last_error || left
           ? '暂无成功记录'
           : '尚未采集用量'}
-      {usage.scanning && <small>扫描中{usage.started ? ' · '+time(usage.started)+' 开始' : ''}</small>}
+      {usage.scanning && <small>扫描中{usage.started ? ' · ' + time(usage.started) + ' 开始' : ''}</small>}
       {usage.interrupted && <small>上次扫描可能中断，请再次同步以继续</small>}
       {usage.rescan_required && <small>来源或代际已变化，需要重新扫描</small>}
-      {usage.coverage && coverageLabels[usage.coverage] && <small>{coverageLabels[usage.coverage]}
-        {usage.managed_profiles != null && ' · '+number(usage.managed_profiles)+' 个受管目录'}
-      </small>}
+      {usage.coverage && coverageLabels[usage.coverage] && (
+        <small>
+          {coverageLabels[usage.coverage]}
+          {usage.managed_profiles != null && ' · ' + number(usage.managed_profiles) + ' 个受管目录'}
+        </small>
+      )}
       {left && <small>{left}</small>}
     </span>
   )
@@ -153,6 +159,7 @@ export function GatewayStatus({ health, source }: { health: StatusRows; source: 
 
 function ScheduleState({ data }: { data?: Health }) {
   if (!data || data.scheduled == null) return <>—</>
+  if (data.schedule_paused) return <>已暂停</>
   if (!data.scheduled) return <>未开启</>
   return (
     <span className="stack">
@@ -164,16 +171,18 @@ function ScheduleState({ data }: { data?: Health }) {
 
 export function Sync({ app, health, inSettings }: { app: string; health: StatusRows; inSettings?: boolean }) {
   const { actions, launch, local, snapshot } = useDashboard()
-  const tasks = actions.filter(
-    (a) => a.capability.id === 'telemetry.sync' && a.instance === 'default' && (!app || a.app === app),
-  ).flatMap(action=>{
-    const status=health.find((row)=>row.action.app===action.app)?.data
-    const quotaOnly = status?.usage_available === false
-    const usageOnly = status?.quota_available === false
-    if (quotaOnly && usageOnly) return []
-    const fixed = quotaOnly || usageOnly
-    return [{action,quotaOnly,usageOnly, fixed}]
-  })
+  const tasks = actions
+    .filter(
+      (a) => a.capability.id === 'telemetry.sync' && a.instance === 'default' && (!app || a.app === app),
+    )
+    .flatMap((action) => {
+      const status = health.find((row) => row.action.app === action.app)?.data
+      const quotaOnly = status?.usage_available === false
+      const usageOnly = status?.quota_available === false
+      if (quotaOnly && usageOnly) return []
+      const fixed = quotaOnly || usageOnly
+      return [{ action, quotaOnly, usageOnly, fixed }]
+    })
   if (!tasks.length && !health.length) return null
   const needsRetry = health.some(
     ({ data, error }) => !error && !data?.usage?.last_error && backlog(data?.usage),
@@ -183,15 +192,15 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
       title="采集与同步"
       extra={
         <div className="flex flex-wrap gap-2">
-          {tasks.map(({action,quotaOnly,fixed}) => (
+          {tasks.map(({ action, quotaOnly, fixed }) => (
             <button
               className="btn small"
               key={action.app}
               onClick={() =>
                 launch({
                   action,
-                  title: (quotaOnly?'查询配额 ':'同步 ') + appName(action.app),
-                  ...(fixed && {fixed:true, input:{usage:!quotaOnly,quota:quotaOnly}}),
+                  title: (quotaOnly ? '查询配额 ' : '同步 ') + appName(action.app),
+                  ...(fixed && { fixed: true, input: { usage: !quotaOnly, quota: quotaOnly } }),
                 })
               }
             >
@@ -206,8 +215,8 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
         <p className="panel-note">
           “刷新”只读取账本。要采集当前节点的会话用量，请点击对应应用的同步按钮，预览后确认。
           {needsRetry && <strong>请再次同步以继续采集。</strong>}
-          {tasks.some(t=>!t.fixed) && '手动同步默认不查询配额，勾选后可能访问官方服务。'}
-          {tasks.some(t=>t.quotaOnly) && '只有配额来源的应用需单独确认查询，可能访问官方服务。'}
+          {tasks.some((t) => !t.fixed) && '手动同步默认不查询配额，勾选后可能访问官方服务。'}
+          {tasks.some((t) => t.quotaOnly) && '只有配额来源的应用需单独确认查询，可能访问官方服务。'}
           {!inSettings && local.id === snapshot.node.id && (
             <a className="link" href="#settings">
               设置定时采集

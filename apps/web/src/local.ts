@@ -13,6 +13,7 @@ export interface Schedule {
 export interface Settings {
   revision: number
   configured: boolean
+  paused?: boolean
   saved: Schedule
   effective: Schedule
   overrides: string[]
@@ -31,6 +32,7 @@ export interface Sessions {
 }
 
 export type Change =
+  | { action: 'pause'; paused: boolean; revision: number }
   | { action: 'configure'; schedule: Schedule; revision: number }
   | { action: 'remember'; label: string; days: number }
   | { action: 'revoke'; id: string }

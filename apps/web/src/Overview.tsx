@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, useState } from 'react'
 import {
   ArrowUpRight,
   Boxes,
@@ -18,9 +18,12 @@ import {
 } from 'lucide-react'
 import { actionKey, findAction, roleName, type Action } from './contracts'
 import { FleetPanel, useFleet } from './Fleet'
-import { NativeDiagnostics } from './NativeDiagnostics'
 import { useAudit, useDashboard, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Notice, Panel, Table, time, translate } from './ui'
+
+const NativeDiagnostics = lazy(() =>
+  import('./NativeDiagnostics').then(({ NativeDiagnostics }) => ({ default: NativeDiagnostics })),
+)
 
 interface Runtime {
   target: string

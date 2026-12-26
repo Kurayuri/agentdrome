@@ -114,9 +114,9 @@ it('accepts a fragment token, erases it, and requires confirmation before applyi
   await screen.findByText('已停止')
   expect(location.hash).toBe('')
   expect(sessionStorage.getItem(tokenKey)).toBe('test-token')
-  expect(
-    events.every((item) => item.auth === 'Bearer test-token' && !item.url.includes('test-token')),
-  ).toBe(true)
+  expect(events.every((item) => item.auth === 'Bearer test-token' && !item.url.includes('test-token'))).toBe(
+    true,
+  )
   expect(events.filter((e) => e.body.capability)).toHaveLength(1)
   await user.click(screen.getByRole('link', { name: 'Agent 实例' }))
   await user.click(await screen.findByRole('button', { name: '启动' }))
@@ -218,9 +218,7 @@ it('queries each application health separately and never syncs without an explic
   expect(screen.getByRole('button', { name: '同步 Antigravity' })).toBeTruthy()
   expect(screen.getByText(/“刷新”只读取账本/)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '刷新' }))
-  await waitFor(() =>
-    expect(events.filter((e) => e.body.capability === 'telemetry.health')).toHaveLength(4),
-  )
+  await waitFor(() => expect(events.filter((e) => e.body.capability === 'telemetry.health')).toHaveLength(4))
   expect(events.some((e) => e.body.capability === 'telemetry.sync')).toBe(false)
   await user.click(sync)
   expect((screen.getByLabelText('采集用量') as HTMLInputElement).checked).toBe(true)
@@ -595,4 +593,35 @@ it('displays grants as local metadata and warns about a host-expanded binding be
   expect(screen.getByText(/现有数据不会迁移/)).toBeTruthy()
   expect(screen.getByText(/runtime.launch/)).toBeTruthy()
   expect(events.filter((e) => e.body.capability).map((e) => e.body.capability)).toEqual(['plugin.bind'])
+})
+
+it('continues an unfinished review with a new preview and blocks a failed review', async () => {
+  const a = sample.plugins[0]
+  const b = { ...a, manifest: { ...a.manifest, id: 'alternative' } }
+  const review = {
+    message: '本轮已核对部分历史',
+    records: 32,
+    continuable: true,
+    safe: false,
+    comparison: { new: 32 },
+  }
+  const events = mockApi({ ...sample, plugins: [a, b] }, false, {}, { review })
+  sessionStorage.setItem(tokenKey, 'test-token')
+  history.replaceState(null, '', '/#plugins')
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click((await screen.findAllByRole('button', { name: '选择 alternative' }))[0])
+  await user.click(screen.getByRole('button', { name: '预览操作' }))
+  const next = await screen.findByRole('button', { name: '继续核对' })
+  expect(screen.queryByRole('button', { name: '确认执行' })).toBeNull()
+  review.continuable = false
+  review.message = '本轮发现重复事件'
+  await user.click(next)
+  const confirm = await screen.findByRole('button', { name: '确认执行' })
+  expect(confirm.hasAttribute('disabled')).toBe(true)
+  await user.click(confirm)
+  const previews = events.filter((e) => e.body.capability === 'plugin.bind')
+  expect(previews).toHaveLength(2)
+  expect(previews[1].body.input).toEqual(previews[0].body.input)
+  expect(events.some((e) => e.url.endsWith('/confirm'))).toBe(false)
 })

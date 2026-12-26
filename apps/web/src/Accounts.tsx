@@ -151,7 +151,7 @@ export function Accounts() {
                   <Badge status={data?.status ?? (isPending ? 'pending' : 'unknown')} />
                 </div>
                 {login && (
-                  <button className="link" onClick={() => launch({ action: login })}>
+                  <button className="link" onClick={() => launch({ action: login, fixed: true })}>
                     登录指引
                   </button>
                 )}
