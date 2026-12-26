@@ -19,6 +19,7 @@ fn decimal_components_and_existing_cost_are_preserved() {
     let mut row = usage();
     quote(&mut row, &rates).unwrap();
     assert_eq!(row.cost_usd.as_deref(), Some("0.000004350000000003"));
+    assert!(row.quote.as_ref().unwrap().version.contains(":2:manual:"));
     assert_eq!(row.cost_kind, CostKind::Estimate);
     row.cost_usd = Some("8.250".into());
     row.cost_kind = CostKind::Recorded;
@@ -91,6 +92,52 @@ fn book(policy: Policy, settings: serde_json::Value) -> Book {
         Some(Directory::new(models, Origin::Inline).unwrap()),
     )
     .unwrap()
+}
+
+#[test]
+fn aggregate_turn_cannot_establish_per_call_context() {
+    let book = book(Policy::Strict, json!({}));
+    let mut row = usage();
+    row.app = "grokbuild".into();
+    row.source = "grok_session".into();
+    row.pricing_model = Some("open".into());
+    row.tier = Some("priority".into());
+    row.input = 1000;
+    // The additional cached token is enough to cross the 1k boundary.
+    book.quote(&mut row).unwrap();
+    assert_eq!(row.cost_kind, CostKind::Unknown);
+    assert!(row.cost_usd.is_none());
+    let q = row.quote.as_ref().unwrap();
+    assert_eq!(q.reason.as_deref(), Some("aggregate_context_unknown"));
+    assert!(q.rates.is_none() && q.components.is_none());
+    assert_eq!(q.version, book.version);
+    assert!(q.version.starts_with("litellm:3:"));
+
+    let mut flat = row.clone();
+    flat.input -= 1;
+    book.quote(&mut flat).unwrap();
+    assert_eq!(flat.cost_usd.as_deref(), Some("0.0040125"));
+
+    let mut proxy = row.clone();
+    proxy.source = "proxy".into();
+    book.quote(&mut proxy).unwrap();
+    assert_eq!(proxy.cost_usd.as_deref(), Some("0.008025"));
+
+    // Algorithm 2 used this same long rate even for a sum of calls. Its
+    // historic estimate and the complete, verifiable quote remain frozen.
+    let mut prior = proxy;
+    prior.source = row.source.clone();
+    prior.quote.as_mut().unwrap().version = book.version.replacen(":3:", ":2:", 1);
+    let original = prior.clone();
+    book.quote(&mut prior).unwrap();
+    assert_eq!(prior, original);
+
+    row.quote = None;
+    row.cost_kind = CostKind::Recorded;
+    row.cost_usd = Some("0.015".into());
+    book.quote(&mut row).unwrap();
+    assert_eq!(row.cost_usd.as_deref(), Some("0.015"));
+    assert!(row.quote.is_none());
 }
 
 #[test]

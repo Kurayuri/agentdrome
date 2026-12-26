@@ -67,6 +67,21 @@ class RoundTrip(unittest.TestCase):
             query = {"channel": "gateway"}
             self.assertEqual(source.invoke(method, query), dest.invoke(method, query), method)
 
+    def test_source_filter_keeps_turn_totals_out_of_gateway_requests(self):
+        rows = [dict(sample(1), app="grokbuild", source="grok_session"),
+                dict(sample(2), app="grokbuild", source="other"),
+                dict(sample(3), app="grokbuild", id="gateway:3", source="gateway")]
+        for exe in (RUST, PYTHON):
+            with self.subTest(exe=exe.name), TemporaryDirectory() as d:
+                sink = Sink(exe, Path(d) / "sink")
+                sink.invoke("ingest", {"records": rows})
+                query = {"app": "grokbuild", "source": "grok_session"}
+                summary = sink.invoke("summary", query)
+                self.assertEqual((summary["requests"], summary["prompt_model_groups"]), (1, 1))
+                self.assertEqual(sink.invoke("history", query)["records"][0]["id"], "1")
+                self.assertEqual(sink.invoke("history", dict(query, channel="gateway"))["records"], [])
+                self.assertNotIn("prompt_model_groups", sink.invoke("summary", {"source": "other"}))
+
     def test_priced_components_match_their_own_rates_and_counts(self):
         quote = {"catalog": "manual", "version": "2", "model": "example",
                  "tier_multiplier": "2", "provider_multiplier": "0.5",

@@ -58,6 +58,7 @@ pub struct Filter {
     to: Option<i64>,
     provider: Option<String>,
     model: Option<String>,
+    source: Option<String>,
     instance: Option<String>,
     account_ref: Option<String>,
     account_map: Vec<Mapping>,
@@ -169,6 +170,9 @@ impl Filter {
             );
         } else {
             bind("model=?", &self.model);
+            // Filter the chosen reporting view. Filtering the raw entries
+            // first could revive a session already covered by a legacy proxy.
+            bind("json_extract(body,'$.metric.usage.source')=?", &self.source);
             bind("json_extract(body,'$.metric.usage.tier')=?", &self.tier);
             bind("json_extract(body,'$.metric.usage.effort')=?", &self.effort);
             bind(
