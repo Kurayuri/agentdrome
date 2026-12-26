@@ -116,6 +116,8 @@ const labels: Record<string, string> = {
   agy: 'Antigravity',
   codex: 'Codex',
   responses: 'Responses',
+  chat: 'Chat Completions',
+  anthropic: 'Anthropic Messages',
   gemini: 'Gemini',
   standalone: '单机',
   local: '本机',

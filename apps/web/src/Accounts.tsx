@@ -125,6 +125,7 @@ export function Accounts() {
             value: a.id,
             app: a.app,
             kind: a.kind,
+            custody: a.custody,
           })),
       },
     })
@@ -331,6 +332,7 @@ export function Accounts() {
             {filtered.map((item) => {
               const account = people.find((a) => a.id === item.account_id)
               const activate = findAction(actions, 'provider.activate', item.app)
+              const proxyOnly = item.app === 'codex' && ['chat', 'anthropic'].includes(item.protocol)
               const blocked = item.assigned
                 ? nodes.some((n) => n.role === 'hub' && n.online)
                   ? ''
@@ -341,7 +343,9 @@ export function Accounts() {
                     ? '关联账号不可用'
                     : account.kind === 'api_key' && account.status !== 'ready'
                       ? '请先补录密钥'
-                      : ''
+                      : proxyOnly
+                        ? '仅本机代理'
+                        : ''
               return (
                 <tr key={item.id}>
                   <td>

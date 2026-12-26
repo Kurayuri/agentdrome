@@ -115,6 +115,8 @@ function providerChoices(options: Record<string, Option[]>, schema: Schema, app:
   const protocols = schema.properties?.protocol?.enum?.map(String).filter((key) => {
     if (key === 'native') return account?.kind === 'native'
     if (key === 'gemini') return account?.kind === 'api_key' && app === 'agy'
+    if (key === 'chat' || key === 'anthropic')
+      return account?.kind === 'api_key' && app === 'codex' && account.custody === 'local'
     if (key === 'responses') return account?.kind === 'api_key' && app === 'codex'
     return true
   })
@@ -174,8 +176,12 @@ function Result({
     )
   }
   if (record(value)) {
-    const order = (key: string) =>
-      ['previous', 'before'].includes(key) ? 0 : ['next', 'after'].includes(key) ? 1 : 2
+    const order = (key: string) => {
+      // A proxy approval grants access to request content. Keep the scope
+      // and stale-session warning above the (potentially long) route diff.
+      if (name === 'proxy.configure' && key === 'message') return -1
+      return ['previous', 'before'].includes(key) ? 0 : ['next', 'after'].includes(key) ? 1 : 2
+    }
     const entries = Object.entries(value).sort(([a], [b]) => order(a) - order(b))
     if (!entries.length) return <>无额外信息</>
     return (
@@ -557,7 +563,12 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
             ) : isLogin && done ? (
               <NativeLogin action={action} guide={reply.result} accountId={loginAccount} />
             ) : (
-              <Result value={reply.result} schema={capability.output_schema} view={capability.presentation} />
+              <Result
+                name={capability.id === 'proxy.configure' ? capability.id : undefined}
+                value={reply.result}
+                schema={capability.output_schema}
+                view={capability.presentation}
+              />
             ))}
         </div>
         <footer>
