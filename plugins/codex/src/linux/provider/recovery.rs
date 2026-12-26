@@ -107,6 +107,28 @@ impl Patch {
     }
 }
 
+fn checked_patch(ctx: &Context, value: Value) -> Result<Patch> {
+    let patch: Patch = serde_json::from_value(value).context("受管路由备份无效")?;
+    ensure!(
+        patch
+            .file
+            .as_str()
+            .is_some_and(|p| Path::new(p).is_absolute() && !p.contains(char::is_control))
+            && patch
+                .alias
+                .strip_prefix("agentdrome_")
+                .is_some_and(|s| s.len() == 20 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+        "无效受管配置"
+    );
+    patch.before.validate(ctx, &patch.alias)?;
+    patch.after.validate(ctx, &patch.alias)?;
+    Ok(patch)
+}
+
+pub fn validate_patch(ctx: &Context, value: &Value) -> Result<()> {
+    checked_patch(ctx, value.clone()).map(drop)
+}
+
 pub fn rollback(ctx: &mut Context, call: &Call) -> Result<Value> {
     let mut rollback = selection::Rollback::load(ctx, call)?;
     if let Some(p) = &rollback.previous {
@@ -115,16 +137,7 @@ pub fn rollback(ctx: &mut Context, call: &Call) -> Result<Value> {
     let Some(value) = rollback.details.take() else {
         return rollback.finish(ctx, call, None, || Ok(()));
     };
-    let mut patch: Patch = serde_json::from_value(value).context("受管路由备份无效")?;
-    ensure!(
-        patch
-            .alias
-            .strip_prefix("agentdrome_")
-            .is_some_and(|s| s.len() == 20 && s.bytes().all(|b| b.is_ascii_hexdigit())),
-        "无效受管配置"
-    );
-    patch.before.validate(ctx, &patch.alias)?;
-    patch.after.validate(ctx, &patch.alias)?;
+    let mut patch = checked_patch(ctx, value)?;
     let (mut client, _) = Daemon::installed().connect()?;
     let edits = patch.before.edits(&patch.alias);
     let layer = Plan::writable_layer(&mut client, &edits)?;

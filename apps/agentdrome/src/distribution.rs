@@ -105,6 +105,17 @@ pub const SYNC: &[&str] = &[
 ];
 
 pub const PRICING: &[&str] = &["pricing.list", "pricing.save", "pricing.quote"];
+pub const MANAGED: &[&str] = &[
+    "provider.activate",
+    "provider.deactivate",
+    "provider.selection",
+    "provider.rollback",
+    "instance.list",
+    "instance.save",
+    "instance.remove",
+    "runtime.launch",
+    "runtime.transcripts",
+];
 
 pub fn grants(new_home: bool) -> Grants {
     state::policy(Grants::default())
@@ -122,17 +133,7 @@ pub fn grants(new_home: bool) -> Grants {
             "assignment.history",
         ])
         .global_group(PROVIDERS)
-        .group(&[
-            "provider.activate",
-            "provider.deactivate",
-            "provider.selection",
-            "provider.rollback",
-            "instance.list",
-            "instance.save",
-            "instance.remove",
-            "runtime.launch",
-            "runtime.transcripts",
-        ])
+        .group(MANAGED)
         .serialized_service("runtime.launch")
         .target_owner("runtime.launch", "codex", "codex")
         .target_owner("runtime.launch", "agy", "antigravity")

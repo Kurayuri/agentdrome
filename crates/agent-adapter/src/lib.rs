@@ -5,6 +5,8 @@ pub mod instances;
 #[cfg(target_os = "linux")]
 pub mod login;
 #[cfg(target_os = "linux")]
+pub mod managed;
+#[cfg(target_os = "linux")]
 pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod provider;

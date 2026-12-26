@@ -1,6 +1,8 @@
 //! Only a Gemini API profile needs a settings file. Native account selections
 //! use a CLI flag at launch so an existing user's settings are left untouched.
-use agentdrome_agent_adapter::{profile::Native, provider::Provider, selection, transcripts};
+use agentdrome_agent_adapter::{
+    managed, profile::Native, provider::Provider, selection, transcripts,
+};
 use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
@@ -32,12 +34,20 @@ fn verify(home: &Path, provider: &Provider) -> Result<()> {
     Ok(())
 }
 
-fn set(data: &Path, provider: &Provider) -> Result<()> {
+pub fn verify_active(ctx: &Context, provider: &Provider) -> Result<()> {
+    ensure!(provider.protocol == "gemini", "不支持此受管选择");
+    verify(
+        &key_home(&managed::profiles(ctx, "agy")?, provider),
+        provider,
+    )
+}
+
+fn set(root: &Path, data: &Path, provider: &Provider) -> Result<()> {
     ensure!(
         provider.protocol == "gemini",
         "expected Gemini API provider"
     );
-    let home = key_home(data, provider);
+    let home = key_home(root, provider);
     let root = home.join(".gemini");
     let cli = root.join("antigravity-cli");
     for path in [&home, &root, &cli] {
@@ -60,16 +70,16 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
     };
     if provider.protocol == "native" {
         let plan = Native::for_provider(ctx, &provider)?.launch_with(&provider);
-        return transcripts::launch(ctx.data_dir(), plan, Some(&provider));
+        return transcripts::launch(ctx, "agy", plan, Some(&provider));
     }
     ensure!(
         provider.protocol == "gemini",
         "unsupported managed CLI protocol"
     );
-    let home = key_home(ctx.data_dir(), &provider);
+    let home = key_home(&managed::profiles(ctx, "agy")?, &provider);
     verify(&home, &provider)?;
     let plan = json!({"mode":"provider","provider_id":provider.id,"revision":provider.revision,"home":home});
-    transcripts::launch(ctx.data_dir(), plan, Some(&provider))
+    transcripts::launch(ctx, "agy", plan, Some(&provider))
 }
 
 pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
@@ -89,7 +99,7 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
             "首次启动时请在本机登录。普通交互启动使用所选模型，系统钥匙串可能共享，桌面与 SSH Hub 保持原登录。"
         );
     } else {
-        let home = key_home(ctx.data_dir(), &provider);
+        let home = key_home(&managed::profiles(ctx, "agy")?, &provider);
         if home
             .join(".gemini/antigravity-cli/settings.json")
             .try_exists()?
@@ -105,7 +115,7 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
     if provider.protocol == "native" {
         provider.bind(ctx.data_dir())?;
     } else {
-        set(ctx.data_dir(), &provider)?;
+        set(&managed::profiles(ctx, "agy")?, ctx.data_dir(), &provider)?;
     }
     preview["status"] = json!("verified");
     preview["backup_id"] = json!(backup);
@@ -119,7 +129,7 @@ pub fn rollback(ctx: &mut Context, call: &Call) -> Result<Value> {
         if p.protocol == "native" {
             Native::for_provider(ctx, p)?;
         } else {
-            verify(&key_home(ctx.data_dir(), p), p)?;
+            verify_active(ctx, p)?;
         }
     }
     rollback.finish(ctx, call, None, || Ok(()))
@@ -142,7 +152,7 @@ mod tests {
             model: "Sample".into(),
             revision: 3,
         };
-        set(root.path(), &provider).unwrap();
+        set(root.path(), root.path(), &provider).unwrap();
         let first = key_home(root.path(), &provider);
         let settings = first.join(".gemini/antigravity-cli/settings.json");
         assert!(settings.starts_with(root.path()));
@@ -153,9 +163,9 @@ mod tests {
             br#"{"modelProvider":"gemini","model":"Changed"}"#,
         )
         .unwrap();
-        assert!(set(root.path(), &provider).is_err());
+        assert!(set(root.path(), root.path(), &provider).is_err());
         provider.revision += 1;
-        set(root.path(), &provider).unwrap();
+        set(root.path(), root.path(), &provider).unwrap();
         let second = key_home(root.path(), &provider);
         assert_ne!(first, second);
         assert!(fs::read_to_string(settings).unwrap().contains("Changed"));

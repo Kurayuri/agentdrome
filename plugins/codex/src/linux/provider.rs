@@ -4,7 +4,7 @@ use super::{daemon::Daemon, rpc::Rpc};
 use agentdrome_agent_adapter::{profile::Native, provider::Provider, selection, transcripts};
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
-pub use recovery::rollback;
+pub use recovery::{rollback, validate_patch};
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
         return Ok(json!({"mode":"default"}));
     };
     let plan = Native::for_provider(ctx, &provider)?.launch_with(&provider);
-    transcripts::launch(ctx.data_dir(), plan, Some(&provider))
+    transcripts::launch(ctx, "codex", plan, Some(&provider))
 }
 
 pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {

@@ -1,6 +1,6 @@
 //! Migration workflows are chosen by the distribution. A private export or
 //! restore targets a specific implementation, never an ambient binding.
-use super::{Grants, LEDGER, LEDGER_OPTIONAL, PRICING, PROVIDERS, SYNC};
+use super::{Grants, LEDGER, LEDGER_OPTIONAL, MANAGED, PRICING, PROVIDERS, SYNC};
 use crate::host::invalid;
 use agentdrome_contracts::Outcome;
 use agentdrome_core::{Core, Transfer};
@@ -45,6 +45,15 @@ const FAMILIES: &[Family] = &[
         grants: &["account.import", "account.resolve"],
     },
     Family {
+        id: "managed",
+        members: MANAGED,
+        additional: &[],
+        optional: &[],
+        export: "managed.export",
+        restore: "managed.restore",
+        grants: &[],
+    },
+    Family {
         id: "sync",
         members: SYNC,
         additional: &["telemetry.destinations"],
@@ -80,7 +89,22 @@ pub async fn replace(core: &Core, input: &Value) -> Outcome<Value> {
     };
     let family = FAMILIES.iter().find(|f| f.id == key).ok_or_else(invalid)?;
     let group = [family.members, family.additional].concat();
+    let app = match (key, &input["app"]) {
+        ("managed", Value::String(app)) if matches!(app.as_str(), "codex" | "agy") => {
+            if input["apply"] == true && input["expect"].as_str().is_none() {
+                return Err(agentdrome_contracts::Fault::new(
+                    "invalid_request",
+                    "先预演受管选择迁移，核对目标后用 --expect 指定 plan_sha256",
+                ));
+            }
+            Some(app.as_str())
+        }
+        ("managed", _) => return Err(invalid()),
+        (_, Value::Null) => None,
+        _ => return Err(invalid()),
+    };
     core.transfer(Transfer {
+        app,
         from,
         to,
         group: &group,
