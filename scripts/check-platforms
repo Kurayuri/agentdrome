@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Offline target graph, compile, artifact and native checks. Python 3.10+, stdlib only."""
 import argparse
+import gzip
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
@@ -19,10 +27,10 @@ RUST_ONLY = (
 )
 
 
-def cargo(command, *args, capture=False):
+def cargo(command, *args, capture=False, env=None):
     cmd = ("cargo", command, "--locked", "--offline", *args)
     print("+", *cmd, flush=True)
-    return subprocess.run(cmd, cwd=ROOT, check=True, encoding="utf-8",
+    return subprocess.run(cmd, cwd=ROOT, check=True, encoding="utf-8", env=env,
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
@@ -63,35 +71,43 @@ def graph(target):
 
 def verify_binary(file, target):
     """Verify the expected 64-bit executable type and CPU without running it."""
-    arm = target.startswith("aarch64-")
     with file.open("rb") as stream:
-        header = stream.read(64)
-        if len(header) != 64:
-            raise SystemExit(f"{file.name}: incomplete header")
-        if "-windows-" in target:
-            offset, = struct.unpack_from("<I", header, 60)
-            if header[:2] != b"MZ" or not 64 <= offset <= 1048576:
-                raise SystemExit(f"{file.name}: invalid DOS header")
-            stream.seek(offset)
-            pe = stream.read(26)
-            machine = 0xaa64 if arm else 0x8664
-            if (len(pe) != 26 or pe[:6] != struct.pack("<4sH", b"PE\0\0", machine)
-                    or (struct.unpack_from("<H", pe, 22)[0] & 0x2002) != 0x0002
-                    or pe[24:] != b"\x0b\x02"):
-                raise SystemExit(f"{file.name}: expected {target} PE32+")
-        else:
-            magic, cpu, _, kind = struct.unpack_from("<IIII", header)
-            if (magic, cpu, kind) != (0xfeedfacf, 0x100000c if arm else 0x1000007, 2):
-                raise SystemExit(f"{file.name}: expected {target} Mach-O executable")
+        verify_header(stream, file.name, target)
 
 
-def compile_target(args, target):
+def verify_header(stream, name, target):
+    arm = target.startswith("aarch64-")
+    header = stream.read(64)
+    if len(header) != 64:
+        raise SystemExit(f"{name}: incomplete header")
+    if "-windows-" in target:
+        offset, = struct.unpack_from("<I", header, 60)
+        if header[:2] != b"MZ" or not 64 <= offset <= 1048576:
+            raise SystemExit(f"{name}: invalid DOS header")
+        stream.seek(offset)
+        pe = stream.read(26)
+        machine = 0xaa64 if arm else 0x8664
+        if (len(pe) != 26 or pe[:6] != struct.pack("<4sH", b"PE\0\0", machine)
+                or (struct.unpack_from("<H", pe, 22)[0] & 0x2002) != 0x0002
+                or pe[24:] != b"\x0b\x02"):
+            raise SystemExit(f"{name}: expected {target} PE32+")
+    else:
+        magic, cpu, _, kind = struct.unpack_from("<IIII", header)
+        if (magic, cpu, kind) != (0xfeedfacf, 0x100000c if arm else 0x1000007, 2):
+            raise SystemExit(f"{name}: expected {target} Mach-O executable")
+
+
+def require_target(target):
     graph(target)
     libdir = Path(subprocess.check_output(
         ["rustc", "--print", "target-libdir", "--target", target], cwd=ROOT,
         encoding="utf-8").strip())
     if not any(libdir.glob("libstd-*.rlib")):
         raise SystemExit(f"{target}: Rust standard library missing. No component was installed.")
+
+
+def compile_target(args, target):
+    require_target(target)
     scope = ["--workspace"]
     if args.rust_only:
         scope = [arg for name in RUST_ONLY for arg in ("-p", "agentdrome-" + name)]
@@ -130,6 +146,122 @@ def compile_target(args, target):
     print(f"{target}: {len(seen)} {evidence}", flush=True)
 
 
+def diagnostic_build(target):
+    """Build the ordinary host with its non-Linux startup gate intact."""
+    require_target(target)
+    project = json.loads(cargo("metadata", "--no-deps", "--format-version", "1", capture=True))
+    host, = (p for p in project["packages"] if p["name"] == "agentdrome")
+    home = Path.home()
+    roots = {
+        home: "/home",
+        Path(os.getenv("CARGO_HOME", home / ".cargo")).resolve(): "/cargo",
+        Path(os.getenv("RUSTUP_HOME", home / ".rustup")).resolve(): "/rustup",
+        ROOT: "/agentdrome",
+        Path(project["target_directory"]): "/target",
+    }
+    # Encoded flags retain path spaces, including on Windows. Use a child
+    # environment so this release profile cannot affect graph/check/smoke.
+    flags = os.getenv("CARGO_ENCODED_RUSTFLAGS")
+    flags = flags.split("\x1f") if flags else os.getenv("RUSTFLAGS", "").split()
+    flags.extend(f"--remap-path-prefix={path}={replacement}"
+                 for path, replacement in roots.items() if path != path.parent)
+    if target.endswith("-windows-gnu"):
+        flags.append("-Clink-arg=-Wl,--no-insert-timestamp")
+    elif target.endswith("-windows-msvc"):
+        flags.append("-Clink-arg=/Brepro")
+    output = cargo("build", "--target", target, "--release", "-p", "agentdrome",
+                   "--bin", "agentdrome", "--message-format=json-render-diagnostics",
+                   env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)), capture=True)
+    binaries = [Path(record["executable"]) for record in map(json.loads, output.splitlines())
+                if record["reason"] == "compiler-artifact" and record["package_id"] == host["id"]
+                and record["target"]["name"] == "agentdrome" and "bin" in record["target"]["kind"]
+                and record.get("executable")]
+    if len(binaries) != 1 or binaries[0].is_symlink() or not binaries[0].is_file():
+        raise SystemExit(f"{target}: expected one regular host executable from Cargo")
+    return host["version"], binaries[0], roots
+
+
+def diagnostic_guide(target, version, executable):
+    windows = "-windows-" in target
+    run = (".\\" if windows else "./") + executable
+    verify = ("Get-Content .\\SHA256SUMS\n"
+              "    Get-FileHash -Algorithm SHA256 -Path .\\agentdrome.exe, .\\README.zh-CN.md"
+              if windows else "shasum -a 256 -c SHA256SUMS")
+    return f"""# Agentdrome {version} 本机诊断
+
+目标平台为 {target}。这是未附发布者签名的诊断 CLI，仅开放 platform、帮助和版本查询。
+节点功能未开放，帮助中列出的其他操作不可用。包内不含系统运行库、插件、源码或测试工具。
+
+请先从可信渠道核对压缩包的 SHA-256。解压到单独目录后，在该目录打开普通用户终端。
+不要使用管理员权限或 sudo。若系统阻止运行，请停止，不要绕过系统签名检查。
+用以下命令核对包内文件与 SHA256SUMS，校验失败时不要运行程序。
+
+    {verify}
+
+可在{" PowerShell " if windows else "终端"}中依次执行以下只读诊断。
+
+    {run} --version
+    {run} --help
+    {run} --json platform --home "$PWD/diagnostic-test"
+    {run} --json platform --inspect-state --home "$PWD/diagnostic-test"
+
+示例使用解压目录下的测试路径，不会创建节点或启动服务。
+host 显示 unsupported_platform 是预期结果。目录检查不授予权限，输出可能包含用户名和本机路径，分享前请遮盖。
+""".encode("utf-8")
+
+
+def diagnostic_archive(path, files):
+    """Use fixed member order, timestamps and permissions on every build host."""
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in files.items():
+                entry = zipfile.ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | 0o644) << 16
+                archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        with zipfile.ZipFile(path) as archive:
+            return [(entry.filename, archive.read(entry)) for entry in archive.infolist()]
+    with path.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as archive:
+            for name, data in files.items():
+                entry = tarfile.TarInfo(name)
+                entry.mode = 0o755 if name == "agentdrome" else 0o644
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+    with tarfile.open(path, "r:gz") as archive:
+        return [(entry.name, archive.extractfile(entry).read()) for entry in archive]
+
+
+def diagnostics(target, output_dir):
+    version, binary, roots = diagnostic_build(target)
+    windows = "-windows-" in target
+    executable = "agentdrome.exe" if windows else "agentdrome"
+    body = binary.read_bytes()
+    verify_header(io.BytesIO(body), executable, target)
+    for root, replacement in roots.items():
+        if root == root.parent or root.as_posix() == replacement:
+            continue
+        if any(path.encode(enc) in body for path in {str(root), root.as_posix()}
+               for enc in ("utf-8", "utf-16-le")):
+            raise SystemExit(f"{target}: executable contains an unremapped build path")
+    files = {executable: body, "README.zh-CN.md": diagnostic_guide(target, version, executable)}
+    files["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                                  for name, data in files.items()).encode("ascii")
+    suffix = ".zip" if windows else ".tar.gz"
+    final = output_dir / f"agentdrome-diagnostics-{version}-{target}{suffix}"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+        staged = Path(temporary) / final.name
+        if diagnostic_archive(staged, files) != list(files.items()):
+            raise SystemExit(f"{target}: diagnostic bundle failed read-back verification")
+        checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
+        sidecar = staged.with_name(staged.name + ".sha256")
+        sidecar.write_bytes(f"{checksum}  {final.name}\n".encode("ascii"))
+        staged.replace(final)
+        sidecar.replace(output_dir / sidecar.name)
+    print(f"{checksum}  {final}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -144,7 +276,14 @@ def main():
             cmd.add_argument("--libraries", action="store_true", help="skip executable linking")
     smoke = actions.add_parser("smoke", help="run on the actual OS, only with a trusted local build")
     smoke.add_argument("--bin", type=Path, required=True)
+    bundle = actions.add_parser("diagnostics", help="build an unsigned, offline diagnostics CLI bundle")
+    bundle.add_argument("--target", choices=TARGETS, required=True)
+    bundle.add_argument("--output-dir", type=Path, default=ROOT / "dist",
+                        help="where to write the archive and its .sha256 file (default: dist)")
     args = parser.parse_args()
+    if args.action == "diagnostics":
+        diagnostics(args.target, args.output_dir)
+        return
     if args.action == "smoke":
         subprocess.run([sys.executable, "-B", ROOT / "tests/framework/platforms.py",
                         "--bin", args.bin.resolve(strict=True), "-v"], check=True)

@@ -71,6 +71,27 @@ python3 -B scripts/check-platforms build --target x86_64-pc-windows-gnu
 | `x86_64-pc-windows-msvc` | 全工作区检查与 Rust 库编译 | 具备 `kernel32.lib` 等库的 Windows SDK、Visual Studio 链接和本机运行 |
 | `aarch64-apple-darwin` | 全工作区检查与 Rust 库编译 | 包含 `libiconv` 和系统框架的完整 macOS SDK、链接和本机运行 |
 
+## 构建只读诊断包
+
+需要在尚未部署节点的机器上先检查目录时，可以单独构建诊断 CLI。选择一个已有完整目标工具链的非 Linux 目标。命令只生成本地产物，默认写入 `dist`。也可用 `--output-dir` 指定其他目录。
+
+```sh
+python3 -B scripts/check-platforms diagnostics --target x86_64-pc-windows-gnu
+```
+
+脚本构建 release 宿主，核对可执行文件格式、架构及开发路径，打包后逐项回读。Windows 为 ZIP，macOS 为 tar.gz。包内只有宿主、`README.zh-CN.md` 和 `SHA256SUMS`，没有插件、网页登录页或系统运行库。完整的 `smoke` 仍需同架构的全套开发构建。
+
+诊断包未附发布者签名。用可信渠道独立核对压缩包摘要，解压到新的空目录，以普通用户运行。若系统拒绝执行，请按组织要求使用已核验的本机构建，保留现有系统保护。Windows PowerShell 下可核对包内清单并选择一个测试目录。
+
+```powershell
+Get-Content .\SHA256SUMS
+Get-FileHash -Algorithm SHA256 -Path .\agentdrome.exe, .\README.zh-CN.md
+.\agentdrome.exe --version
+.\agentdrome.exe --json platform --inspect-state --home "$PWD\diagnostic-test"
+```
+
+`host` 显示 `unsupported_platform` 属于预期行为。该命令不会创建示例目录。输出可能包含本机路径，分享前请遮盖账号名称和目录。
+
 ## 实机验收路径
 
 在独立系统用户和测试目录中使用目标系统的原生编译器、SDK 和相同架构的 Python。Windows x64 的开发者终端可执行以下命令。
