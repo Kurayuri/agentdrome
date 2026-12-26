@@ -11,7 +11,7 @@ serde.workspace = true
 url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["process", "net", "fs"] }
+rustix = { version = "1.1", features = ["process", "net", "fs", "event"] }
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
@@ -21,5 +21,14 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile.workspace = true

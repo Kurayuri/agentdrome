@@ -1,5 +1,7 @@
 //! Read-only metadata checks. Never use this diagnostic for
 //! authorization; a path may change between samples or after the report.
+#[cfg(any(windows, test))]
+mod dacl;
 #[cfg(windows)]
 mod windows;
 use super::{
@@ -15,6 +17,10 @@ pub enum Inspection {
     Missing,
     OwnerModeMatch,
     OwnerMatchAclUnverified,
+    OwnerMatchDaclUnrestricted,
+    OwnerMatchDaclEmpty,
+    OwnerMatchDaclOtherGrant,
+    OwnerMatchDaclLimited,
     OwnerMismatch,
     ModeMismatch,
     PermissionsUnverified,
@@ -28,6 +34,18 @@ pub enum Inspection {
 impl Inspection {
     pub fn blocked(self) -> bool {
         !matches!(self, Self::Missing | Self::OwnerModeMatch)
+    }
+
+    /// Only the selected Windows directory's DACL was classified. This
+    /// does not test effective access, inheritance on children or ancestors.
+    pub fn acl_checked(self) -> bool {
+        matches!(
+            self,
+            Self::OwnerMatchDaclUnrestricted
+                | Self::OwnerMatchDaclEmpty
+                | Self::OwnerMatchDaclOtherGrant
+                | Self::OwnerMatchDaclLimited
+        )
     }
 }
 
@@ -43,27 +61,23 @@ pub fn inspect(explicit: Option<&Path>) -> Result<(Home, Inspection)> {
     };
     let report = walk(&home.path, sample);
     #[cfg(windows)]
-    let report = with_windows_owner(report, explicit, windows::owner_matches);
+    let report = with_windows_security(report, explicit, windows::permissions);
     Ok((home, report))
 }
 
 // Only an explicitly selected, existing directory gets a read-control
 // request. No token or owner queries for implicit or historical locations.
 #[cfg(any(windows, test))]
-fn with_windows_owner(
+fn with_windows_security(
     report: Inspection,
     explicit: Option<&Path>,
-    query: impl FnOnce(&Path) -> Option<bool>,
+    query: impl FnOnce(&Path) -> Option<Inspection>,
 ) -> Inspection {
     let Some(path) = explicit.filter(|_| report == Inspection::PermissionsUnverified) else {
         return report;
     };
     // Keep the exact component sequence checked in walk(), without a trailing slash.
-    match query(&path.components().collect::<PathBuf>()) {
-        Some(true) => Inspection::OwnerMatchAclUnverified,
-        Some(false) => Inspection::OwnerMismatch,
-        None => Inspection::PermissionsUnverified,
-    }
+    query(&path.components().collect::<PathBuf>()).unwrap_or(Inspection::PermissionsUnverified)
 }
 
 pub(super) fn occupied(path: &Path) -> io::Result<bool> {

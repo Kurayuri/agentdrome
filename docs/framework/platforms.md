@@ -28,6 +28,17 @@ Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离�
 
 原有的 `usage` 和 `usage-rescan` 仅在 Linux 声明 `runtime.transcripts` 依赖，用于发现受管目录。非 Linux 构建保留默认目录的解析代码，节点服务仍然关闭。
 
+## 验证自己启动的子进程
+
+平台库提供 `agentdrome_platform::peer::verify_child`。父进程传入启动时保留的 `Child` 和刚接受的连接。函数核对进程仍存活、通信对端的进程号和用户，检测到挂断时拒绝，不消费通信内容。它不接受外部指定的进程号，不查找已有客户端或尝试登录。此接口供原生后端集成，独立于节点服务是否启用。仅有这项验证不会让 `compiled.native_ipc` 变为可用。
+
+- Linux 和 macOS 使用绑定到本机地址的 Unix 流套接字，核对内核提供的对端信息。对端关闭写端也会拒绝，单独关闭读端可能无法检测。
+- Windows 要求父进程持有自己创建、独占的单实例可读命名管道服务端。创建时必须使用 `FILE_FLAG_FIRST_PIPE_INSTANCE` 和 `PIPE_REJECT_REMOTE_CLIENTS`。调用者负责限制本机连接。验证时核对管道方向、父子进程号和进程所属用户。
+
+结果仅反映检查时观察到的连接，不能排除稍后退出、断开或转交。不要在检查期间复用服务端。每次接收新连接均需重新核对，业务授权仍由宿主处理。
+
+可用 `cargo test --locked --offline -p agentdrome-platform peer::` 运行隔离回归。测试只启动临时子进程，还检查错误对端、退出和断连。Linux 上已验证 Unix 流的行为。Windows GNU 构建在隔离 Wine 10 中运行过父子进程和管道测试，尚需在 Windows 上复核。macOS 只完成交叉编译检查。
+
 ## 分开记录构建与运行
 
 从仓库或独立源码包根目录运行。需要 Python 3.10 以上、与工作区兼容的 Rust、已缓存的锁文件依赖及所选目标标准库。工作区完整检查还依赖能编译目标 C 代码的工具链。脚本使用 `--offline --locked`，不会安装编译器、下载 SDK 或执行交叉生成的二进制文件。
@@ -86,7 +97,7 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 
 检查逐级读取目录元数据，不列出文件，不读取数据库或登录内容，不创建目录或调整权限。根目录和盘符不计入深度，允许 1 至 64 个名称组件。拒绝相对路径、父目录跳转和以双斜杠开头的路径。Windows 仅接受本机盘符的绝对路径，拒绝 UNC、设备路径、命名数据流、映射网络盘和类型不明的驱动器。
 
-在 Windows 显式使用 `--inspect-state` 并通过 `--home` 或 `AGENTDROME_HOME` 选择现有目录时，程序对末级目录只请求读取属性和属主所需的访问权。在同一个目录句柄上复核类型和重解析点，用 [GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo) 仅取所有者，与 [当前进程令牌的用户](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation) 比较。默认位置和旧位置的自动探测不查询属主。程序不查询账户名称或输出 SID，原有本机路径仍可能包含用户名。
+在 Windows 显式使用 `--inspect-state` 并通过 `--home` 或 `AGENTDROME_HOME` 选择现有目录时，程序只请求末级目录的读取属性和读取安全描述符权限。在同一目录句柄上复核类型和重解析点，用 [GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo) 一次取得属主和自主访问控制列表（DACL）。属主与[当前进程令牌的用户](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation) 相同时才分析 DACL。默认位置和旧位置的自动探测不查询属主或 DACL。程序不查询账户名称，不输出 SID 或规则内容，原有本机路径仍可能包含用户名。
 
 先查 `state.status`。目录选择失败会返回 `blocked` 和 `message`，不会继续检查。已选择目录的检查结果在 `state.inspection.status`。
 
@@ -94,10 +105,16 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 | --- | --- |
 | `missing` | 发现缺失组件，未测试能否创建 |
 | `owner_mode_match` | Linux 或 macOS 的末级目录归当前有效用户所有，权限位为 0700 |
-| `owner_match_acl_unverified` | Windows 末级目录属主与当前进程用户相同，ACL 未核实，仍为 `blocked` |
+| `owner_match_dacl_unrestricted` | Windows 末级目录属主匹配，缺少 DACL 或 DACL 指针为 NULL，DACL 未限制访问 |
+| `owner_match_dacl_empty` | 属主匹配，DACL 存在且条目数为零，没有通过它授予任何权限 |
+| `owner_match_dacl_other_grant` | 属主匹配，普通允许条目中有受托方超出当前用户和 SYSTEM 范围，可能包含管理员组 |
+| `owner_match_dacl_limited` | 属主匹配，普通允许条目只授予当前用户或 SYSTEM，且包含当前用户。未确认权限足以使用目录 |
+| `owner_match_acl_unverified` | 属主匹配，DACL 无法可靠分类，例如包含拒绝、条件、对象专用或只供子项继承的条目 |
 | `owner_mismatch`、`mode_mismatch` | 属主与当前用户不同，或 Unix 权限与上述条件不符。Windows 中的组属主也无法匹配个人 SID |
 | `permissions_unverified` | 已找到目录，但没有检查属主或无法确认权限。Windows 无法读取或核实属主时也返回此值 |
 | `link_or_reparse_point`、`not_directory`、`inaccessible` | 遇到链接或重解析点、非目录、元数据读取失败，已停止向下检查 |
 | `unsupported_path`、`too_deep` | 不支持的路径或目录层数超限 |
 
-只有 `missing` 和 `owner_mode_match` 保留 `candidate`，其余返回 `blocked`。当前所有系统的 `acl_checked` 均为 `false`。逐级采样无法保证目录在检查期间保持不变，也不能仅凭 Unix 路径判断底层是否挂载了网络文件系统。请使用已知的本机目录。检查结果只用于排查，不授予权限，也不改变 `host` 或启动条件。
+上述四种 `owner_match_dacl_*` 结果的 `acl_checked` 为 `true`，表示完成了末级目录的 DACL 分类。[NULL DACL 与空 DACL 的含义不同](https://learn.microsoft.com/en-us/windows/win32/secauthz/null-dacls-and-empty-dacls)。程序只识别适用于该目录的普通允许条目，不展开组成员，不检查祖先目录或子项的 DACL，也不推断将来的继承结果或任何账户的实际有效权限。
+
+只有 `missing` 和 `owner_mode_match` 保留 `candidate`，其余返回 `blocked`。逐级采样无法保证目录在检查期间保持不变，也不能仅凭 Unix 路径判断底层是否挂载了网络文件系统。请使用已知的本机目录。检查结果只用于排查，不授予权限，也不改变 `host` 或启动条件。
