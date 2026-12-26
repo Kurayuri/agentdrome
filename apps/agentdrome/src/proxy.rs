@@ -121,6 +121,15 @@ impl Proxy {
                 "当前协议不适用于原生客户端，请用 proxy exec 启动兼容程序。",
             ));
         }
+        // Validate the model before issuing a native lease. An explicit
+        // external command takes no generated --model argument.
+        #[cfg(target_os = "linux")]
+        if native {
+            agentdrome_platform::launch::validate_model(
+                route["model"].as_str().ok_or_else(invalid)?,
+            )
+            .map_err(|_| Fault::new("invalid_model", "模型不适用于原生启动参数"))?;
+        }
         let caller = match caller {
             Some(name) => Some(budget::Caller::issue(host, &app, name, &route).await?),
             None => None,

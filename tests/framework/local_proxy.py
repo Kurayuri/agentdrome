@@ -204,6 +204,19 @@ class LocalProxy(ProxyCase):
         self.assertEqual(self.request(key, "gemini")[0], 401)
         self.assertEqual(self.server.calls, [])
 
+    def test_invalid_native_model_is_rejected_before_issuing_a_lease(self):
+        h = self.host
+        self.enable(self.provider("responses", "-model"))
+        client = h.root / "mock-codex"
+        client.write_text("#!/bin/sh\nexit 1\n")
+        client.chmod(0o700)
+        code, _, raw = http(h.base, "/internal", h.endpoint["cli"],
+                            {"method": "proxy.lease", "params": {"app": "codex", "native": True}})
+        self.assertGreaterEqual(code, 400)
+        self.assertIn("invalid_model", raw.decode())
+        self.lease()
+        self.assertEqual(self.server.calls, [])
+
     def test_local_and_managed_launch_are_disjoint(self):
         h = self.host
         for wire in ("responses", "gemini"):
