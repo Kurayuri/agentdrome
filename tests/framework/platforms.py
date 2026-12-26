@@ -117,7 +117,13 @@ class Diagnostics(unittest.TestCase):
         marker.write_bytes(b"must-not-read")
         self.assertNotIn("inspection", self.report())
         report = self.report("--inspect-state")
-        status = "permissions_unverified" if SYSTEM == "windows" else "owner_mode_match"
+        status = report["inspection"]["status"]
+        if SYSTEM == "windows":
+            # Elevated Windows processes can create directories owned by
+            # Administrators. Never treat a group as the current user's SID.
+            self.assertIn(status, ("owner_match_acl_unverified", "owner_mismatch"))
+        else:
+            self.assertEqual(status, "owner_mode_match")
         self.assertEqual(report["inspection"], {"status": status, "acl_checked": False})
         self.assertEqual(report["status"], "blocked" if SYSTEM == "windows" else "candidate")
         for file in (marker, marker / "child"):
@@ -131,6 +137,20 @@ class Diagnostics(unittest.TestCase):
             self.assertEqual(state.stat().st_mode & 0o777, 0o750)
         self.assertEqual(list(state.iterdir()), [marker])
         self.assertEqual(marker.read_bytes(), b"must-not-read")
+
+    @unittest.skipUnless(SYSTEM == "windows", "Windows owner comparisons")
+    def test_windows_owner_check_requires_explicit_selection_and_never_authorizes(self):
+        state = self.root / "Local/Agentdrome"
+        state.mkdir(parents=True)
+        implicit = self.report("--inspect-state")
+        self.assertEqual(implicit["inspection"], {"status": "permissions_unverified", "acl_checked": False})
+        self.assertEqual(implicit["status"], "blocked")
+        explicit = self.report("--inspect-state", "--home", state)
+        self.assertEqual(explicit["status"], "blocked")
+        self.assertEqual(set(explicit["inspection"]), {"status", "acl_checked"})
+        self.assertFalse(explicit["inspection"]["acl_checked"])
+        self.assertIn(explicit["inspection"]["status"], ("owner_match_acl_unverified", "owner_mismatch"))
+        self.assertEqual(list(state.iterdir()), [])
 
     @unittest.skipIf(SYSTEM == "windows", "creating symlinks may require privileges")
     def test_inspection_stops_at_links_including_dangling_ancestors(self):

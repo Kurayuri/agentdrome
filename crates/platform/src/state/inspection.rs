@@ -1,5 +1,7 @@
-//! One metadata sample per path component. Never use this diagnostic for
+//! Read-only metadata checks. Never use this diagnostic for
 //! authorization; a path may change between samples or after the report.
+#[cfg(windows)]
+mod windows;
 use super::{
     Component, Home, Path, PathBuf, Result, Serialize, Source, io, local_absolute, resolve,
 };
@@ -12,6 +14,7 @@ const MAX_DEPTH: usize = 64;
 pub enum Inspection {
     Missing,
     OwnerModeMatch,
+    OwnerMatchAclUnverified,
     OwnerMismatch,
     ModeMismatch,
     PermissionsUnverified,
@@ -39,7 +42,28 @@ pub fn inspect(explicit: Option<&Path>) -> Result<(Home, Inspection)> {
         None => resolve(None)?,
     };
     let report = walk(&home.path, sample);
+    #[cfg(windows)]
+    let report = with_windows_owner(report, explicit, windows::owner_matches);
     Ok((home, report))
+}
+
+// Only an explicitly selected, existing directory gets a read-control
+// request. No token or owner queries for implicit or historical locations.
+#[cfg(any(windows, test))]
+fn with_windows_owner(
+    report: Inspection,
+    explicit: Option<&Path>,
+    query: impl FnOnce(&Path) -> Option<bool>,
+) -> Inspection {
+    let Some(path) = explicit.filter(|_| report == Inspection::PermissionsUnverified) else {
+        return report;
+    };
+    // Keep the exact component sequence checked in walk(), without a trailing slash.
+    match query(&path.components().collect::<PathBuf>()) {
+        Some(true) => Inspection::OwnerMatchAclUnverified,
+        Some(false) => Inspection::OwnerMismatch,
+        None => Inspection::PermissionsUnverified,
+    }
 }
 
 pub(super) fn occupied(path: &Path) -> io::Result<bool> {
@@ -111,7 +135,7 @@ fn sample(path: &Path) -> io::Result<Entry> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Ok(Entry::Link);
         }
@@ -145,16 +169,13 @@ fn sample(path: &Path) -> io::Result<Entry> {
 #[cfg(windows)]
 fn local_drive(path: &Path) -> bool {
     use std::path::Prefix;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let Some(Component::Prefix(drive)) = path.components().next() else {
         return false;
     };
     let Prefix::Disk(letter) = drive.kind() else {
         return false;
     };
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetDriveTypeW(root: *const u16) -> u32;
-    }
     let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
     // SAFETY: the NUL-terminated UTF-16 drive root lives for the whole call.
     // Only fixed, removable and RAM disks. Reject mapped and unknown drives.

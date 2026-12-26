@@ -80,3 +80,40 @@ fn only_the_final_directory_contributes_the_owner_and_mode_sample() {
         assert_eq!(result.blocked(), expected != OwnerModeMatch);
     }
 }
+
+#[test]
+fn windows_owner_is_never_queried_without_an_explicit_existing_directory() {
+    let path = root();
+    let absent = with_windows_owner(PermissionsUnverified, None, |_| panic!());
+    assert_eq!(absent, PermissionsUnverified);
+    for result in [
+        Missing,
+        Inaccessible,
+        LinkOrReparsePoint,
+        NotDirectory,
+        UnsupportedPath,
+        TooDeep,
+    ] {
+        assert_eq!(
+            with_windows_owner(result, Some(&path), |_| panic!()),
+            result
+        );
+    }
+}
+
+#[test]
+fn matching_owner_is_not_an_acl_check() {
+    let path = root();
+    for (owner, expected) in [
+        (Some(true), OwnerMatchAclUnverified),
+        (Some(false), OwnerMismatch),
+        (None, PermissionsUnverified),
+    ] {
+        let result = with_windows_owner(PermissionsUnverified, Some(&path.join("")), |selected| {
+            assert_eq!(selected.as_os_str(), path.as_os_str());
+            owner
+        });
+        assert_eq!(result, expected);
+        assert!(result.blocked());
+    }
+}

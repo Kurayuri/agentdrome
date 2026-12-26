@@ -74,7 +74,7 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 
 | 验收项 | 实机需证明的行为 |
 | --- | --- |
-| 私有状态与凭据 | Windows 核实用户 SID、目录 ACL 和重解析点，macOS 核实所属用户、权限和链接。系统凭据后端可用、拒绝访问和锁定时均有明确结果，无明文后备。 |
+| 私有状态与凭据 | Windows 实机核对目录属主分别是当前用户、其他用户或组，以及无法读取属主的情况。另验目录 ACL 和重解析点。macOS 核实所属用户、权限和链接。系统凭据后端可用、拒绝访问和锁定时均有明确结果，无明文后备。 |
 | 进程、IPC 和服务 | 分离测试用户与其他用户的同名进程，检查通信对端和实例归属。启停、重复启动、进程退出、重启和卸载只影响目标实例。 |
 | 登录和额度 | 独立测试账号完成登录、到期与退出。核对原生身份、额度范围、旧观测和失败原因。未授权时不得发起模型请求。 |
 | 日志与断线恢复 | 用合成会话覆盖日志滚动、采集中断、离线重启、再上线和重复投递。按稳定 ID 核对记录与金额。 |
@@ -86,14 +86,17 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 
 检查逐级读取目录元数据，不列出文件，不读取数据库或登录内容，不创建目录或调整权限。根目录和盘符不计入深度，允许 1 至 64 个名称组件。拒绝相对路径、父目录跳转和以双斜杠开头的路径。Windows 仅接受本机盘符的绝对路径，拒绝 UNC、设备路径、命名数据流、映射网络盘和类型不明的驱动器。
 
+在 Windows 显式使用 `--inspect-state` 并通过 `--home` 或 `AGENTDROME_HOME` 选择现有目录时，程序对末级目录只请求读取属性和属主所需的访问权。在同一个目录句柄上复核类型和重解析点，用 [GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo) 仅取所有者，与 [当前进程令牌的用户](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation) 比较。默认位置和旧位置的自动探测不查询属主。程序不查询账户名称或输出 SID，原有本机路径仍可能包含用户名。
+
 先查 `state.status`。目录选择失败会返回 `blocked` 和 `message`，不会继续检查。已选择目录的检查结果在 `state.inspection.status`。
 
 | 检查结果 | 含义 |
 | --- | --- |
 | `missing` | 发现缺失组件，未测试能否创建 |
 | `owner_mode_match` | Linux 或 macOS 的末级目录归当前有效用户所有，权限位为 0700 |
-| `owner_mismatch`、`mode_mismatch` | 末级目录的属主或权限与上述条件不符 |
-| `permissions_unverified` | 已找到目录，当前后端无法核实权限。Windows 尚未检查 SID 和 ACL |
+| `owner_match_acl_unverified` | Windows 末级目录属主与当前进程用户相同，ACL 未核实，仍为 `blocked` |
+| `owner_mismatch`、`mode_mismatch` | 属主与当前用户不同，或 Unix 权限与上述条件不符。Windows 中的组属主也无法匹配个人 SID |
+| `permissions_unverified` | 已找到目录，但没有检查属主或无法确认权限。Windows 无法读取或核实属主时也返回此值 |
 | `link_or_reparse_point`、`not_directory`、`inaccessible` | 遇到链接或重解析点、非目录、元数据读取失败，已停止向下检查 |
 | `unsupported_path`、`too_deep` | 不支持的路径或目录层数超限 |
 
