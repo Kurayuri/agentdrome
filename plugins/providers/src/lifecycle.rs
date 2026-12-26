@@ -2,6 +2,7 @@
 //! Import never activates a provider, attaches an existing API key, or opts
 //! into billing queries. Applying a historical version issues a new revision.
 use crate::catalog::{self, BalanceMethod, Edit, Provider};
+use agentdrome_native_spec::{Api, lookup};
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -92,11 +93,7 @@ impl Portable {
             base_url: self.base_url.clone(),
             balance_method: BalanceMethod::None,
         };
-        let kind = if self.protocol == "native" {
-            "native"
-        } else {
-            "api_key"
-        };
+        let kind = edit.route()?.kind();
         let p = edit.prepare(
             &json!({"id":"unbound","app":self.app,"kind":kind,"custody":"local"}),
             None,
@@ -180,17 +177,20 @@ pub fn import(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Val
 pub fn copy(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value> {
     let source = catalog::get(db, call.input["id"].as_str().context("请选择来源供应商")?)?;
     ensure!(!source.assigned, "无法复用节点分配的供应商");
+    ensure!(source.route().is_some(), "应用与协议不匹配");
     let id = call.input["account_id"]
         .as_str()
         .context("请选择目标账号")?;
     let account = ctx.call("account.get", json!({"id":id}))?;
     let app = account["app"].as_str().context("无效目标账号")?;
-    let protocol = match (source.protocol.as_str(), app) {
-        ("native", _) => "native",
-        ("chat" | "anthropic", "codex") => source.protocol.as_str(),
-        (_, "codex") => "responses",
-        (_, "agy") => "gemini",
-        _ => anyhow::bail!("目标应用不支持此协议"),
+    let target = lookup(app).context("目标应用不支持此协议")?;
+    let protocol = if target.route(&source.protocol).is_some() {
+        source.protocol.as_str()
+    } else {
+        target
+            .direct
+            .map(Api::protocol)
+            .context("目标应用不支持此协议")?
     };
     let edit = Edit {
         id: None,

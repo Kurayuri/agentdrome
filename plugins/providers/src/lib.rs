@@ -3,12 +3,17 @@ mod lifecycle;
 mod manifest;
 mod migration;
 
+use agentdrome_native_spec::Route;
 use agentdrome_plugin_sdk::{Call, Context, Phase, Role, serve};
 use anyhow::{Context as _, Result, ensure};
 use catalog::{Edit, Provider};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+pub fn default_endpoint(api: agentdrome_native_spec::Api) -> Result<String> {
+    catalog::endpoint(api.protocol(), "")
+}
 
 pub fn run(alternate: bool) -> Result<()> {
     let mut manifest = migration::capabilities(manifest::manifest());
@@ -28,7 +33,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         "provider.list" => {
             let providers = catalog::list(&db, &call.app)?
                 .into_iter()
-                .filter(|p| current(p, call))
+                .filter(|p| current(p, call) && p.route().is_some())
                 .collect::<Vec<_>>();
             Ok(
                 json!({"providers":lifecycle::search(providers,input),"retired":catalog::retired(&db)?}),
@@ -88,6 +93,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                 catalog::remove(&mut db, &p)?;
                 return Ok(json!({"removed":id}));
             }
+            let binding = p.route().context("应用与协议或托管位置不匹配")?;
             let gateway = input["gateway"] == true && call.capability == "provider.resolve";
             if gateway {
                 ensure!(
@@ -107,7 +113,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                     a["id"] == p.account_id && a["app"] == p.app && a["custody"] == p.custody,
                     "供应商与账号不匹配"
                 );
-                if p.protocol == "native" {
+                if binding == Route::Native {
                     ensure!(a["kind"] == "native", "请选择原生账号");
                 } else {
                     ensure!(
@@ -121,7 +127,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                     input["revision"] == p.revision,
                     "请重新启用供应商以应用最新配置"
                 );
-                ensure!(p.protocol != "native", "原生账号不提供 API Key");
+                ensure!(binding != Route::Native, "原生账号不提供 API Key");
                 if let Some(route) = input.get("proxy") {
                     ensure!(
                         !gateway
@@ -150,7 +156,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                     response["account_revision"] = route["account_revision"].clone();
                 } else if !p.assigned {
                     ensure!(
-                        !matches!(p.protocol.as_str(), "chat" | "anthropic"),
+                        matches!(binding, Route::Direct(_)),
                         "此协议仅能通过本机代理使用"
                     );
                     let key = ctx.call(
@@ -180,7 +186,7 @@ fn authorize(ctx: &mut Context, db: &Connection, call: &Call) -> Result<Value> {
         p.id == id
             && !p.assigned
             && (p.app == call.app || call.app.is_empty())
-            && p.protocol != "native"
+            && p.route().is_some_and(|route| route.kind() == "api_key")
             && request["provider_revision"] == p.revision
             && request["account_id"] == p.account_id,
         "供应商绑定已改变"
@@ -221,7 +227,7 @@ fn offers(ctx: &mut Context, db: &Connection, call: &Call) -> Result<Value> {
     let mut out = Vec::new();
     let now = std::time::UNIX_EPOCH.elapsed()?.as_secs();
     for mut p in catalog::list(db, "")? {
-        if p.custody != "hub" || p.assigned {
+        if p.custody != "hub" || p.assigned || p.route().is_none() {
             continue;
         }
         let permitted = accounts.iter().any(|a| {
@@ -278,10 +284,7 @@ fn receive(db: &mut Connection, call: &Call) -> Result<Value> {
                 && p.upstream_revision.is_none()
                 && ids.insert(p.id.clone())
                 && uuid::Uuid::parse_str(&p.id).is_ok()
-                && matches!(
-                    (p.app.as_str(), p.protocol.as_str()),
-                    ("codex", "responses") | ("agy", "gemini")
-                ),
+                && matches!(p.route(), Some(Route::Direct(_))),
             "invalid provider offer"
         );
         p.balance_method = catalog::BalanceMethod::None;
@@ -335,7 +338,11 @@ fn import(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value> 
         // Imported metadata cannot opt a user into credentialed queries.
         edit["balance_method"] = json!("none");
         let edit: Edit = serde_json::from_value(edit).context("invalid metadata")?;
-        let account = json!({"id":id,"name":edit.name,"app":edit.app,"custody":"local","kind":if edit.protocol=="native"{"native"}else{"api_key"}});
+        ensure!(
+            call.app.is_empty() || call.app == edit.app,
+            "目标应用不一致"
+        );
+        let account = json!({"id":id,"name":edit.name,"app":edit.app,"custody":"local","kind":edit.route()?.kind()});
         providers.push(edit.prepare(&account, None)?);
         accounts.push(account);
     }

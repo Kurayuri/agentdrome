@@ -3,6 +3,7 @@ mod manifest;
 mod migration;
 mod vault;
 
+use agentdrome_native_spec::lookup;
 use agentdrome_plugin_sdk::{Call, Context, Phase, Role, serve};
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -58,6 +59,14 @@ struct Edit {
 }
 
 impl Account {
+    fn supported(&self) -> bool {
+        lookup(&self.app).is_some_and(|a| a.account(&self.kind, &self.custody))
+    }
+
+    fn delegated(&self) -> bool {
+        self.custody == "hub" && self.supported()
+    }
+
     fn matches(&self, input: &Value) -> bool {
         input["group"].as_str().is_none_or(|g| self.group == g)
             && input["tag"]
@@ -167,7 +176,8 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         let mut accounts = Vec::new();
         for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let a: Account = serde_json::from_str(&row?)?;
-            if (call.app.is_empty() || a.app == call.app) && a.matches(&call.input) {
+            if (call.app.is_empty() || a.app == call.app) && a.supported() && a.matches(&call.input)
+            {
                 accounts.push(a)
             }
         }
@@ -190,7 +200,10 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         "账号所属应用不匹配"
     );
     match call.capability.as_str() {
-        "account.get" => Ok(json!(account)),
+        "account.get" => {
+            ensure!(account.supported(), "不支持该账号类型");
+            Ok(json!(account))
+        }
         "account.remove" => {
             let usage = ctx.call("provider.references", json!({"account_id":id}))?;
             ensure!(usage["count"] == 0, "请先移除关联的供应商");
@@ -211,6 +224,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         }
         "account.resolve" => {
             ensure!(account.kind == "api_key", "原生账号必须在本机登录");
+            ensure!(account.supported(), "不支持该账号类型");
             ensure!(account.status == "ready", "账号未就绪，请先在本机补录密钥");
             let gateway = call.input["gateway"] == true;
             if let Some(expected) = call.input.get("local_revision") {
@@ -272,16 +286,8 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
             && !edit.name.chars().any(char::is_control),
         "请提供有效账号名称"
     );
-    ensure!(
-        !edit.app.is_empty()
-            && edit.app.len() <= 48
-            && edit
-                .app
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && (call.app.is_empty() || call.app == edit.app),
-        "应用标识无效"
-    );
+    let adapter = lookup(&edit.app).context("应用标识无效")?;
+    ensure!(call.app.is_empty() || call.app == edit.app, "应用标识无效");
     ensure!(
         matches!(edit.kind.as_str(), "native" | "api_key"),
         "不支持该账号类型"
@@ -320,7 +326,7 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     if edit.custody == "hub" {
         ensure!(call.role == Role::Hub, "请在中心管理托管账号");
         ensure!(
-            edit.kind == "api_key",
+            adapter.account(&edit.kind, &edit.custody),
             "此订阅未提供可用的跨机委托，请在节点上通过官方登录授权"
         );
         ensure!(
@@ -328,6 +334,10 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
             "节点标识无效"
         );
     } else {
+        ensure!(
+            adapter.account(&edit.kind, &edit.custody),
+            "不支持该账号类型"
+        );
         ensure!(nodes.is_empty(), "本机账号不可分配至其他节点");
     }
     nodes.sort();
@@ -443,8 +453,14 @@ fn import(db: &mut Connection, call: &Call) -> Result<Value> {
             .as_str()
             .context("missing authentication kind")?;
         ensure!(
-            matches!(kind, "api_key" | "native")
-                && matches!(app, "codex" | "agy")
+            lookup(app).is_some_and(|adapter| adapter.account(kind, "local"))
+                && (call.app.is_empty() || call.app == app)
+                && row.get("custody").is_none_or(|value| value == "local")
+                && row.as_object().is_some_and(|fields| {
+                    fields.keys().all(|key| {
+                        matches!(key.as_str(), "id" | "name" | "app" | "kind" | "custody")
+                    })
+                })
                 && !name.is_empty()
                 && name.len() <= 256,
             "invalid account import"
