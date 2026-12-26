@@ -15,12 +15,24 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         ) WITHOUT ROWID;
         CREATE UNIQUE INDEX IF NOT EXISTS live_proxy_boot ON proxy_boots(retired) WHERE retired=0;
         CREATE TABLE IF NOT EXISTS closed_attempts(
-            attempt BLOB PRIMARY KEY, app TEXT NOT NULL, boot BLOB NOT NULL, outcome TEXT NOT NULL
+            attempt BLOB PRIMARY KEY, app TEXT NOT NULL, boot BLOB NOT NULL, outcome TEXT NOT NULL, filter_failure TEXT
         ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS closed_requests(
             request_id BLOB PRIMARY KEY
         ) WITHOUT ROWID;",
     )?;
+    let has_stage: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('closed_attempts')
+            WHERE name='filter_failure')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_stage {
+        db.execute(
+            "ALTER TABLE closed_attempts ADD COLUMN filter_failure TEXT",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -73,17 +85,19 @@ pub(super) fn receipt(
     boot: &str,
     attempt: &str,
     outcome: &str,
+    stage: Option<&str>,
 ) -> Result<bool> {
     let boot = Uuid::parse_str(boot)?;
     let attempt = Uuid::parse_str(attempt)?;
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM closed_attempts
-        WHERE attempt=?1 AND app=?2 AND boot=?3 AND outcome=?4)",
+        WHERE attempt=?1 AND app=?2 AND boot=?3 AND outcome=?4 AND filter_failure IS ?5)",
         params![
             attempt.as_bytes().as_slice(),
             app,
             boot.as_bytes().as_slice(),
-            outcome
+            outcome,
+            stage
         ],
         |row| row.get(0),
     )?)
@@ -96,7 +110,7 @@ pub(super) fn prune(db: &Connection, app: &str) -> Result<()> {
         "DELETE FROM attempts WHERE seq IN (
         SELECT seq FROM attempts WHERE app=?1 AND outcome<>'pending'
         ORDER BY seq DESC LIMIT -1 OFFSET ?2)
-        RETURNING attempt,boot,request_id,outcome",
+        RETURNING attempt,boot,request_id,outcome,filter_failure",
     )?;
     let mut expired = query.query(params![app, HISTORY_LIMIT])?;
     while let Some(row) = expired.next()? {
@@ -104,13 +118,15 @@ pub(super) fn prune(db: &Connection, app: &str) -> Result<()> {
             |column| -> Result<Uuid> { Ok(Uuid::parse_str(&row.get::<_, String>(column)?)?) };
         let (attempt, boot, request) = (parse(0)?, parse(1)?, parse(2)?);
         let outcome = row.get::<_, String>(3)?;
+        let stage = row.get::<_, Option<String>>(4)?;
         db.execute(
-            "INSERT INTO closed_attempts VALUES(?1,?2,?3,?4)",
+            "INSERT INTO closed_attempts VALUES(?1,?2,?3,?4,?5)",
             params![
                 attempt.as_bytes().as_slice(),
                 app,
                 boot.as_bytes().as_slice(),
-                outcome
+                outcome,
+                stage
             ],
         )?;
         db.execute(

@@ -4,6 +4,7 @@
 mod attempts;
 mod config;
 mod dispatch;
+mod filters;
 mod manifest;
 mod quota;
 
@@ -43,6 +44,8 @@ struct Route {
     generation: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     routing: Option<config::Routing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filters: Vec<filters::Pin>,
 }
 
 // Catalog and selector reads share the registry captured by the host.
@@ -154,6 +157,7 @@ fn plan(ctx: &mut impl Host, app: &str, id: &str, generation: Uuid) -> Result<Ro
         adapter,
         generation,
         routing: None,
+        filters: vec![],
     })
 }
 
@@ -215,7 +219,9 @@ fn configure(
         None
     };
     let mut report = json!({"app":call.app,"enabled":enabled,"before":before,"after":after,
-    "message":if enabled {
+    "message":if after.as_ref().is_some_and(|r|!r.filters.is_empty()) {
+        "请逐项确认原文授权。请求转换和隐私处理器可能读取请求原文，事件处理器可能读取响应原文。所选阶段按列出顺序执行，每步限时 2000 毫秒，出错或超时即中止。任一候选都可能接收请求，已提交的请求仍可能计费。确认后旧会话失效，不发送测试请求。"
+    } else if enabled {
         "只影响显式代理启动。所选协议实现将收到完整请求、响应和本次供应商授权，任一候选都可能接收请求，可能产生上游费用。旧会话失效，不改写客户端配置，不发送测试请求。"
     } else {
         "旧会话不再允许新请求，已提交的请求可能继续计费。普通启动和客户端原配置保持不变。"
@@ -223,7 +229,7 @@ fn configure(
     if call.phase == Phase::Apply {
         ensure!(
             call.preview.as_ref() == Some(&report),
-            "代理、协议实现、账号或供应商已改变，请重新预览"
+            "代理、协议实现、处理器、账号或供应商已改变，请重新预览"
         );
         if let Some(route) = &mut after {
             route.assign_generation(Uuid::new_v4());
@@ -285,6 +291,7 @@ fn invoke(ctx: &mut impl Host, call: &Call, db: &Connection, now: i64) -> Result
             };
             Ok(
                 json!({"app":call.app,"enabled":enabled,"ready":ready,"route":route,"candidates":candidates,
+                "available_filters":filters::available(ctx,&call.app),
                 "message":if ready {"本机路由已核实。仅显式代理启动会使用此路由，未探测上游。"}
                 else if enabled {"绑定已变化或依赖不可用，暂停代理。可重新确认或停用。"}
                 else {"本机代理未启用。原有直连和中心固定转发不受影响。"}}),

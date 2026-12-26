@@ -1,7 +1,8 @@
 //! Forward one request with backpressure. Error bodies are inspected locally
 //! within a separate budget, and never enter a public frame.
+mod events;
 mod rejection;
-use super::meter::Meter;
+use super::{filters::EventFilter, meter::Meter};
 use agentdrome_plugin_sdk::Context;
 use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -79,11 +80,34 @@ async fn reject(
     Ok(json!({"status":public_status}))
 }
 
-pub(super) async fn forward(
+fn observe(
     ctx: &Context,
+    meter: &mut Option<Meter>,
+    part: &[u8],
+    code: u16,
+    stream: bool,
+    end: bool,
+) -> Result<()> {
+    if let Some(m) = meter {
+        m.append(part, stream);
+        // Commit upstream usage before the application can disconnect or
+        // an event handler can reject the terminal block.
+        if m.terminal() || end {
+            let record = meter.take().expect("active meter").finish(code, stream);
+            ctx.emit(json!({"observation":record}))?;
+        } else if m.changed() {
+            ctx.emit(json!({"pending_observation":m.provisional(Some(code))}))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn forward(
+    ctx: &mut Context,
     upstream: RequestBuilder,
     mut meter: Option<Meter>,
     allow_retry: bool,
+    event_filter: Option<EventFilter>,
 ) -> Result<Value> {
     let mut response = match upstream.send().await {
         Ok(response) => response,
@@ -109,6 +133,9 @@ pub(super) async fn forward(
         ctx.emit(json!({"pending_observation":m.provisional(Some(code))}))?;
     }
     ctx.emit(json!({"status":code,"sse":stream}))?;
+    if stream && let Some(filter) = event_filter {
+        return events::forward(ctx, response, meter, filter).await;
+    }
     let length = response.content_length();
     let mut received = 0u64;
     loop {
@@ -124,17 +151,14 @@ pub(super) async fn forward(
         };
         for part in chunk.chunks(16 * 1024) {
             received += part.len() as u64;
-            if let Some(m) = &mut meter {
-                m.append(part, stream);
-                // Send the measurement before the terminal event can cause
-                // the peer to close its application connection.
-                if m.terminal() || length == Some(received) {
-                    let record = meter.take().expect("active meter").finish(code, stream);
-                    ctx.emit(json!({"observation":record}))?;
-                } else if m.changed() {
-                    ctx.emit(json!({"pending_observation":m.provisional(Some(code))}))?;
-                }
-            }
+            observe(
+                ctx,
+                &mut meter,
+                part,
+                code,
+                stream,
+                length == Some(received),
+            )?;
             ctx.emit(json!({"chunk":STANDARD.encode(part)}))?;
         }
     }
