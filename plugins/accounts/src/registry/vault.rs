@@ -1,13 +1,15 @@
 //! The login itself stays with the native agent. Only user-provided API keys
 //! are sealed. The vault key is never shared with other plugins over RPC.
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Result, anyhow, ensure};
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
     rand::{SecureRandom, SystemRandom},
 };
-use std::{fs, io::Write, path::Path};
-use tempfile::NamedTempFile;
+use std::path::Path;
 use zeroize::Zeroizing;
+
+#[cfg(windows)]
+mod windows;
 
 fn random(bytes: &mut [u8]) -> Result<()> {
     SystemRandom::new()
@@ -23,7 +25,22 @@ impl Vault {
         Self::from_file(root, external.as_deref(), create)
     }
 
+    #[cfg(windows)]
     fn from_file(root: &Path, external: Option<&Path>, create: bool) -> Result<Self> {
+        // No fallback to a portable key, including for upgrades and recovery.
+        ensure!(
+            external.is_none(),
+            "external vault keys are unsupported on Windows"
+        );
+        windows::load(root, create)
+    }
+
+    #[cfg(not(windows))]
+    fn from_file(root: &Path, external: Option<&Path>, create: bool) -> Result<Self> {
+        use anyhow::Context;
+        use std::{fs, io::Write};
+        use tempfile::NamedTempFile;
+
         let path = external
             .map(Path::to_owned)
             .unwrap_or_else(|| root.join("vault.key"));
@@ -53,8 +70,11 @@ impl Vault {
             );
         }
         let bytes = Zeroizing::new(fs::read(path)?);
-        let key =
-            UnboundKey::new(&AES_256_GCM, &bytes).map_err(|_| anyhow!("invalid vault key"))?;
+        Self::from_key(&bytes)
+    }
+
+    fn from_key(bytes: &[u8]) -> Result<Self> {
+        let key = UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| anyhow!("invalid vault key"))?;
         Ok(Self(LessSafeKey::new(key)))
     }
 
