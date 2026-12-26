@@ -62,8 +62,10 @@ cargo fetch --locked
 | 要核对的行为 | 主要用例 |
 | --- | --- |
 | 无客户端第三方来源、断网补传、丢确认、原中心指纹和多节点隔离 | `pair_review.py`、`discovery.py`、`queue_transfer.py`、`network.py`、`gateway_measurements.py` |
+| 只安装一个外部用量来源，授权私有查询、周期入账、撤权并停用，核对原账号及历史不变 | `source_permissions.py`。使用合成插件，在另一来源经过下一次调度后检查没有新增回调 |
 | [五种可选来源](../../plugins/usage/README.md)、按应用启停与切换、跨批修订、计价边界、重复投递与停用后查询 | `extra_usage.py`、`extra_selection.py`、`extra_ingest.py`、`plugins/usage/src/extra/tests.rs` |
-| 新旧扫描代际、分段核对、重复别名、冲突和暂存恢复 | `replacement.py`、`review_pages.py`、`collector_guard.py`、`queue_fragments.py` |
+| 替换和回退 Codex 采集器时 AGY 继续入账，过期预演失效，原价、未知数和修订不变 | `replacement.py` |
+| 新旧扫描代际、分段核对、重复别名、冲突和暂存恢复 | `review_pages.py`、`collector_guard.py`、`queue_fragments.py` |
 | 归属、改名、目标修订、限流、同池去重、批量查询、周期额度更新和离线失败补传 | `usage_attribution.py`、`quota_targets.py`、`quota_refresh.py`、`periodic_quota.py`、`local_quota.py` |
 | 估价、离线目录、展示与计价隔离、旧快照和合并恢复 | `pricing.py`、`pricing_transfer.py`、`analysis.py`、`identity_import.py`、`ledger_backup.py` |
 | 用户服务、授权浏览器、离线总览、任务退避、投递和展示 | `local.py`、`local_fleet.py`、`collection_jobs.py`、`schedule_isolation.py`、`local_delivery.py`、`local_views.py` |
