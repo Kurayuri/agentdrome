@@ -20,6 +20,7 @@ import { verifyAccountTransfer } from './account-transfer-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
 import { seedFleetHistory, verifyFleetHistory } from './fleet-browser.mjs'
+import { verifyReader } from './reader/browser.mjs'
 
 const web = resolve(import.meta.dirname, '..')
 const target = resolve(web, '../../target')
@@ -665,6 +666,8 @@ async function verify() {
       await hub.serve('--port', new URL(base).port)
     },
   })
+  checkpoint('Read isolated Codex conversations and revoke the independent grant')
+  await verifyReader({ page, hub, button, modal, nav, capture })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
   console.log('Passed. Screenshots in target/verification/web-*.png')
 }

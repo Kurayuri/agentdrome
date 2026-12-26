@@ -1,5 +1,6 @@
 import type { Action, Audit, Diagnostics, Fields, Reply, Snapshot } from './contracts'
 import { record } from './contracts'
+import type { LibraryCommand, LibraryReply } from './reader/protocol'
 
 export const tokenKey = 'agentdrome.token'
 export const deviceKey = 'agentdrome.device'
@@ -96,7 +97,8 @@ export function apiClient(token: string, expire: () => void) {
     let response: Response
     // Match the CLI. A confirmation can wait for the write lock, then run
     // preview and apply under separate plugin deadlines.
-    const deadline = AbortSignal.timeout(path === 'confirm' ? 345_000 : 115_000)
+    const confirming = path === 'confirm' || (path === 'library' && body?.action === 'confirm')
+    const deadline = AbortSignal.timeout(confirming ? 345_000 : 115_000)
     try {
       response = await fetch('/api/v1/' + path, {
         method: body ? 'POST' : 'GET',
@@ -107,7 +109,7 @@ export function apiClient(token: string, expire: () => void) {
         },
         mode: 'same-origin',
         referrerPolicy: 'no-referrer',
-        credentials: path === 'local' || deviceId(token) ? 'same-origin' : 'omit',
+        credentials: path === 'local' || path === 'library' || deviceId(token) ? 'same-origin' : 'omit',
         redirect: 'error',
         cache: 'no-store',
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
@@ -119,13 +121,15 @@ export function apiClient(token: string, expire: () => void) {
       expire()
       throw new ApiError('登录已失效，请重新连接。', 'unauthorized')
     }
+    if (path === 'library' && response.status === 403)
+      throw new ApiError('本机会话阅读授权已失效。', 'forbidden')
     const data = await response.json().catch(() => null)
     if (!response.ok) {
       const error = data?.error
       throw new ApiError(
         Object.hasOwn(errorLabels, error?.code)
           ? errorLabels[error.code]
-          : typeof error?.message === 'string'
+          : path !== 'library' && typeof error?.message === 'string'
             ? error.message
             : '请求失败 (' + response.status + ')',
         error?.code ?? 'http',
@@ -142,6 +146,8 @@ export function apiClient(token: string, expire: () => void) {
     options?: { signal?: AbortSignal; localNode?: string },
   ) {
     const { app, instance, capability } = action
+    if (capability.id.startsWith('sessions.'))
+      return Promise.reject(new ApiError('请通过本机会话阅读器访问。', 'forbidden'))
     // A binding may change while a local form is open. Older peers reject
     // unknown envelope fields, so never forward a local guard.
     const expected_plugin =
@@ -157,6 +163,8 @@ export function apiClient(token: string, expire: () => void) {
     )
   }
   return {
+    library: (access: string, command: LibraryCommand, signal: AbortSignal) =>
+      request<LibraryReply>('library', { access, ...command }, signal),
     local: (input: Fields, signal?: AbortSignal) => request<Reply>('local', input, signal),
     doctor: (signal?:AbortSignal) => request<Diagnostics>('plugins/doctor', undefined, signal),
     fleet: <T>(signal?: AbortSignal) => request<T>('fleet', undefined, signal),
