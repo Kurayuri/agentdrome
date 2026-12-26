@@ -111,12 +111,8 @@ impl Registry {
             .requires
             .iter()
             .map(|id| {
-                let implementations: Vec<_> = self
-                    .plugins
-                    .values()
-                    .filter(|p| p.info.status == "ready" && p.info.manifest.find(id).is_some())
-                    .map(Plugin::id)
-                    .collect();
+                let implementations: Vec<_> =
+                    self.dependency_providers(id).map(Plugin::id).collect();
                 let needs_grant = self
                     .plugins
                     .values()

@@ -183,6 +183,31 @@ class PluginCatalog(unittest.TestCase):
         self.assertEqual(before, self.marker.read_bytes())
         self.assertTrue(h.json(*args, *approval(current))["installed"])
 
+    def test_dependencies_exclude_incomplete_groups_and_keep_independent_capabilities(self):
+        h = self.host
+        pricing = next(p["manifest"] for p in h.json("plugin", "list")
+                       if p["manifest"]["id"] == "pricing")
+        quote = next(c for c in pricing["capabilities"] if c["id"] == "pricing.quote")
+        extra = {"id": "fixture.independent", "title": "Query", "effect": "read"}
+        # Direct installation can retain an older plugin with a partial group.
+        for name, caps, apps in (("partial", [quote, extra], []),
+                                 ("scoped", pricing["capabilities"], ["sample"])):
+            self.write(fixture(id=name, requires=[], instances=[], apps=apps, capabilities=caps))
+            h.json("plugin", "install", self.program, "--trust")
+            h.json("plugin", "enable", name, "--apply")
+        plugins = h.json("plugin", "list")
+        expected = [p["manifest"]["id"] for p in plugins if p["status"] == "ready" and
+                    any(c["id"] == "pricing.quote" for c in p["manifest"]["capabilities"])]
+        self.assertTrue(expected)
+        self.assertFalse({"partial", "scoped"}.intersection(expected))
+        args = self.write(fixture(requires=["pricing.quote", "fixture.independent"]))
+        draft = h.json(*args)
+        inspected = h.json("plugin", "inspect", self.program, "--trust")
+        for report in (draft, inspected):
+            grouped, independent = report["dependencies"]
+            self.assertEqual(grouped["available"], expected)
+            self.assertEqual(independent["available"], ["partial"])
+
     def test_declared_contract_and_actual_manifest_must_agree(self):
         h = self.host
         for manifest in (fixture(protocol=2), fixture(permissions=["network", "network"]),

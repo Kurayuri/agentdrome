@@ -127,8 +127,16 @@ impl Registry {
         } else {
             ""
         };
-        // Two enabled implementations can advertise the same dependency.
-        // Rebinding it changes runtime selection even if availability is unchanged.
+        // The owner of a dependency can be selected by a legacy binding for
+        // any sibling, even when that dependency was added after the binding.
+        let mut routes = BTreeSet::new();
+        for required in &m.requires {
+            if let Some(group) = self.group(required) {
+                routes.extend(group.members.iter().copied());
+            } else {
+                routes.insert(required.as_str());
+            }
+        }
         let bindings: Vec<_> = self
             .config
             .bindings
@@ -136,7 +144,7 @@ impl Registry {
             .filter(|b| {
                 &b.plugin == id
                     || m.find(&b.capability).is_some()
-                    || m.requires.contains(&b.capability)
+                    || routes.contains(b.capability.as_str())
             })
             .collect();
         let mut report = json!({

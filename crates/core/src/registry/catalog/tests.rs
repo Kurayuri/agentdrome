@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Grants, Store};
-use agentdrome_contracts::{Capability, Effect};
+use agentdrome_contracts::{Binding, Capability, Effect, PluginInfo};
 #[cfg(unix)]
 use std::fs;
 use std::path::Path;
@@ -87,6 +87,55 @@ async fn review_checks_restricted_and_incomplete_capabilities_and_schema_refs() 
     entry.manifest.capabilities[0].input_schema =
         json!({"$defs":{"item":{"type":"integer"}},"$ref":"#/$defs/item"});
     check_manifest(&entry.manifest).unwrap();
+}
+
+#[tokio::test]
+async fn legacy_sibling_binding_pins_the_implementation_of_a_dependency() {
+    let temp = tempfile::tempdir().unwrap();
+    let grants = Grants::default().global_group(&["pair.query", "pair.write"]);
+    let host = core(&temp.path().join("state"), grants).await;
+    let (mut entry, _) = program("fixture");
+    entry.manifest = entry.manifest.requires("pair.query");
+    let mut registry = host.registry.write().await;
+    for id in ["first", "second"] {
+        let manifest = Manifest::new(id, "Example", "")
+            .capability(Capability::new("pair.query", "Query", Effect::Read))
+            .capability(Capability::new("pair.write", "Write", Effect::Write));
+        registry.plugins.insert(
+            id.into(),
+            crate::registry::Plugin {
+                info: PluginInfo {
+                    manifest,
+                    builtin: false,
+                    enabled: true,
+                    status: "ready".into(),
+                    error: None,
+                    grants: vec![],
+                    missing_grants: vec![],
+                },
+                exe: Default::default(),
+            },
+        );
+    }
+    // An older host had only pair.write when it recorded the user's choice.
+    let binding = |capability: &str| Binding {
+        capability: capability.into(),
+        plugin: "first".into(),
+        app: String::new(),
+        instance: String::new(),
+    };
+    registry.config.bindings = vec![binding("pair.write"), binding("unrelated")];
+    let request = Invoke::new("pair.query", Value::Null);
+    assert_eq!(registry.select(&request).unwrap().id(), "first");
+    let before = registry.review("node", &entry);
+    registry.config.bindings[1].plugin = "second".into();
+    assert_eq!(registry.review("node", &entry), before);
+    registry.config.bindings[0].plugin = "second".into();
+    assert_eq!(registry.select(&request).unwrap().id(), "second");
+    let after = registry.review("node", &entry);
+    assert_eq!(before["dependencies"], after["dependencies"]);
+    assert_ne!(before["plan_sha256"], after["plan_sha256"]);
+    assert_eq!(after["bindings"], json!([registry.config.bindings[0]]));
 }
 
 #[cfg(unix)]
