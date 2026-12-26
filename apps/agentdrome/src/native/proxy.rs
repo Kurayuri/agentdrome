@@ -115,6 +115,7 @@ pub async fn run(
     client: &Client,
     dir: &Path,
     app: &str,
+    caller: Option<String>,
     external: Option<OsString>,
     args: Vec<OsString>,
 ) -> Result<()> {
@@ -123,9 +124,11 @@ pub async fn run(
     };
     ensure!(matches!(app, "codex" | "agy"), "请选择 codex 或 agy");
     let native = external.is_none();
-    let answer = client
-        .rpc("proxy.lease", json!({"app":app,"native":native}))
-        .await?;
+    let mut params = json!({"app":app,"native":native});
+    if let Some(caller) = caller {
+        params["caller"] = json!(caller);
+    }
+    let answer = client.rpc("proxy.lease", params).await?;
     let (mut command, info) = if let Some(binary) = external {
         (Command::new(binary), answer)
     } else {

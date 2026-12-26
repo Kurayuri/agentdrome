@@ -19,6 +19,8 @@ struct Request {
     provider_id: String,
     revision: u64,
     generation: Option<String>,
+    #[serde(default)]
+    allow_retry: bool,
     method: String,
     path: String,
     sse: bool,
@@ -35,6 +37,10 @@ fn main() -> Result<()> {
     .requires("proxy.resolve")
     .permission("network")
     .permission("model-content")
+    .capability(
+        Capability::new("gateway.validate", "核对调用方请求范围", Effect::Read)
+            .visibility(Visibility::Private),
+    )
     .capability(
         Capability::new("gateway.forward", "中心固定转发", Effect::Write)
             .visibility(Visibility::Private),
@@ -65,7 +71,7 @@ fn wire(call: &Call, req: &Request) -> Result<&'static str> {
     );
     if call.capability == "gateway.forward" {
         ensure!(
-            call.role == Role::Hub && req.generation.is_none(),
+            call.role == Role::Hub && req.generation.is_none() && !req.allow_retry,
             "requires a hub"
         );
         return match call.app.as_str() {
@@ -106,13 +112,19 @@ struct NestedSelector {
     _model: Option<serde::de::IgnoredAny>,
 }
 
-fn decode(req: &Request, wire: &str, sse: bool) -> Result<(Vec<u8>, Option<Value>)> {
-    protocol::check(wire, &req.method, &req.path, sse)?;
+fn decode(
+    method: &str,
+    path: &str,
+    encoded: &str,
+    wire: &str,
+    sse: bool,
+) -> Result<(Vec<u8>, Option<Value>)> {
+    protocol::check(wire, method, path, sse)?;
     let body = STANDARD
-        .decode(&req.body)
+        .decode(encoded)
         .context("invalid request encoding")?;
     ensure!(body.len() <= 4 * 1024 * 1024, "oversize request");
-    let payload = if req.method == "POST" {
+    let payload = if method == "POST" {
         let payload: Value = serde_json::from_slice(&body).context("invalid JSON payload")?;
         ensure!(payload.is_object(), "invalid JSON payload");
         Some(payload)
@@ -121,6 +133,44 @@ fn decode(req: &Request, wire: &str, sse: bool) -> Result<(Vec<u8>, Option<Value
         None
     };
     Ok((body, payload))
+}
+
+fn selector_ok(wire: &str, path: &str, body: &[u8], payload: &Value, model: &str) -> bool {
+    serde_json::from_slice::<Selectors>(body).is_ok()
+        && protocol::check_model(wire, path, payload, model).is_ok()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Validation {
+    protocol: String,
+    model: String,
+    method: String,
+    path: String,
+    sse: bool,
+    body: String,
+}
+
+fn validate(call: &Call) -> Result<Value> {
+    ensure!(
+        call.phase == Phase::Query
+            && !call.node.is_empty()
+            && call.node == call.local_node
+            && call.instance == "default",
+        "local validation only"
+    );
+    let v: Validation = serde_json::from_value(call.input.clone()).context("invalid request")?;
+    let valid = matches!(
+        (call.app.as_str(), v.protocol.as_str()),
+        ("codex", "responses" | "anthropic" | "chat") | ("agy", "gemini")
+    ) && decode(&v.method, &v.path, &v.body, &v.protocol, v.sse).is_ok_and(
+        |(body, payload)| {
+            payload
+                .as_ref()
+                .is_none_or(|p| selector_ok(&v.protocol, &v.path, &body, p, &v.model))
+        },
+    );
+    Ok(json!({"valid":valid}))
 }
 
 fn invalid_request(ctx: &Context) -> Result<Value> {
@@ -133,20 +183,26 @@ fn invalid_request(ctx: &Context) -> Result<Value> {
 }
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
+    if call.capability == "gateway.validate" {
+        return validate(call);
+    }
     let req: Request =
         serde_json::from_value(call.input.clone()).context("invalid relay request")?;
     let wire = wire(call, &req)?;
     // Legacy relays sometimes set the SSE hint on a Responses request. It
     // only affects URL construction on Gemini.
     let sse = req.sse && (req.generation.is_some() || wire == "gemini");
-    let (body, payload) = match decode(&req, wire, sse) {
+    let (body, payload) = match decode(&req.method, &req.path, &req.body, wire, sse) {
         Ok(parts) => parts,
         Err(_) if req.generation.is_some() => return invalid_request(ctx),
         Err(error) => return Err(error),
     };
     let mut access = json!({"id":req.provider_id,"revision":req.revision});
     let local = if let Some(generation) = &req.generation {
-        let route = ctx.call("proxy.resolve", json!({"generation":generation}))?;
+        let route = ctx.call(
+            "proxy.resolve",
+            json!({"generation":generation, "provider_id":req.provider_id}),
+        )?;
         ensure!(
             route["provider_id"] == req.provider_id
                 && route["provider_revision"] == req.revision
@@ -156,9 +212,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         );
         if let Some(payload) = &payload {
             let model = route["model"].as_str().context("no model")?;
-            if serde_json::from_slice::<Selectors>(&body).is_err()
-                || protocol::check_model(wire, &req.path, payload, model).is_err()
-            {
+            if !selector_ok(wire, &req.path, &body, payload, model) {
                 return invalid_request(ctx);
             }
         }
@@ -227,7 +281,12 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(response::forward(ctx, upstream, meter))
+        .block_on(response::forward(
+            ctx,
+            upstream,
+            meter,
+            local && req.allow_retry,
+        ))
 }
 
 #[cfg(test)]

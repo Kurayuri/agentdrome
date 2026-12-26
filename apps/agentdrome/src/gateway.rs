@@ -90,6 +90,9 @@ impl App {
                 .await)
         };
         let pump = async {
+            let mut published = false;
+            let mut measured = None;
+            let mut possibly_billed = false;
             let mut observation = Observation {
                 host: self,
                 app: &req.app,
@@ -107,6 +110,14 @@ impl App {
                 }
                 if let Some(record) = frame.get_mut("observation") {
                     if record.is_object() {
+                        let meta = &record["metadata_v2"];
+                        possibly_billed |= meta["tokens_known"] != false;
+                        measured = Some(match meta["outcome"].as_str() {
+                            Some("success") => "success",
+                            Some("failed") => "failed",
+                            Some("cancelled") => "cancelled",
+                            _ => "unknown",
+                        });
                         observation.submit(record.take());
                     }
                     continue;
@@ -118,14 +129,39 @@ impl App {
                 } else {
                     return Err(Fault::new("plugin_protocol", "Invalid gateway frame"));
                 };
+                published = true;
                 events
                     .send(public)
                     .await
                     .map_err(|_| Fault::new("cancelled", "Peer closed stream"))?;
             }
-            Ok(())
+            Ok((published, measured, possibly_billed))
         };
-        let (result, ()) = tokio::try_join!(call, pump)?;
-        Ok(json!({"status":result?["status"]}))
+        let (result, (published, measured, possibly_billed)) = tokio::try_join!(call, pump)?;
+        let result = result?;
+        if let Some(route) = local.filter(|_| !published) {
+            // The private retry signal is never forwarded to a peer and can
+            // only precede the first response header from the bundled adapter.
+            if route["adapter"]["id"] == "gateway"
+                && route["adapter"]["digest"].is_null()
+                && req.input["allow_retry"] == true
+                && !possibly_billed
+                && (result["disposition"] != "rejected" || measured == Some("failed"))
+                && matches!(
+                    (result["status"].as_u64(), result["disposition"].as_str()),
+                    (Some(502), Some("unsubmitted")) | (Some(429), Some("rejected"))
+                )
+            {
+                return Ok(json!({"status":result["status"],"disposition":result["disposition"]}));
+            }
+            return Err(Fault::new("plugin_protocol", "Missing gateway response"));
+        }
+        let mut summary = json!({"status":result["status"]});
+        if local.is_some()
+            && let Some(outcome) = measured
+        {
+            summary["outcome"] = json!(outcome);
+        }
+        Ok(summary)
     }
 }

@@ -166,6 +166,9 @@ enum Command {
         /// Use this app's approved local proxy in a dedicated profile
         #[arg(long, conflicts_with_all=["account","instance"])]
         proxy: bool,
+        /// Scope the proxy lease to the named local caller
+        #[arg(long, requires = "proxy")]
+        caller: Option<String>,
         #[arg(long)]
         account: Option<String>,
         /// Launch a saved local CLI instance, with its own project and arguments
@@ -482,10 +485,12 @@ impl Cli {
                         account,
                         instance,
                         proxy,
+                        caller,
                         args,
                     } => {
                         if proxy {
-                            return native::proxy::run(&client, &dir, &app, None, args).await;
+                            return native::proxy::run(&client, &dir, &app, caller, None, args)
+                                .await;
                         }
                         return native::launch(client, &app, account, instance, args).await;
                     }

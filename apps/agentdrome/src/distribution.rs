@@ -191,9 +191,22 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("accounts", "provider.references")
         .allow("gateway", "provider.resolve")
         .allow("gateway", "proxy.resolve")
-        .group(&["proxy.configure", "proxy.status", "proxy.resolve"])
-        .target_owner("proxy.configure", "codex", "proxy")
-        .target_owner("proxy.configure", "agy", "proxy")
+        .builtin_only("gateway", &["gateway.validate"])
+        .serialized_service("gateway.validate")
+        .allow("proxy", "routing.select")
+        .serialized_service("proxy.dispatch")
+        .serialized_service("proxy.finish")
+        .builtin_only(
+            "proxy",
+            &[
+                "proxy.configure",
+                "proxy.status",
+                "proxy.resolve",
+                "proxy.history",
+                "proxy.dispatch",
+                "proxy.finish",
+            ],
+        )
         .application_group(&["gateway.local.responses"])
         .application_group(&["gateway.local.gemini"])
         .application_group(&["gateway.local.chat"])

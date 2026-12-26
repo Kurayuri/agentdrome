@@ -1,5 +1,7 @@
 //! Local-only credentials are leases on an approved routing generation.
 //! They are never accepted on the console, the peer link or the hub relay.
+mod budget;
+mod dispatch;
 use crate::{
     host::{App, invalid},
     native, relay,
@@ -15,6 +17,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -26,15 +29,23 @@ use uuid::Uuid;
 const TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const MAX_SESSIONS: usize = 64;
 
+#[derive(Clone)]
+struct Scope {
+    generation: String,
+    session_hash: String,
+    caller: Option<budget::Caller>,
+}
+
 struct Lease {
     app: String,
     identifier: String,
-    generation: String,
+    scope: Scope,
     protocol: String,
     started: Instant,
 }
 
 pub struct Proxy {
+    boot: Uuid,
     port: u16,
     leases: Mutex<Vec<Lease>>,
 }
@@ -44,6 +55,7 @@ pub struct Proxy {
 struct Launch {
     app: String,
     native: bool,
+    caller: Option<String>,
 }
 
 fn application(app: &str) -> bool {
@@ -74,6 +86,7 @@ async fn route(host: &App, app: &str, generation: Option<&str>) -> Outcome<Value
 impl Proxy {
     pub fn new(port: u16) -> Self {
         Self {
+            boot: Uuid::new_v4(),
             port,
             leases: Mutex::default(),
         }
@@ -82,7 +95,11 @@ impl Proxy {
     /// Only /internal with the CLI principal reaches this method. Never put
     /// grants in CLI arguments, URL query parameters or serialized previews.
     pub async fn lease(&self, host: &App, params: Value) -> Outcome<Value> {
-        let Launch { app, native } = serde_json::from_value(params).map_err(|_| invalid())?;
+        let Launch {
+            app,
+            native,
+            caller,
+        } = serde_json::from_value(params).map_err(|_| invalid())?;
         if !application(&app) {
             return Err(invalid());
         }
@@ -95,6 +112,10 @@ impl Proxy {
                 "当前协议不适用于原生客户端，请用 proxy exec 启动兼容程序。",
             ));
         }
+        let caller = match caller {
+            Some(name) => Some(budget::Caller::issue(host, &app, name, &route).await?),
+            None => None,
+        };
         let root = format!("http://127.0.0.1:{}/proxy/{app}", self.port);
         let base = match protocol {
             "responses" | "chat" => format!("{root}/v1"),
@@ -111,7 +132,7 @@ impl Proxy {
         let mut leases = self.leases.lock().unwrap();
         leases.retain(|session| {
             session.started.elapsed() < TTL
-                && (session.app != app || session.generation == generation)
+                && (session.app != app || session.scope.generation == generation)
         });
         if leases.iter().filter(|item| item.app == app).count() >= MAX_SESSIONS {
             return Err(Fault::new(
@@ -122,14 +143,19 @@ impl Proxy {
         leases.push(Lease {
             app,
             identifier,
-            generation: generation.into(),
+            scope: Scope {
+                generation: generation.into(),
+                // Independent of the local bearer, stable only for this lease.
+                session_hash: format!("{:x}", Sha256::digest(Uuid::new_v4().as_bytes())),
+                caller,
+            },
             protocol: protocol.into(),
             started: Instant::now(),
         });
         Ok(result)
     }
 
-    fn authenticate(&self, app: &str, headers: &HeaderMap) -> Option<String> {
+    fn authenticate(&self, app: &str, headers: &HeaderMap) -> Option<Scope> {
         if headers.contains_key("origin")
             || headers.contains_key("cookie")
             || ["authorization", "x-api-key", "x-goog-api-key"]
@@ -154,7 +180,7 @@ impl Proxy {
                     .and_then(|v| v.strip_prefix("Bearer ")),
             };
             if key.is_some_and(|v| bool::from(session.identifier.as_bytes().ct_eq(v.as_bytes()))) {
-                return Some(session.generation.clone());
+                return Some(session.scope.clone());
             }
         }
         None
@@ -181,27 +207,21 @@ pub async fn forward(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(generation) = proxy.authenticate(&app, &headers) else {
+    let Some(scope) = proxy.authenticate(&app, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Ok(current) = route(&host, &app, Some(&generation)).await else {
+    let Ok(current) = route(&host, &app, Some(&scope.generation)).await else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let Some(wire) = current["protocol"].as_str() else {
-        return StatusCode::BAD_GATEWAY.into_response();
+    let request = dispatch::Request {
+        app,
+        scope,
+        primary: current,
+        boot: proxy.boot,
+        input: json!({"path":path,"method":method.as_str(),"sse":uri.query()==Some("alt=sse"),
+                      "body":STANDARD.encode(body)}),
     };
-    let req=Invoke::new(format!("gateway.local.{wire}"),json!({
-        "provider_id":current["provider_id"],"revision":current["provider_revision"],"generation":generation,
-        "path":path,"method":method.as_str(),"sse":uri.query()==Some("alt=sse"),"body":STANDARD.encode(body)
-    })).app(app);
     let (tx, rx) = mpsc::channel::<Value>(8);
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = tx.closed() => {},
-            result = host.gateway(&req, &host.core.node.id, tx.clone(),Some(&current)) => {
-                if result.is_err() {let _ = tx.send(Value::Null).await;}
-            }
-        }
-    });
+    tokio::spawn(request.serve(host, tx));
     relay::respond(rx).await
 }
