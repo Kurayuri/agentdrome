@@ -35,16 +35,17 @@ import {
   takeToken,
   type Api,
 } from './api'
-import { actionKey, discover, roleName, scope, type Action, type Host, type Request } from './contracts'
+import { consoleDiscovery } from './native/actions'
+import { actionKey, roleName, scope, type Action, type Host, type Request } from './contracts'
 import { Workspace, useDashboard } from './dashboard'
 import { Agents, AuditLog, Nodes, Overview } from './Overview'
-import { ActionDialog } from './ActionDialog'
 import { CollectionGuide, LocalSettings } from './LocalSettings'
 import { BrowserLogin, revokeRemembered } from './local'
 import { NotificationListener } from './Notifications'
 import { Badge, Brand, Empty, Modal, Notice, Pending, time, translate } from './ui'
 
 const Analysis = lazy(() => import('./analysis/Analysis'))
+const ActionDialog = lazy(() => import('./ActionDialog').then(({ ActionDialog }) => ({ default: ActionDialog })))
 const Projects = lazy(() => import('./projects/Projects'))
 const Accounts = lazy(() => import('./Accounts').then(({ Accounts }) => ({ default: Accounts })))
 const Plugins = lazy(() => import('./Plugins').then(({ Plugins }) => ({ default: Plugins })))
@@ -452,13 +453,17 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
         local: home,
         nodes,
         snapshot,
-        ...discover(snapshot, home.id === snapshot.node.id),
+        ...consoleDiscovery(snapshot, home.id === snapshot.node.id),
         launch: setRequest,
         switchTo,
       }}
     >
       <Shell logout={logout} updated={current.dataUpdatedAt} />
-      {request && <ActionDialog request={request} onClose={() => setRequest(null)} />}
+      {request && (
+        <Suspense fallback={<Pending />}>
+          <ActionDialog request={request} onClose={() => setRequest(null)} />
+        </Suspense>
+      )}
     </Workspace.Provider>
   )
 }

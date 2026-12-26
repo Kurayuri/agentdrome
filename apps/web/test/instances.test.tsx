@@ -21,11 +21,11 @@ const apiAccount = { ...account, id: 'two', name: 'api', kind: 'api_key' }
 const accounts = [account, apiAccount, { ...account, app: 'agy', id: 'three' }]
 const instance = {
   name: 'Review',
-  id: 'id',
+  id: '11111111-1111-4111-8111-111111111111',
   account_id: 'one',
   project: '/project',
   args: ['--no-alt-screen'],
-  command: 'agentdrome launch codex --instance id',
+  command: 'agentdrome launch codex --instance 11111111-1111-4111-8111-111111111111',
   status: 'configured',
 }
 
@@ -101,7 +101,7 @@ it('uses explicit batch selection and only offers local native accounts for a ma
   expect(launch.mock.calls[1][0].input).toEqual(instance)
   expect(launch.mock.calls[1][0].options.account_id).toEqual([{ label: 'native · one', value: 'one' }])
   await user.click(screen.getByText('删除实例'))
-  expect(launch.mock.calls[2][0].input).toEqual({ id: 'id' })
+  expect(launch.mock.calls[2][0].input).toEqual({ id: instance.id })
 })
 
 it('reads recommendations only on request, without switching accounts', async () => {

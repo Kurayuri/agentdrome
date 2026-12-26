@@ -120,7 +120,7 @@ it('accepts a fragment token, erases it, and requires confirmation before applyi
   expect(events.filter((e) => e.body.capability)).toHaveLength(1)
   await user.click(screen.getByRole('link', { name: 'Agent 实例' }))
   await user.click(await screen.findByRole('button', { name: '启动' }))
-  await user.click(screen.getByRole('button', { name: '预览操作' }))
+  await user.click(await screen.findByRole('button', { name: '预览操作' }))
   await screen.findByText('确认目标')
   expect(screen.queryByText('should-not-display')).toBeNull()
   expect(events.some((item) => item.url.endsWith('/confirm'))).toBe(false)
@@ -156,7 +156,7 @@ it('preserves prompt indentation and final newlines without revealing write-only
   render(<App />)
   await user.click(await screen.findByRole('button', { name: '快速操作' }))
   await user.click(screen.getByRole('button', { name: /保存提示词/ }))
-  const body = screen.getByLabelText(/提示词正文/) as HTMLTextAreaElement
+  const body = await screen.findByLabelText(/提示词正文/) as HTMLTextAreaElement
   expect(body.tagName).toBe('TEXTAREA')
   expect(body.required).toBe(true)
   expect(body.maxLength).toBe(800)

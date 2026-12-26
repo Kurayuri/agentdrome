@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
+import { nativeExtension } from './native/actions'
 import { findAction } from './contracts'
 import type { Action, Fields, Host, Request, Snapshot } from './contracts'
 import type { Api } from './api'
@@ -47,6 +48,8 @@ function readOptions<T>(dashboard: Dashboard, action: Action | undefined, input:
     enabled: enabled && node.online && action?.capability.effect === 'read',
     queryFn: ({ signal }) => {
       if (!action) throw new Error('未找到可用能力')
+      if (nativeExtension(action) && dashboard.snapshot.supports_expected_plugin)
+        return api.read<T>(node.id, action, input, signal, dashboard.local.id)
       return api.read<T>(node.id, action, input, signal)
     },
   })

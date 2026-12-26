@@ -5,6 +5,7 @@ import { useDashboard, useRead, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Panel, Table, translate } from './ui'
 import { ProviderTools } from './ProviderTools'
 import { AccountTools } from './AccountTools'
+import { accountReferences, nativeApps, protocols } from './native/catalog'
 import { DefaultLoginLink } from './DefaultLogin'
 import { AssignmentPanel } from './AssignmentPanel'
 import { Callers } from './callers/Callers'
@@ -91,7 +92,8 @@ export function Accounts() {
   const saveAccount = node.id === local.id && node.online ? findAction(actions, 'account.save') : undefined
   const missing = people.filter((a) => a.kind === 'api_key' && a.status === 'unavailable').length
   const importer = findAction(actions, 'migration.providers')
-  const saveProvider = findAction(actions, 'provider.save')
+  const saveProvider = node.id === local.id && node.online ? findAction(actions, 'provider.save') : undefined
+  const routes = saveProvider?.capability.input_schema ?? {}
   const removeAccount = findAction(actions, 'account.remove')
   const removeProvider = findAction(actions, 'provider.remove')
 
@@ -111,10 +113,6 @@ export function Accounts() {
           : '编辑账号',
       input: input ?? { custody: 'local', kind: 'native' },
       options: {
-        custody: [
-          { value: 'local', label: '本机托管' },
-          ...(node.role === 'hub' ? [{ value: 'hub', label: '中心托管' }] : []),
-        ],
         nodes: available,
       },
     })
@@ -126,15 +124,7 @@ export function Accounts() {
       title: input?.id ? '编辑供应商' : '添加供应商',
       input,
       options: {
-        account_id: people
-          .filter((a) => !input?.custody || a.custody === input.custody)
-          .map((a) => ({
-            label: [a.name, translate(a.kind), translate(a.custody)].join(' · '),
-            value: a.id,
-            app: a.app,
-            kind: a.kind,
-            custody: a.custody,
-          })),
+        account_id: accountReferences(people, input?.custody),
       },
     })
   }
@@ -299,7 +289,8 @@ export function Accounts() {
           {people.some((a) => a.kind === 'native') && (
             <p className="panel-note">
               原生托管账号使用独立 CLI 配置。请按登录指引在目标节点确认登录，桌面端和守护进程仍使用原有账号。
-              AGY 可能共享系统钥匙串，请核对客户端显示的实际账号。
+              {people.some((a) => a.app === 'agy' && a.kind === 'native') &&
+                'AGY 可能共享系统钥匙串，请核对客户端显示的实际账号。'}
             </p>
           )}
         </DataState>
@@ -356,8 +347,10 @@ export function Accounts() {
           <Table columns={['供应商', '应用', '关联账号', '模型', '操作']}>
             {filtered.map((item) => {
               const account = people.find((a) => a.id === item.account_id)
-              const activate = findAction(actions, 'provider.activate', item.app)
-              const proxyOnly = item.app === 'codex' && ['chat', 'anthropic'].includes(item.protocol)
+              const activate = actions.find((a) => a.app === item.app && a.instance === 'default' &&
+                a.capability.id === 'provider.activate' && a.capability.effect === 'write')
+              const profile = nativeApps(routes).find((r) => r.app === item.app)
+              const proxyOnly = profile?.proxy_only.includes(item.protocol)
               const blocked = item.assigned
                 ? nodes.some((n) => n.role === 'hub' && n.online)
                   ? ''
@@ -370,7 +363,9 @@ export function Accounts() {
                       ? '请先补录密钥'
                       : proxyOnly
                         ? '仅本机代理'
-                        : ''
+                        : activate && (account.app !== item.app || !protocols(routes, account).includes(item.protocol))
+                          ? '账号或协议不兼容'
+                          : ''
               return (
                 <tr key={item.id}>
                   <td>
@@ -395,6 +390,7 @@ export function Accounts() {
                             action: activate,
                             title: '启用 ' + item.name,
                             input: { provider_id: item.id },
+                            accountRef: item.account_id,
                             fixed: true,
                           })
                         }

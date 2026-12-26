@@ -7,7 +7,7 @@ import { ActionDialog } from '../src/ActionDialog'
 import type { Action } from '../src/contracts'
 import { Workspace, type Dashboard } from '../src/dashboard'
 
-const selection = { account_id: 'one', account_revision: 4 }
+const selection = { account_id: '11111111-1111-4111-8111-111111111111', account_revision: 4 }
 const managed = { ...selection, app: 'codex', scope: 'managed_cli', instance: 'default' }
 const verified = {
   ...managed,
@@ -30,7 +30,9 @@ async function open({ app = 'codex', current = false, remote = false, old = fals
   const data = {
     app,
     status: 'action_required',
-    command: 'fixture-command',
+    command: current
+      ? 'codex login'
+      : 'agentdrome launch ' + app + ' --account ' + selection.account_id + (app === 'agy' ? '' : ' -- login'),
     message: '仅在官方客户端授权。',
     ...(current ? { scope: 'current_login' } : { ...selection, scope: 'managed_cli' }),
   }
@@ -43,7 +45,7 @@ async function open({ app = 'codex', current = false, remote = false, old = fals
     actions: old ? [login] : [login, verify],
     api: { invoke, read },
   } as unknown as Dashboard
-  const input = current ? undefined : { account_id: 'one' }
+  const input = current ? undefined : { account_id: selection.account_id }
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Workspace.Provider value={dashboard}>
@@ -53,7 +55,7 @@ async function open({ app = 'codex', current = false, remote = false, old = fals
   )
   const user = userEvent.setup()
   await user.click(screen.getByText('查询'))
-  await screen.findByText('fixture-command')
+  await screen.findByText(data.command)
   expect(invoke).toHaveBeenCalledWith('n', login, input ?? {})
   expect(read).not.toHaveBeenCalled()
   return { read, invoke, verify, user }

@@ -1,5 +1,6 @@
 import { appName, findAction, type Action } from './contracts'
 import { applicationIds, collectors } from './applications'
+import { nativeApps } from './native/catalog'
 import { useDashboard } from './dashboard'
 import { Panel, Table } from './ui'
 
@@ -11,12 +12,12 @@ function applicationSupport(actions: Action[], app: string) {
       a.capability.id === id && a.capability.effect === effect)
   }
   const save = findAction(actions, 'provider.save', app)
-  const supported = save?.capability.input_schema.properties?.app?.enum
   const catalog = save?.capability.effect === 'write' &&
-    (supported ? supported.includes(app) : save.app === app)
+    nativeApps(save.capability.input_schema).some((entry) => entry.app === app)
   return {
     ...collectors(actions, app),
     start: exact('runtime.start', 'write'),
+    managed: exact('instance.list', 'read') && exact('instance.save', 'write'),
     targets: exact('quota.targets', 'read') && exact('quota.query', 'refresh'),
     catalog,
     activate: exact('provider.activate', 'write'),
@@ -48,14 +49,14 @@ export default function ApplicationMatrix() {
       </p>
       <Table columns={['应用', '采集会话用量', '启动实例', '查询额度', '配置供应商']}>
         {applicationIds(actions).map((app) => {
-          const { usage, start, nativeQuota, targets, catalog, activate } = applicationSupport(actions, app)
+          const { usage, start, managed, nativeQuota, targets, catalog, activate } = applicationSupport(actions, app)
           const unbound = conflicts.some((group) => group.some((a) =>
             a.app === app && a.instance === 'default' && a.capability.id === 'usage.collect'))
           return (
             <tr key={app}>
               <td><span className="stack"><strong>{appName(app)}</strong><small>{app}</small></span></td>
               <td><Available label={usage ? '可采集' : unbound ? '需核对绑定' : ''} detail={usage?.plugin} /></td>
-              <td><Available label={start ? '可启动' : ''} /></td>
+              <td><Available label={start ? '可启动' : managed ? '受管 CLI · 本机终端' : ''} /></td>
               <td><Available label={[nativeQuota && '原生登录', targets && '指定目标'].filter(Boolean).join('、')} /></td>
               <td><Available label={[catalog && '保存', activate && '启用已有配置'].filter(Boolean).join('、')} /></td>
             </tr>
