@@ -11,9 +11,13 @@ sys.dont_write_bytecode = True
 from prepare import CONTRACT, HERE, RUST, samples
 
 
+class ContractError(ValueError):
+    """Only locally defined diagnostics can be shown without program output or paths."""
+
+
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise ContractError(message)
 
 
 def rpc(program, root, method, params, error=False):
@@ -66,4 +70,13 @@ if __name__ == "__main__":
     parser.add_argument("--trust", action="store_true", required=True,
                         help="Run only after reviewing both programs")
     args = parser.parse_args()
-    print(json.dumps({"verified": [verify(*pair) for pair in samples(args.rust)]}))
+    try:
+        print(json.dumps({"verified": [verify(*pair) for pair in samples(args.rust)]}))
+    except ContractError as error:
+        parser.exit(1, f"{error}\n")
+    except subprocess.TimeoutExpired:
+        parser.exit(1, "The sample program timed out.\n")
+    except (OSError, subprocess.SubprocessError):
+        parser.exit(1, "Cannot run the sample program. Check executables and permissions.\n")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        parser.exit(1, "Invalid sample reply or compatibility.json.\n")

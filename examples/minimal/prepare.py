@@ -6,8 +6,11 @@ from pathlib import Path
 import shutil
 
 HERE = Path(__file__).resolve().parent
-CONTRACT = json.loads((HERE / "compatibility.json").read_text(encoding="utf-8"))
 RUST = "agentdrome-example-rust"
+try:
+    CONTRACT = json.loads((HERE / "compatibility.json").read_text(encoding="utf-8"))
+except (OSError, ValueError, RecursionError):
+    raise SystemExit("Cannot read the example compatibility.json file") from None
 
 
 def samples(rust):
@@ -43,4 +46,11 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path, help="New private directory")
     parser.add_argument("--rust", type=Path, default=HERE / RUST)
     args = parser.parse_args()
-    print(prepare(args.directory, args.rust))
+    try:
+        print(prepare(args.directory, args.rust))
+    except FileExistsError:
+        parser.exit(1, "Choose a new directory for the example index.\n")
+    except OSError:
+        parser.exit(1, "Cannot copy the sample programs. Check input and destination permissions.\n")
+    except (ValueError, KeyError, TypeError):
+        parser.exit(1, "Check the sample programs and compatibility.json before preparing the index.\n")

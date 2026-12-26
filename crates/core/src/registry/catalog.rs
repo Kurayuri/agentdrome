@@ -127,11 +127,17 @@ impl Registry {
         } else {
             ""
         };
+        // Two enabled implementations can advertise the same dependency.
+        // Rebinding it changes runtime selection even if availability is unchanged.
         let bindings: Vec<_> = self
             .config
             .bindings
             .iter()
-            .filter(|b| &b.plugin == id || m.find(&b.capability).is_some())
+            .filter(|b| {
+                &b.plugin == id
+                    || m.find(&b.capability).is_some()
+                    || m.requires.contains(&b.capability)
+            })
             .collect();
         let mut report = json!({
             "node":node,"host_protocol":PROTOCOL,"source":entry.source,"index":entry.index,

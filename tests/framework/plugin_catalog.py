@@ -39,15 +39,16 @@ class PluginCatalog(unittest.TestCase):
         self.program = self.root / "fixture.py"
         self.marker = h.root / "execution-log"
 
-    def write(self, actual, declared=None, source="fixture-source"):
+    def write(self, actual, declared=None, source="fixture-source", *, error=None):
+        reply = {"result": actual} if error is None else {"error": {"code": -32000, "message": error}}
         self.program.write_text(
             "#!/usr/bin/env python3\n"
             "import hashlib,json,pathlib,sys\n"
             "request=json.loads(sys.stdin.readline())\n"
             "with (pathlib.Path.home()/'execution-log').open('a') as marker:\n"
             "    marker.write(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()+'\\n')\n"
-            f"manifest={actual!r}\n"
-            "print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':manifest}))\n",
+            f"reply={reply!r}\n"
+            "print(json.dumps({'jsonrpc':'2.0','id':request['id'],**reply}))\n",
             encoding="utf-8")
         self.program.chmod(0o700)
         entry = {"file": self.program.name, "sha256": sha(self.program),
@@ -122,6 +123,65 @@ class PluginCatalog(unittest.TestCase):
         h.run(*args, *approval(draft), fail=True)
         self.assertFalse(self.marker.exists())
         self.assertNotIn("catalog-fixture", [p["manifest"]["id"] for p in h.json("plugin", "list")])
+
+    def test_manifest_failure_keeps_diagnostics_private(self):
+        h = self.host
+        private = "private-fixture-user"
+        args = self.write(fixture(), error=f"Cannot read /synthetic/{private}/settings")
+        draft = h.json(*args)
+        self.assertTrue(draft["safe"])
+        self.assertFalse(self.marker.exists())
+        for command in ([*args, *approval(draft)], ["plugin", "inspect", self.program, "--trust"],
+                        ["plugin", "install", self.program, "--trust"]):
+            result = h.run(*command, fail=True)
+            self.assertIn("plugin_error", result.stderr)
+            self.assertIn("manifest", result.stderr.lower())
+            self.assertNotIn(private, result.stdout + result.stderr)
+        self.assertNotIn(private, json.dumps(h.json("audit")))
+        self.assertFalse((h.home / "installed" / draft["sha256"]).exists())
+        self.assertNotIn(draft["id"], [p["manifest"]["id"] for p in h.json("plugin", "list")])
+        # A malformed discovery frame must still have a distinct error code.
+        self.program.write_text("#!/bin/sh\necho 'invalid-frame'\n")
+        result = h.run("plugin", "inspect", self.program, "--trust", fail=True)
+        self.assertIn("plugin_protocol", result.stderr)
+
+    def test_example_failures_do_not_echo_paths(self):
+        h = self.host
+        folder = EXAMPLES / "minimal"
+        private = h.root / "private-fixture-user"
+        private.mkdir()
+        for script, args in (("prepare.py", [private]),
+                             ("verify.py", ["--rust", private / "missing", "--trust"])):
+            result = subprocess.run([sys.executable, "-B", folder / script, *args],
+                                    cwd=h.root, env=h.env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(result.stderr)
+            self.assertNotIn(private.name, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_changing_only_a_dependency_binding_invalidates_approval(self):
+        h = self.host
+        for name in ("fixture-a", "fixture-b"):
+            self.write(fixture(id=name, requires=[], capabilities=[{
+                "id": "fixture.read", "title": "Read", "effect": "read", "visibility": "local",
+            }]))
+            h.json("plugin", "install", self.program, "--trust")
+            h.json("plugin", "enable", name, "--apply")
+        target = ["--instance", "default", "--apply"]
+        h.json("plugin", "bind", "fixture.read", "fixture-a", *target)
+        args = self.write(fixture())
+        draft = h.json(*args)
+        h.json("plugin", "bind", "fixture.read", "fixture-b", *target)
+        current = h.json(*args)
+        self.assertTrue(draft["safe"] and current["safe"])
+        self.assertEqual(draft["dependencies"], current["dependencies"])
+        self.assertNotEqual(draft["plan_sha256"], current["plan_sha256"])
+        self.assertEqual([b["plugin"] for b in draft["bindings"]], ["fixture-a"])
+        self.assertEqual([b["plugin"] for b in current["bindings"]], ["fixture-b"])
+        before = self.marker.read_bytes()
+        self.assertIn("conflict", h.run(*args, *approval(draft), fail=True).stderr)
+        self.assertEqual(before, self.marker.read_bytes())
+        self.assertTrue(h.json(*args, *approval(current))["installed"])
 
     def test_declared_contract_and_actual_manifest_must_agree(self):
         h = self.host
