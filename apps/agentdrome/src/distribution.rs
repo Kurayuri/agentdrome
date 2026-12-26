@@ -14,6 +14,7 @@ const BUNDLED: &[&str] = &[
     "presets",
     "models",
     "routing-fixed",
+    "simulation",
     #[cfg(target_os = "linux")]
     "codex",
     #[cfg(target_os = "linux")]
@@ -211,6 +212,9 @@ pub fn grants(new_home: bool) -> Grants {
         .target_owner("runtime.launch", "agy", "antigravity")
         .application_group(&["account.suggest"])
         .application_group(&["routing.select"])
+        .application_group(&["simulation.compare"])
+        .default_application_group("simulation", &["simulation.compare"], "codex")
+        .default_application_group("simulation", &["simulation.compare"], "agy")
         .default_application_group("routing-fixed", &["routing.select"], "codex")
         .default_application_group("routing-fixed", &["routing.select"], "agy")
         .application_group(&["quota.targets", "quota.query"])

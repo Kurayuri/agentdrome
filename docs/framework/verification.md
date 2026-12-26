@@ -33,6 +33,7 @@
 | `tests/framework/library.py`、`session_reader.py` | [会话阅读](../../plugins/reader/README.md)的本机访问边界、临时授权、撤销、检索、归档、导入导出、存储预览与用量隔离。只使用合成日志。 |
 | `tests/framework/mcp.py`、`resources.py` | Linux 两款默认客户端的 MCP 和 Markdown 变更预演、手改保护、按项回退、来源核对、写入中断。未启动客户端或连接 MCP 服务。 |
 | `tests/framework/projects.py` | 全局与项目组合、授权变动、工作区目录替换、跨机引用、本机对应项、丢失回执、恢复与逐项回读 |
+| `tests/framework/simulation.py` | [离线路由比较](../../plugins/routing/SIMULATION.md)核对固定与有序插件结果、自适应额度判断、缺价项和最大请求批次。模拟不会发送模型请求或改变实际绑定。 |
 | `tests/framework/callers.py`、`plugins/callers/src/tests.rs` | 本机调用方的供应商版本、撤权、预算、并发、重复尝试、重启与审计 |
 | `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
 | `tests/framework/probe_identity.py`、`checks.py`、`probes.py` | [本机模型探测](probes.md)的身份与路由核验、只读检查、计划确认、跨进程去重、断连、撤销与预扣。使用模拟程序，不调用模型。 |

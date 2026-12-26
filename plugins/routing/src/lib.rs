@@ -10,6 +10,12 @@ pub use policy::Policy;
 use policy::select;
 use serde_json::{Value, json};
 
+/// Evaluate an immutable v1 snapshot inside an offline comparison binary.
+/// This is the same parser and pure selector used by the process handler.
+pub fn rank(app: &str, input: &Value, policy: Policy) -> Result<Value> {
+    Ok(json!(select(&input::parse(app, input)?, policy)))
+}
+
 fn manifest(policy: Policy) -> Manifest {
     let plugin = Manifest::new(
         policy.plugin(),

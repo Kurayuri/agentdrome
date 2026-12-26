@@ -128,6 +128,7 @@ def digest(file):
 def bundle_guides(folder):
     """Keep the package independent of the checkout and exclude development state."""
     files = [ROOT / "plugins/pricing/data/NOTICE", ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
+    files.append(ROOT / "plugins/routing/SIMULATION.md")
     for section in ["docs/framework", "docs/adr"]:
         files.extend((ROOT / section).glob("*.md"))
     files.extend(ROOT / "examples" / name for name in [
