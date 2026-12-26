@@ -67,7 +67,7 @@
 | [simulation](../../plugins/routing/SIMULATION.md) | `simulation.compare` | 无状态，使用同一批合成输入对照三种策略。模拟结果不改变实际路由、额度或账本 |
 | [callers](../../plugins/callers/README.md) | `caller.list/save/revoke/audit` | 本机调用方、精确路由授权和按 UTC 日计的尝试预算。只有宿主可预留次数或结束尝试 |
 | usage | `usage.collect` | 会话扫描缓存和来源代际。当前受管实现提供目录和归属证据，停用时仍能扫描默认目录并报告缺口 |
-| [extra-usage](../../plugins/usage/README.md) | `usage.collect` | 另行安装的五种会话来源共用一个程序，按应用分别保留修订、缓存和游标。每轮汇总和单次请求采用不同口径 |
+| [可选会话采集](../../plugins/usage/README.md) | `usage.collect` | 五种来源可分别安装，也可使用组合程序 `extra-usage`。扫描缓存按插件隔离，同一应用沿用稳定的计量 ID。每轮汇总和单次请求采用不同口径 |
 | quota / balance | `quota.targets`、`quota.query`、`quota.balance` | 目标发现、版本校验和获授权的余额查询。保留原生 `quota.collect` 语义 |
 | litellm / pricing | `pricing.list/save/quote` | 新目录采用离线种子和手工覆盖，已有目录保留原选择。报价不能更改事件 ID、原始计量和归属 |
 | sync | `telemetry.sync/health/quota_refresh` | 已确认游标、暂存、隔离、待传批次和网关补记。按可用来源调度，独立发现重试目标 |

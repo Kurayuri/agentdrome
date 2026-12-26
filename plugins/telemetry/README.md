@@ -33,11 +33,11 @@ agentdrome invoke telemetry.health --app codex --input '{}'
 
 ## 其他会话来源与旧账核对
 
-发行包附带 `agentdrome-extra-usage`。它需要在有日志的设备上单独安装、启用。只提供默认目录的 `usage.collect`，没有启动客户端、管理供应商或查询额度的能力。确认程序可信后，从发行目录执行以下命令。`--trust` 允许插件以当前用户身份运行。最后两行分别预览、确认对 Claude Code 的用量采集。
+发行包附带[按应用启用的采集器](../usage/README.md)和五种应用共用的 `agentdrome-extra-usage`。它们须在有日志的设备上单独安装、启用。只提供默认目录的 `usage.collect`，没有启动客户端、管理供应商或查询额度的能力。确认程序可信后，从发行目录执行以下命令。`--trust` 允许插件以当前用户身份运行。最后两行分别预览、确认对 Claude Code 的用量采集。
 
 ```sh
-./agentdrome plugin install "$PWD/agentdrome-extra-usage" --trust
-./agentdrome plugin enable extra-usage --apply
+./agentdrome plugin install "$PWD/agentdrome-usage-claude" --trust
+./agentdrome plugin enable usage-claude --apply
 ./agentdrome invoke telemetry.sync --app claude --input '{"quota":false}'
 ./agentdrome invoke telemetry.sync --app claude --input '{"quota":false}' --apply
 ```

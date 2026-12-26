@@ -2,7 +2,7 @@
 
 Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。预构建包面向 Linux x86_64。旧版用户先阅读[升级与恢复](upgrade-0.2.md)，尤其是中心与节点混用不同版本时的投递限制。
 
-若只需查看 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 的会话用量，请先核对[采集范围和数据去向](../../plugins/usage/README.md)。发行包附带这五种来源共用的可选程序，默认不安装。核实来源后，在发行包根目录依次运行 `./agentdrome plugin install ./agentdrome-extra-usage --trust`、`./agentdrome plugin enable extra-usage --apply`。启用后定时同步和获授权的配对中心均可触发扫描。这些来源仅提供用量，Grok Build 按每轮每模型计数。
+若只需查看 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 的会话用量，请先核对[各应用采集器和数据去向](../../plugins/usage/README.md)。发行包附带按应用独立启停的程序，也提供五种来源共用的组合版，默认均不安装。启用后定时同步和获授权的配对中心均可触发扫描。这些来源仅提供用量，Grok Build 按每轮每模型计数。
 
 ## 1. 准备可执行程序
 

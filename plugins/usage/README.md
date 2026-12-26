@@ -1,6 +1,15 @@
 # 可选的会话用量采集器
 
-`agentdrome-extra-usage` 属于 `agentdrome-usage` 包，与已有的 Codex、Antigravity 采集器分开安装和停用。一个插件同时为下表的五个应用提供 `usage.collect`，只支持 `default` 实例。安装不会新增启动客户端、查额度、管理登录或配置供应商的能力。
+这些 Linux 采集器与 Codex、Antigravity 分开安装。按需选择一个或多个独立程序，它们各自只提供一个应用的 `default` 实例和 `usage.collect`。也可以继续使用覆盖五个应用的组合程序。所有程序均须手动安装、启用。安装不会新增启动客户端、查额度、管理登录或配置供应商的能力。
+
+| 采集范围 | 发行包中的程序 | 启停使用的插件 ID |
+| --- | --- | --- |
+| Claude Code | `agentdrome-usage-claude` | `usage-claude` |
+| Gemini CLI | `agentdrome-usage-gemini` | `usage-gemini` |
+| OpenCode | `agentdrome-usage-opencode` | `usage-opencode` |
+| Pi | `agentdrome-usage-pi` | `usage-pi` |
+| Grok Build | `agentdrome-usage-grokbuild` | `usage-grokbuild` |
+| 以上全部 | `agentdrome-extra-usage` | `extra-usage` |
 
 ## 启用前
 
@@ -8,16 +17,18 @@
 
 插件仅查找运行宿主的系统用户 `HOME` 下的固定位置。不会跟随目录或文件的符号链接、日志中提供的路径，也不读取客户端设置来推断其他目录。扫描会在本机解析可能含正文的会话文件，传出内容限于计量信息，包括事件和模型标识、时间、计数、可证实的档位与状态。部分事件 ID 含客户端原有的会话、消息或轮次标识。不会上传会话正文、错误原文、项目目录或账号凭据。历史账号和供应商归属保持未知。
 
-若本机没有安装此插件，先核对二进制的来源。以仓库根目录中的开发构建为例，以下命令会启用扫描。
+先核对二进制来源。`--trust` 允许程序以当前系统用户身份运行。只采集 Claude Code 时，在发行包根目录执行以下命令。开发构建可先在仓库根目录运行 `cargo build --locked -p agentdrome-usage --bins`，再进入 `target/debug`。
 
 ```sh
-cargo build --locked -p agentdrome-usage --bin agentdrome-extra-usage
-agentdrome plugin install "$PWD/target/debug/agentdrome-extra-usage" --trust
-agentdrome plugin enable extra-usage --apply
-agentdrome invoke telemetry.health --app claude
+./agentdrome plugin install "$PWD/agentdrome-usage-claude" --trust
+./agentdrome plugin enable usage-claude --apply
+./agentdrome invoke telemetry.health --app claude
+./agentdrome invoke telemetry.sync --app claude --input '{"quota":false}'
 ```
 
-若已安装但尚未启用，只执行启用和检查步骤。可用 `agentdrome plugin disable extra-usage --apply` 停止这五个应用的新采集。已入账数据和已经排队的投递会保留。
+最后一行只预览同步，确认采集器和应用后追加 `--apply` 才执行这次手动同步。`./agentdrome plugin disable usage-claude --apply` 只停用该插件，已入账数据和已排队投递会保留。若同时有组合插件或第三方程序提供同一应用，务必核对剩余绑定和启用状态。
+
+每个实现使用独立的扫描缓存。同一应用的独立版和组合版使用相同的事件 ID。更换时先安装目标并保留禁用状态，按[更换采集器](../sync/README.md#只换-codex)的步骤核对目标应用，检查 `safe` 和按页比较结果。换掉一个应用的绑定不会停用组合版对其他应用的采集。要缩小扫描范围，还需核对其他绑定并停用组合版。
 
 ## 默认目录与受限格式
 
