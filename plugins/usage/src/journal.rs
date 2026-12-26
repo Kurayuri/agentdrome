@@ -178,7 +178,7 @@ fn refresh(
     Ok(())
 }
 
-fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Result<()> {
+pub(crate) fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Result<()> {
     // Preserve the private journal key and its existing cursor/revision for
     // upgrades. Only an opaque alias can leave the collector below.
     let mut legacy = std::collections::HashMap::new();
@@ -263,13 +263,24 @@ pub fn collect(
     request: Request,
     scanner: Scanner,
 ) -> Result<Value> {
+    collect_with(dir, app, &homes[0].root, request, |db| {
+        refresh(db, app, homes, scanner, Duration::from_secs(5))
+    })
+}
+
+/// Each collector owns its file cache. Cursor validation, epoch resets,
+/// journal paging and the revision history are shared across implementations.
+pub(crate) fn collect_with(
+    dir: &Path,
+    app: &str,
+    root: &Path,
+    request: Request,
+    refresh: impl FnOnce(&mut Connection) -> Result<()>,
+) -> Result<Value> {
     let limit = request.limit.unwrap_or(100);
     ensure!((1..=500).contains(&limit), "limit must be 1..500");
     fs::create_dir_all(dir)?;
-    let namespace = format!(
-        "{:x}",
-        Sha256::digest(homes[0].root.as_os_str().as_encoded_bytes())
-    );
+    let namespace = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
     let mut db = Connection::open(dir.join(format!("{app}-{}.db", &namespace[..16])))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -303,7 +314,7 @@ pub fn collect(
     let mut available = pending(&tx)?;
     if seq == 0 || available <= limit {
         tx.commit()?;
-        refresh(&mut db, app, homes, scanner, Duration::from_secs(5))?;
+        refresh(&mut db)?;
         tx = db.transaction()?;
         available = pending(&tx)?;
     }
