@@ -1,17 +1,15 @@
 //! TokenUser comparisons for live handles held by our caller.
 //! No user lookup, PID-based process opening, ACL query or privilege changes.
 use std::{
-    fs::File,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::Child,
     ptr::null_mut,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, HANDLE, LocalFree},
+    Foundation::HANDLE,
     Security::{
-        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        EqualSid, GetTokenInformation, IsValidSid, OWNER_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        EqualSid, GetTokenInformation, IsValidSid, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -71,42 +69,10 @@ pub(crate) fn child_user_matches(child: &Child) -> Option<bool> {
     Some(unsafe { EqualSid(current.token.User.Sid, other.token.User.Sid) } != 0)
 }
 
-// The owner SID points into this allocation. Only the descriptor is freed.
-struct Descriptor(PSECURITY_DESCRIPTOR);
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        // SAFETY: a successful GetSecurityInfo returned this allocation.
-        unsafe { LocalFree(self.0) };
-    }
-}
-
-pub(crate) fn directory_owner_matches(dir: &File) -> Option<bool> {
+/// # Safety
+/// The supplied SID must be valid and remain live for the entire call.
+pub(crate) unsafe fn is_current_user(sid: PSID) -> Option<bool> {
     let current = current_user()?;
-    let mut owner = null_mut();
-    let mut descriptor = null_mut();
-    // SAFETY: dir remains open. Only the two requested outputs are non-null.
-    let result = unsafe {
-        GetSecurityInfo(
-            dir.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
-        )
-    };
-    if result != ERROR_SUCCESS || descriptor.is_null() {
-        return None;
-    }
-    let _descriptor = Descriptor(descriptor);
-    let user = current.token.User.Sid;
-    // SAFETY: both SIDs belong to the live API output buffers above.
-    unsafe {
-        if owner.is_null() || IsValidSid(owner) == 0 {
-            return None;
-        }
-        Some(EqualSid(owner, user) != 0)
-    }
+    // SAFETY: the caller holds sid and the current user's token buffer is live.
+    Some(unsafe { EqualSid(sid, current.token.User.Sid) } != 0)
 }
