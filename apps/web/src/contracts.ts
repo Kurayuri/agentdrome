@@ -1,6 +1,7 @@
 export type Fields = Record<string, unknown>
 
 export interface Schema {
+  'x-presentation'?: unknown
   type?: string
   title?: string
   description?: string
@@ -71,7 +72,50 @@ export interface BindingGroup {
   members: string[]
 }
 
+export interface SuiteMember {
+  recommended: string
+  capability: string
+  app: string
+  version: number
+  optional: boolean
+  included: boolean
+  selected: string | null
+  explicit: boolean
+  status: Plugin['status'] | 'missing'
+  shared_by: string[]
+  plugin_version?: string
+  dependencies?: string[]
+  grants?: string[]
+  missing_grants?: string[]
+  compatible?: boolean
+}
+
+export interface Suite {
+  id: string
+  name: string
+  version: string
+  protocol: number
+  installed_version: string | null
+  views: string[]
+  members: SuiteMember[]
+}
+
+export interface Diagnostics {
+  checked: number
+  issues: {
+    code:string
+    app?:string
+    instance?: string
+    capability?: string
+    capabilities?: string[]
+    plugin?: string
+    repair: string
+    detail?: string
+  }[]
+}
+
 export interface Snapshot {
+  suites?: Suite[]
   node: Host
   nodes: Host[]
   plugins: Plugin[]

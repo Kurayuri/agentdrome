@@ -192,12 +192,13 @@ function Result({
       </dl>
     )
   }
-  if (name === 'status') return <Badge status={String(value)} />
-  if ((name === 'at' || name === 'reset_at') && typeof value === 'number') return <>{time(value)}</>
+  if (name === 'status' || name === 'login_status') return <Badge status={String(value)} />
+  if (['at', 'reset_at', 'last_success_at', 'retry_at', 'checked_at'].includes(name) && typeof value === 'number')
+    return <>{time(value)}</>
   const text = String(value)
   return (
     <>
-      {['scope', 'custody', 'kind', 'effect', 'instance', 'app', 'protocol', 'error', 'channel'].includes(
+      {['scope', 'custody', 'kind', 'effect', 'instance', 'app', 'protocol', 'error', 'channel', 'balance_method'].includes(
         name,
       ) || typeof value === 'boolean'
         ? translate(text)
@@ -240,6 +241,16 @@ function BindingResult({ reply, unbind }: { reply: Reply; unbind: boolean }) {
         </strong>
         {value.migrates_data === false && <p className="muted">只调整调用目标，现有数据不会迁移。</p>}
       </div>
+      {record(value.review) && (
+        <>
+          {value.enable_on_apply === true && <p className="muted">确认时同时启用候选采集器。</p>}
+          <Notice>{String(value.review.message)}</Notice>
+          {record(value.review.comparison) && <Result value={{
+            records:value.review.records, comparison:value.review.comparison,
+            deferred:value.review.deferred
+          }} />}
+        </>
+      )}
       {missing.length > 0 && <Notice>以下依赖尚未授权，相关功能可能受限。{missing.join('、')}</Notice>}
       <dl className="result">
         <div>
@@ -293,8 +304,16 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
   const lock = useRef(false)
   const preview = reply?.status === 'preview'
   const done = reply?.status === 'ok'
+  const blocked = capability.id === 'plugin.bind' && reply && record(reply.result) &&
+    record(reply.result.review) && reply.result.review.safe === false
   const status = reply && record(reply.result) ? reply.result.status : undefined
-  const incomplete = !isRead && ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status))
+  const results = reply && record(reply.result) ? reply.result.results : undefined
+  const quotaFailure =
+    (capability.id === 'quota.query' && status !== 'ok') ||
+    (['provider.probe', 'model.discover'].includes(capability.id) && status !== 'ok') ||
+    (capability.id === 'telemetry.quota_refresh' &&
+      (!Array.isArray(results) || !results.length || results.some((r) => !record(r) || !['ok', 'replayed'].includes(String(r.status)))))
+  const incomplete = !isRead && (quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
   const guidance = done && capability.id === 'telemetry.sync' ? syncGuidance(reply.result) : ''
   const schema = capability.input_schema
   const isAccount = capability.id === 'account.save'
@@ -303,13 +322,14 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
   const [custody, setCustody] = useState(input?.custody)
   const [app, setApp] = useState(input?.app)
   const [accountId, setAccountId] = useState(input?.account_id)
+  const [balance, setBalance] = useState(input?.balance_method ?? 'none')
   const choices: Record<string, Option[] | undefined> | undefined =
     isProvider && options?.account_id ? providerChoices(options, schema, app, accountId) : options
   // Keep related fields together even when the wire schema has sorted keys.
   const order = isAccount
     ? ['id', 'name', 'app', 'kind', 'custody', 'api_key', 'nodes']
     : isProvider
-      ? ['id', 'name', 'app', 'account_id', 'protocol', 'base_url', 'model']
+      ? ['id', 'name', 'app', 'account_id', 'protocol', 'base_url', 'balance_method', 'model']
       : capability.id === 'pricing.save'
         ? ['model', 'tier', 'input', 'output', 'cache_read', 'cache_write']
         : []
@@ -317,11 +337,11 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
   const fields = Object.entries(schema.properties ?? {}).sort(([a], [b]) => rank(a) - rank(b))
   const needsKey = isAccount && kind === 'api_key' && (!input?.id || input?.status !== 'ready')
   const title = request.title || capability.title || capability.id
-  const detail = [node.name, scope(action), capability.id].filter(Boolean).join('  /  ')
+  const detail = [node.name, node.id, scope(action), capability.id].filter(Boolean).join('  /  ')
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (lock.current || !node.online || done || uncertain) return
+    if (lock.current || !node.online || done || uncertain || blocked) return
     setBusy(true)
     lock.current = true
     setError('')
@@ -371,6 +391,8 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
           const target = event.target
           if (!(target instanceof HTMLSelectElement)) return
           if (isProvider) {
+            if (target.name === 'balance_method') setBalance(target.value || 'none')
+            if (target.name === 'app' || target.name === 'account_id') setBalance('none')
             if (target.name === 'app') {
               setApp(target.value)
               setAccountId(undefined)
@@ -393,6 +415,9 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
               fields.map(([key, field]) => {
                 const editing = Boolean(input?.id)
                 if (options && (isAccount || isProvider)) {
+                  if (isProvider && key === 'balance_method' &&
+                    !choices?.account_id?.some((a) => a.value === accountId && a.kind === 'api_key'))
+                    return null
                   if (
                     key === 'id' ||
                     (editing && (key === 'app' || (isAccount && ['kind', 'custody'].includes(key))))
@@ -415,16 +440,19 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
                 }
                 return (
                   <Field
-                    key={isProvider && key === 'protocol' ? key + String(accountId) : key}
+                    key={isProvider && ['protocol', 'balance_method'].includes(key) ? key + String(accountId) : key}
                     name={key}
                     field={
                       needsKey && key === 'api_key'
                         ? { ...field, description: '保存前请补充此账号的密钥。' }
                         : field
                     }
-                    required={Boolean(schema.required?.includes(key) || (needsKey && key === 'api_key'))}
+                    required={Boolean(schema.required?.includes(key) || (needsKey && key === 'api_key') ||
+                      (isProvider && key === 'base_url' && balance !== 'none'))}
                     initial={
-                      key === 'custody'
+                      key === 'balance_method' && isProvider
+                        ? balance
+                        : key === 'custody'
                         ? custody
                         : key === 'protocol' && choices?.protocol?.length === 1
                           ? choices.protocol[0].value
@@ -477,7 +505,7 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
               关闭窗口
             </button>
           ) : (
-            <button className="btn primary" type="submit" disabled={busy || !node.online} key={label}>
+            <button className="btn primary" type="submit" disabled={busy || !node.online || !!blocked} key={label}>
               {busy ? <LoaderCircle className="spin" size={15} /> : preview && <Check size={16} />}
               {label}
             </button>

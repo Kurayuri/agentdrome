@@ -1,0 +1,242 @@
+import { record, type Fields } from '../contracts'
+import { useState } from 'react'
+import { Modal, Table, number } from '../ui'
+import {
+  hitRate,
+  knownCost,
+  measured,
+  percent,
+  tokens,
+  usd,
+  type Group,
+  type Performance,
+  type Totals,
+} from './data'
+import type { Drill } from './Requests'
+
+const safeFilters = ['app', 'node', 'model', 'provider', 'account_ref', 'account_alias']
+/** Supplements the selected report scope. Never accept a new channel, range or arbitrary input. */
+export function drillInput(extra: unknown, scope: Fields): Fields | null {
+  if (!record(extra) || !Object.keys(extra).length) return null
+  for (const [key, value] of Object.entries(extra)) {
+    if (!safeFilters.includes(key) || typeof value !== 'string' || !value.length) return null
+    if (Object.hasOwn(scope, key) && scope[key] !== value) return null
+  }
+  const result = { ...scope, ...extra }
+  if (result.account_ref && !(result.node && result.app)) return null
+  if (result.account_alias && !result.account_map) return null
+  return extra
+}
+
+export function Summary({ data, details, daily }: { data: Totals; details: Totals; daily: Totals }) {
+  return (
+    <dl className="panel report-cards">
+      <div>
+        <dt>请求总数</dt>
+        <dd>{number(data.requests)}</dd>
+        <small>
+          明细 {number(details.requests)} · 日汇总 {number(daily.requests)}
+        </small>
+      </div>
+      <div>
+        <dt>已知 Token</dt>
+        <dd>{measured(data) ? number(tokens(data)) : '未返回'}</dd>
+        <small>
+          {data.unknown_token_requests
+            ? number(data.unknown_token_requests) + ' 次请求缺计量'
+            : '输出 ' + number(data.output)}
+        </small>
+      </div>
+      <div>
+        <dt>缓存读取占比</dt>
+        <dd>{percent(hitRate(data))}</dd>
+        <small>
+          读取 {number(data.cache_read)} · 写入 {number(data.cache_write)}
+        </small>
+      </div>
+      <div>
+        <dt>已知费用</dt>
+        <dd title={data.cost_usd}>{knownCost(data)}</dd>
+        {data.unknown_requests < data.requests && (
+          <small>
+            记录 {usd(data.recorded_usd)} · 估算 {usd(data.estimated_usd)}
+          </small>
+        )}
+        {!!data.unknown_requests && <small>{number(data.unknown_requests)} 次费用未知</small>}
+      </div>
+    </dl>
+  )
+}
+
+function Duration({ value }: { value: Performance['latency_ms'] }) {
+  return (
+    <div className="stack">
+      <strong>{value.average == null ? '—' : number(value.average) + ' ms'}</strong>
+      <small>
+        {number(value.samples)} 个样本 · {percent(value.coverage)}
+      </small>
+    </div>
+  )
+}
+
+function Failure({ value: p }: { value: Performance }) {
+  return (
+    <div className="stack">
+      <strong>{percent(p.failure_rate)}</strong>
+      <small>
+        {p.known_status ? number(p.failed) + ' / ' + number(p.known_status) : '无状态'} · 覆盖{' '}
+        {percent(p.status_coverage)}
+      </small>
+    </div>
+  )
+}
+
+export function PerformanceSummary({ data: p }: { data: Performance }) {
+  return (
+    <section className="panel report-cards">
+      <div>
+        端到端耗时
+        <Duration value={p.latency_ms} />
+      </div>
+      <div>
+        首 Token 时间
+        <Duration value={p.first_token_ms} />
+      </div>
+      <div>
+        后续 Token 间隔
+        <Duration value={p.interval_ms} />
+      </div>
+      <div>
+        失败率
+        <Failure value={p} />
+      </div>
+    </section>
+  )
+}
+
+function Sources({ row, scope, select }: { row: Group; scope: Fields; select: (d: Drill) => void }) {
+  const [open, show] = useState(false)
+  const filters = drillInput(row.filter, scope)
+  if (!row.members?.length || (row.members.length === 1 && row.members[0].label === row.label)) {
+    return filters ? (
+      <button className="link" onClick={() => select({ label: row.label, filters })}>
+        查看记录
+      </button>
+    ) : (
+      <small>归属不明</small>
+    )
+  }
+  return (
+    <>
+      <button className="link" onClick={() => show(true)}>
+        原始分组（{row.member_count ?? row.members.length}）
+      </button>
+      {open && (
+        <Modal
+          title={'原始分组 · ' + row.label}
+          detail="选择原始名称，查看对应的账本记录。"
+          onClose={() => show(false)}
+        >
+          <div className="modal-body">
+            {row.members.map((m, i) => {
+              const input = drillInput(m.filter, scope)
+              return (
+                <button
+                  className="report-member link"
+                  key={i}
+                  disabled={!input}
+                  onClick={() => {
+                    show(false)
+                    if (input) select({ label: m.label, filters: input })
+                  }}
+                >
+                  {m.label}
+                  {typeof input?.app === 'string' ? ' · ' + input.app : ''}
+                </button>
+              )
+            })}
+            {(row.member_count ?? 0) > row.members.length && (
+              <small>仅展示前 {row.members.length} 个分组，可缩小报表范围查看更多。</small>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+export function Rankings({
+  rows,
+  base,
+  scope,
+  performance,
+  select,
+}: {
+  rows: Group[]
+  base: number
+  scope: Fields
+  performance: boolean
+  select: (d: Drill) => void
+}) {
+  const columns = performance
+    ? ['分组', '明细请求', '端到端', '首 Token', '后续 Token 间隔', '失败率', '下钻']
+    : ['分组', '已知费用', '费用未知', '请求数', '已知 Token', '缓存读取占比', '下钻']
+  const max = Math.max(...rows.map((r) => Number(r.total.cost_usd)))
+  return (
+    <Table columns={columns}>
+      {rows.map((row, i) => {
+        const { label, total, performance: p } = row
+        return (
+          <tr key={i}>
+            <td className="wrap">
+              <span className="muted">{base + i + 1} · </span>
+              <strong>{label}</strong>
+            </td>
+            {performance
+              ? [
+                  <td key="count">{number(p.requests)}</td>,
+                  <td key="latency">
+                    <Duration value={p.latency_ms} />
+                  </td>,
+                  <td key="first">
+                    <Duration value={p.first_token_ms} />
+                  </td>,
+                  <td key="interval">
+                    <Duration value={p.interval_ms} />
+                  </td>,
+                  <td key="failed">
+                    <Failure value={p} />
+                  </td>,
+                ]
+              : [
+                  <td key="cost">
+                    <div className="stack">
+                      <strong title={total.cost_usd}>{knownCost(total)}</strong>
+                      {max > 0 && total.unknown_requests < total.requests && (
+                        <meter
+                          aria-label={label + ' 本页费用对比'}
+                          max={max}
+                          value={Number(total.cost_usd)}
+                        />
+                      )}
+                    </div>
+                  </td>,
+                  <td key="unknown">{number(total.unknown_requests)} 次</td>,
+                  <td key="count">{number(total.requests)}</td>,
+                  <td key="tokens">
+                    {measured(total) ? number(tokens(total)) : '—'}
+                    {total.unknown_token_requests > 0 && (
+                      <small> · 缺 {number(total.unknown_token_requests)} 次</small>
+                    )}
+                  </td>,
+                  <td key="cache">{percent(hitRate(total))}</td>,
+                ]}
+            <td>
+              <Sources row={row} select={select} scope={scope} />
+            </td>
+          </tr>
+        )
+      })}
+    </Table>
+  )
+}

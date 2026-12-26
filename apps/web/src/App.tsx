@@ -1,9 +1,10 @@
-import { Component, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   ArrowRight,
   Boxes,
+  ChartColumn,
   ChartNoAxesCombined,
   Check,
   ChevronDown,
@@ -18,9 +19,20 @@ import {
   RefreshCw,
   Search,
   Server,
+  Settings2,
   UsersRound,
 } from 'lucide-react'
-import { apiClient, saveToken, storedToken, takeToken, type Api } from './api'
+import {
+  apiClient,
+  deviceKey,
+  forgetToken,
+  rememberedToken,
+  rememberToken,
+  saveToken,
+  storedToken,
+  takeToken,
+  type Api,
+} from './api'
 import { actionKey, discover, roleName, scope, type Action, type Host, type Request } from './contracts'
 import { Workspace, useDashboard } from './dashboard'
 import { Accounts } from './Accounts'
@@ -28,16 +40,21 @@ import { Agents, AuditLog, Nodes, Overview } from './Overview'
 import { Usage } from './Usage'
 import { Plugins } from './Plugins'
 import { ActionDialog } from './ActionDialog'
+import { CollectionGuide, LocalSettings } from './LocalSettings'
+import { BrowserLogin, revokeRemembered } from './local'
 import { Badge, Brand, Empty, Modal, Notice, Pending, time, translate } from './ui'
 
+const Analysis = lazy(() => import('./analysis/Analysis'))
 const pages = [
   { id: 'overview', label: '概览', title: '运行概览', icon: LayoutDashboard, view: Overview },
   { id: 'nodes', label: '节点管理', title: '节点管理', icon: Network, view: Nodes },
   { id: 'agents', label: 'Agent 实例', title: 'Agent 实例', icon: Cpu, view: Agents },
   { id: 'accounts', label: '账号与供应商', title: '账号与供应商', icon: UsersRound, view: Accounts },
   { id: 'usage', label: '用量与配额', title: '用量与配额', icon: ChartNoAxesCombined, view: Usage },
+  { id: 'analysis', label: '分析看板', title: '分析看板', icon: ChartColumn, view: Analysis },
   { id: 'plugins', label: '插件管理', title: '插件管理', icon: Boxes, view: Plugins },
   { id: 'audit', label: '操作记录', title: '操作记录', icon: History, view: AuditLog },
+  { id: 'settings', label: '本机设置', title: '本机设置', icon: Settings2, view: LocalSettings },
 ]
 
 function pageFromHash() {
@@ -55,7 +72,9 @@ function Login({ connect, expired }: { connect: (token: string) => void; expired
       <form className="login-form" method="post" onSubmit={submit}>
         <Brand />
         <h1>连接控制台</h1>
-        <p className="muted">使用本机服务提供的访问令牌。令牌仅保留在当前标签页。</p>
+        <p className="muted">
+          用本机的临时链接登录，或粘贴访问令牌。要在重启后自动登录，可在本机设置中记住此浏览器。
+        </p>
         {expired && <Notice>令牌无效或已过期，请重新连接。</Notice>}
         <label className="field">
           <span>访问令牌</span>
@@ -77,15 +96,7 @@ function Login({ connect, expired }: { connect: (token: string) => void; expired
   )
 }
 
-function Navigation({
-  current,
-  close,
-  logout,
-}: {
-  current: string
-  close: () => void
-  logout: () => void
-}) {
+function Navigation({ current, close, logout }: { current: string; close: () => void; logout: () => void }) {
   const {
     snapshot: { node },
     local,
@@ -96,10 +107,10 @@ function Navigation({
         <Brand />
       </a>
       <nav aria-label="主导航">
-        {pages.map(({ id, label, icon: Icon }, index) => (
+        {pages.map(({ id, label, icon: Icon }) => (
           <div key={id}>
-            {(index === 0 || index === 5) && (
-              <div className="nav-group">{index === 0 ? '工作区' : '系统'}</div>
+            {(id === 'overview' || id === 'plugins') && (
+              <div className="nav-group">{id === 'overview' ? '工作区' : '系统'}</div>
             )}
             <a href={'#' + id} aria-current={id === current ? 'page' : undefined} onClick={close}>
               <Icon size={18} />
@@ -344,7 +355,10 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
             </div>
           </div>
           <PageBoundary key={node.id + current.id}>
-            <Page />
+            {current.id === 'overview' && <CollectionGuide />}
+            <Suspense fallback={<Pending />}>
+              <Page />
+            </Suspense>
           </PageBoundary>
         </main>
       </div>
@@ -376,14 +390,15 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
   const error =
     local.error ??
     current.error ??
-    (target && snapshot && snapshot.node.id !== target
-      ? new Error('目标节点身份已改变，请返回本机。')
-      : null)
+    (target && snapshot && snapshot.node.id !== target ? new Error('目标节点身份已改变，请返回本机。') : null)
   const home = local.data?.node
   const hosts = local.data?.nodes ?? []
   function switchTo(host: Host) {
+    if (!home) return
+    const peer = hosts.find((node) => node.id === host.id)
+    if (host.id !== home.id && (home.role !== 'hub' || !peer?.online || peer.role !== 'node')) return
     setRequest(null)
-    setTarget(host.id === home?.id ? '' : host.id)
+    setTarget(host.id === home.id ? '' : host.id)
   }
   if (
     error ||
@@ -479,20 +494,55 @@ export function App() {
       setSession((old) => ({ token: next, id: old.id + 1 }))
       setExpired(false)
     }
-    window.addEventListener('hashchange', refreshToken)
-    return () => window.removeEventListener('hashchange', refreshToken)
-  }, [])
-  if (!token) return <Login connect={connect} expired={expired} />
-  return (
-    <Session
-      key={session.id}
-      token={token}
-      exit={(failed) => {
-        if (storedToken() !== token) return
-        saveToken('')
+    function deviceChanged(event: StorageEvent) {
+      if (event.key === deviceKey && event.oldValue === token && event.newValue !== token) {
         setSession((old) => ({ token: '', id: old.id + 1 }))
-        setExpired(failed)
-      }}
-    />
+      }
+    }
+    window.addEventListener('hashchange', refreshToken)
+    window.addEventListener('storage', deviceChanged)
+    return () => {
+      window.removeEventListener('hashchange', refreshToken)
+      window.removeEventListener('storage', deviceChanged)
+    }
+  }, [token])
+  if (!token) return <Login connect={connect} expired={expired} />
+  function changeLogin(proof: string) {
+    if (storedToken() !== token) throw new Error('当前登录已变化。')
+    if (proof) rememberToken(proof)
+    else {
+      forgetToken(token)
+      saveToken('')
+    }
+    setSession((old) => ({ token: proof, id: old.id + 1 }))
+    setExpired(false)
+  }
+  return (
+    <BrowserLogin.Provider value={changeLogin}>
+      <Session
+        key={session.id}
+        token={token}
+        exit={(failed) => {
+          if (storedToken() !== token) return
+          const proof = rememberedToken()
+          // A tab may still contain a temporary credential from a previous
+          // host process. Restore the browser grant only after the 401.
+          if (failed && proof && proof !== token) {
+            saveToken('')
+            const restored = storedToken() === proof ? proof : ''
+            setSession((old) => ({ token: restored, id: old.id + 1 }))
+            setExpired(!restored)
+            return
+          }
+          changeLogin('')
+          if (!failed && proof) {
+            forgetToken(proof)
+            // Always disconnect locally, including when the service is offline.
+            void revokeRemembered(proof).catch(() => {})
+          }
+          setExpired(failed)
+        }}
+      />
+    </BrowserLogin.Provider>
   )
 }

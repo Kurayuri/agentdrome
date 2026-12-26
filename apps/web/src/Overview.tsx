@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { actionKey, findAction, roleName, type Action } from './contracts'
+import { FleetPanel, useFleet } from './Fleet'
 import { useAudit, useDashboard, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Notice, Panel, Table, time, translate } from './ui'
 
@@ -149,15 +150,18 @@ function Coverage({ actions }: { actions: Action[] }) {
   )
 }
 
-export function Overview() {
+function Counters({
+  runtime,
+  accounts,
+}: {
+  runtime?: (string | undefined)[]
+  accounts?: (string | undefined)[]
+}) {
   const {
     nodes,
-    actions,
     conflicts,
     snapshot: { plugins },
   } = useDashboard()
-  const runtime = useReadEach<Runtime>('runtime.status')
-  const accounts = useReadEach<Login>('account.status', 'default')
   return (
     <>
       {conflicts.length > 0 && (
@@ -176,23 +180,15 @@ export function Overview() {
         <Metric
           icon={Cpu}
           title="运行实例"
-          count={
-            runtime.some((r) => r.isPending)
-              ? undefined
-              : runtime.filter((r) => r.data?.status === 'running').length
-          }
-          total={runtime.length}
+          count={runtime?.filter((state) => state === 'running').length}
+          total={runtime?.length ?? 0}
           page="agents"
         />
         <Metric
           icon={Users}
           title="原生登录"
-          count={
-            accounts.some((r) => r.isPending)
-              ? undefined
-              : accounts.filter((a) => a.data?.status === 'authenticated').length
-          }
-          total={accounts.length}
+          count={accounts?.filter((state) => state === 'authenticated').length}
+          total={accounts?.length ?? 0}
           page="accounts"
         />
         <Metric
@@ -203,6 +199,46 @@ export function Overview() {
           page="plugins"
         />
       </div>
+    </>
+  )
+}
+
+export function Overview() {
+  const { local, snapshot, nodes } = useDashboard()
+  if (nodes.length > 1 && snapshot.node.id === local.id) return <FleetOverview />
+  return <SingleOverview />
+}
+
+function FleetOverview() {
+  const { actions, local } = useDashboard()
+  const fleet = useFleet()
+  const self = fleet.data?.nodes.find((row) => row.node.id === local.id)
+  const entries = !fleet.error && self?.mode === 'live' ? self.observation?.entries : undefined
+  return (
+    <>
+      <Counters
+        runtime={entries?.filter((item) => item.kind === 'runtime').map((item) => item.status)}
+        accounts={entries?.filter((item) => item.kind === 'account').map((item) => item.status)}
+      />
+      <FleetPanel query={fleet} />
+      <div className="overview-grid">
+        <AuditLog recent />
+        <Coverage actions={actions} />
+      </div>
+    </>
+  )
+}
+
+function SingleOverview() {
+  const { actions } = useDashboard()
+  const runtime = useReadEach<Runtime>('runtime.status')
+  const accounts = useReadEach<Login>('account.status', 'default')
+  return (
+    <>
+      <Counters
+        runtime={runtime.some((r) => r.isPending) ? undefined : runtime.map((r) => r.data?.status)}
+        accounts={accounts.some((a) => a.isPending) ? undefined : accounts.map((a) => a.data?.status)}
+      />
       <div className="overview-grid">
         <Panel
           title="实例状态"
@@ -216,7 +252,7 @@ export function Overview() {
           {!runtime.length ? (
             <MissingAgents />
           ) : (
-            <Table compact columns={['应用', '状态', 'PID', '版本']}>
+            <Table compact columns={['应用', '状态', '原生登录', 'PID', '版本']}>
               {runtime.map(({ action, data, error, isPending }) => (
                 <tr key={actionKey(action)}>
                   <td>
@@ -228,6 +264,13 @@ export function Overview() {
                     ) : (
                       <Badge status={error ? 'failed' : (data?.status ?? 'unknown')} />
                     )}
+                  </td>
+                  <td>
+                    {action.instance === 'default'
+                      ? translate(
+                          accounts.find((a) => a.action.app === action.app)?.data?.status ?? 'unknown',
+                        )
+                      : '—'}
                   </td>
                   <td className="mono">{data?.pid ?? '—'}</td>
                   <td className="mono">{data?.version || '—'}</td>

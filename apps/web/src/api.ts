@@ -1,7 +1,39 @@
-import type { Action, Audit, Fields, Reply, Snapshot } from './contracts'
+import type { Action, Audit, Diagnostics, Fields, Reply, Snapshot } from './contracts'
 import { record } from './contracts'
 
 export const tokenKey = 'agentdrome.token'
+export const deviceKey = 'agentdrome.device'
+
+// A device proof is tied to this origin. It only works alongside the
+// matching HttpOnly cookie issued after a confirmed opt-in.
+export function deviceId(token: string) {
+  return /^device\.([0-9a-f]{32})\.[0-9a-f]{64}$/.exec(token)?.[1]
+}
+
+export function rememberedToken() {
+  try {
+    const proof = localStorage.getItem(deviceKey) ?? ''
+    return deviceId(proof) ? proof : ''
+  } catch {
+    return ''
+  }
+}
+
+export function rememberToken(proof: string) {
+  if (!deviceId(proof)) throw new Error('设备凭据格式无效。')
+  localStorage.setItem(deviceKey, proof)
+  if (rememberedToken() !== proof) throw new Error('此浏览器未保存设备凭据。')
+  saveToken('')
+  memoryToken = undefined
+}
+
+export function forgetToken(proof: string) {
+  try {
+    if (proof && rememberedToken() === proof) localStorage.removeItem(deviceKey)
+  } catch {
+    // Local storage may have become unavailable since sign-in.
+  }
+}
 
 // Some private browsing contexts deny access to Web Storage. In that case
 // the credential lasts only until this document is closed or reloaded.
@@ -10,9 +42,9 @@ let memoryToken: string | undefined
 export function storedToken() {
   if (memoryToken !== undefined) return memoryToken
   try {
-    return sessionStorage.getItem(tokenKey) ?? ''
+    return sessionStorage.getItem(tokenKey) || rememberedToken()
   } catch {
-    return ''
+    return rememberedToken()
   }
 }
 
@@ -22,7 +54,7 @@ export function saveToken(token: string) {
     else sessionStorage.removeItem(tokenKey)
     memoryToken = undefined
   } catch {
-    memoryToken = token
+    memoryToken = token || undefined
   }
 }
 
@@ -75,7 +107,7 @@ export function apiClient(token: string, expire: () => void) {
         },
         mode: 'same-origin',
         referrerPolicy: 'no-referrer',
-        credentials: 'omit',
+        credentials: path === 'local' || deviceId(token) ? 'same-origin' : 'omit',
         redirect: 'error',
         cache: 'no-store',
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
@@ -112,6 +144,9 @@ export function apiClient(token: string, expire: () => void) {
     )
   }
   return {
+    local: (input: Fields, signal?: AbortSignal) => request<Reply>('local', input, signal),
+    doctor: (signal?:AbortSignal) => request<Diagnostics>('plugins/doctor', undefined, signal),
+    fleet: <T>(signal?: AbortSignal) => request<T>('fleet', undefined, signal),
     snapshot: (node?: string, signal?: AbortSignal) =>
       request<Snapshot>('snapshot' + (node ? '?node=' + encodeURIComponent(node) : ''), undefined, signal),
     audit: (node: string, signal?: AbortSignal) =>

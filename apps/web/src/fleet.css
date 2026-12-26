@@ -1,0 +1,8 @@
+.fleet-states { display: grid; gap: 6px; }
+.fleet-states > div { display: flex; gap: 14px; align-items: center; justify-content: space-between; }
+.fleet-states > div > small { max-width: 14em; }
+.fleet-states .badge { font-size: 11px; padding: 3px 7px; }
+@media (max-width: 620px) {
+  .fleet-states { max-width: 240px; gap: 4px; }
+  .fleet-states > div { gap: 6px; }
+}

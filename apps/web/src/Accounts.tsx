@@ -1,9 +1,11 @@
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { appName, findAction, type Fields } from './contracts'
 import { useDashboard, useRead, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Panel, Table, translate } from './ui'
+import { ProviderTools } from './ProviderTools'
 
-type Account = {
+export type Account = {
   id: string
   name: string
   app: string
@@ -12,7 +14,7 @@ type Account = {
   status: string
   nodes: string[]
 }
-type Provider = {
+export type Provider = {
   assigned: boolean
   custody: string
   id: string
@@ -22,6 +24,7 @@ type Provider = {
   protocol: string
   model: string
   base_url: string
+  revision: number
 }
 
 function EntryButtons({ edit, remove }: { edit?: () => void; remove?: () => void }) {
@@ -53,6 +56,16 @@ export function Accounts() {
   const native = useReadEach<{ status: string; source: string; mode?: string }>('account.status', 'default')
   const people = accounts.data?.accounts ?? []
   const items = providers.data?.providers ?? []
+  const [query, setQuery] = useState('')
+  const [order, setOrder] = useState('stored')
+  const filtered = items.filter((p) =>
+    [p.name, p.app, p.id, p.protocol, p.model, p.base_url, appName(p.app)].some((s) =>
+      (s ?? "").toLowerCase().includes(query.trim().toLowerCase()),
+    ),
+  )
+  if (order === 'revision') filtered.sort((a, b) => b.revision - a.revision)
+  if (order === 'name' || order === 'model' || order === 'app')
+    filtered.sort((a, b) => a[order].localeCompare(b[order], 'zh-CN'))
   const saveAccount = findAction(actions, 'account.save')
   const importer = findAction(actions, 'migration.providers')
   const saveProvider = findAction(actions, 'provider.save')
@@ -83,11 +96,11 @@ export function Accounts() {
     if (!saveProvider) return
     launch({
       action: saveProvider,
-      title: input ? '编辑供应商' : '添加供应商',
+      title: input?.id ? '编辑供应商' : '添加供应商',
       input,
       options: {
         account_id: people
-          .filter((a) => !input || a.custody === input.custody)
+          .filter((a) => !input?.custody || a.custody === input.custody)
           .map((a) => ({
             label: [a.name, translate(a.kind), translate(a.custody)].join(' · '),
             value: a.id,
@@ -227,9 +240,25 @@ export function Accounts() {
         {saveProvider && !people.length && (
           <p className="panel-note">请先添加对应应用的账号，再为其配置供应商。</p>
         )}
-        <DataState query={providers} empty={!items.length ? '暂无供应商' : ''}>
+        {!!items.length && (
+          <div className="toolbar px-5 pb-3">
+            <label className="filter">
+              <Search size={15} />
+              <input type="search" aria-label="查找供应商" placeholder="名称、协议、模型或地址"
+                value={query} maxLength={256} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+            <select aria-label="供应商排序" value={order} onChange={(e) => setOrder(e.target.value)}>
+              <option value="stored">原始顺序</option>
+              <option value="name">按名称</option>
+              <option value="model">按模型</option>
+              <option value="app">按应用</option>
+              <option value="revision">版本从高到低</option>
+            </select>
+          </div>
+        )}
+        <DataState query={providers} empty={!items.length ? '暂无供应商' : !filtered.length ? '无匹配供应商' : ''}>
           <Table columns={['供应商', '应用', '关联账号', '模型', '操作']}>
-            {items.map((item) => {
+            {filtered.map((item) => {
               const account = people.find((a) => a.id === item.account_id)
               const activate = findAction(actions, 'provider.activate', item.app)
               const blocked = item.assigned
@@ -298,6 +327,7 @@ export function Accounts() {
           </Table>
         </DataState>
       </Panel>
+      <ProviderTools key={node.id} people={people} items={items} add={saveProvider && providerForm} />
     </>
   )
 }

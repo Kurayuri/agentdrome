@@ -1,3 +1,4 @@
+import { Suites } from './Suites'
 import { useState } from 'react'
 import { Box, ChevronDown, Puzzle, Search } from 'lucide-react'
 import {
@@ -51,7 +52,7 @@ function bind(action: Action) {
 // Ledger operations must all see one database. Only the host's transactional
 // replacement workflow can migrate them. Never offer per-action overrides.
 const ledger = new Set(
-  ['ingest', 'summary', 'history', 'quota', 'export', 'restore', 'import'].map((id) => 'telemetry.' + id),
+  ['ingest', 'summary', 'history', 'quota', 'export', 'restore', 'import', 'compare', 'reprice', 'exclusions', 'reconcile', 'quota_status'].map((id) => 'telemetry.' + id),
 )
 const individual = (options: Action[]) => !ledger.has(options[0].capability.id)
 
@@ -83,6 +84,8 @@ function PluginRow({ entry }: { entry: Plugin }) {
   const grants = isLocal ? entry.grants : undefined
   const missing = isLocal ? (entry.missing_grants ?? []) : []
   const offers = manifest.capabilities.filter((cap) => visible(cap, isLocal))
+  const candidate = isLocal && status === 'disabled' && manifest.apps.length === 1 &&
+    manifest.capabilities.length === 1 && offers[0]?.id === 'usage.collect'
   const verb = enabled ? '停用' : '启用'
   const dependencies = manifest.requires.filter((id) =>
     snapshot.plugins.some((p) => p.manifest.capabilities.some((c) => c.id === id && visible(c, isLocal))),
@@ -101,6 +104,11 @@ function PluginRow({ entry }: { entry: Plugin }) {
         </div>
         <div className="ml-auto flex items-center gap-3">
           <Badge status={status} />
+          {candidate && (
+            <button className="btn small" onClick={() => launch(bind({
+              plugin:manifest.id, capability:offers[0], app:manifest.apps[0], instance:'default'
+            }))}>预演切换</button>
+          )}
           {canUninstall && (
             <button
               className="btn small"
@@ -187,7 +195,7 @@ export function Plugins() {
     (b) => bindingGroup(snapshot, b.capability)?.scope === 'global' && (b.app || b.instance),
   )
   const ledgerConflict = allConflicts.some(
-    (group) => !individual(group) && group[0].capability.id !== 'telemetry.import',
+    (group) => ['telemetry.ingest','telemetry.summary','telemetry.history','telemetry.quota','telemetry.restore','telemetry.export'].includes(group[0].capability.id),
   )
   const [filter, setFilter] = useState('')
   const list = snapshot.plugins.filter(({ manifest }) =>
@@ -206,6 +214,7 @@ export function Plugins() {
   )
   return (
     <>
+      {isLocal && <Suites />}
       {ledgerConflict && (
         <Notice>用量账本暂不可用。请在目标节点检查插件状态，并通过命令行整体切换账本。</Notice>
       )}

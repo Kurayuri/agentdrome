@@ -1,5 +1,11 @@
 import { useState } from 'react'
-import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
+import { QuotaPanel, QuotaValue } from './QuotaPanel'
+import { quotaInput, type Filters as QuotaFilters, type Observation } from './quota'
+import { QuoteBreakdown, type Attribution, type Quote } from './Metering'
+import { RefreshCw } from 'lucide-react'
+import { Pages,pageSize } from './UsagePages'
+import { UsageFilters, type UsageFilter } from './UsageFilters'
+import { Reconciliation } from './Reconciliation'
 import { appName, findAction } from './contracts'
 import { useDashboard, useRead, useReadEach } from './dashboard'
 import { GatewayStatus, Sync, type Health } from './UsageSync'
@@ -17,11 +23,17 @@ interface Totals extends Counts {
   recorded_usd: Intl.StringNumericLiteral
   estimated_usd: Intl.StringNumericLiteral
   unknown_requests: number
+  unknown_token_requests?: number
 }
 interface Summary extends Totals {
+  mapped_accounts?:(Totals & {alias:string})[]
   groups: (Totals & { app: string; node: string; model: string })[]
 }
-interface Detail extends Counts {
+export interface Detail extends Counts {
+  account_alias?:string
+  metadata_v2?: Attribution
+  quote_v2?: Quote
+  revision?: number
   id: string
   app: string
   at: number
@@ -42,25 +54,6 @@ interface Detail extends Counts {
   first_token_ms?: number
   status_code?: number
 }
-type Metric = {
-  label: string
-  percent?: number
-  total?: number
-  used?: number
-  remaining?: number
-  unit?: string
-  reset_at?: number
-}
-interface Observation {
-  id: string
-  app: string
-  node: string
-  provider: string
-  status: string
-  at: number
-  metrics: Metric[]
-}
-
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })
 
 function money(value?: Intl.StringNumericLiteral) {
@@ -79,25 +72,42 @@ function ledgerTime(at: number) {
     : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-function Measurement({ row, close }: { row: Detail; close: () => void }) {
+export function Measurement({ row, close, formatTime = ledgerTime }: { row: Detail; close: () => void; formatTime?: (at:number)=>string }) {
+  const meta = row.metadata_v2
+  const quote = row.quote_v2
+  const measured = meta?.tokens_known !== false
   const fields = [
     ['记录 ID', row.id],
     ['节点 ID', row.node],
     ['数据来源', translate(row.source)],
-    ['供应商 ID', row.provider],
+    ['事件修订', row.revision?.toString()],
+    ['来源引用', meta?.source_ref],
+    ['客户端实例', meta?.instance],
+    ['账号引用', meta?.account_ref ?? '未知'],
+    ['报表分组',row.account_alias],
+    ['身份依据', translate(meta?.evidence ?? 'unknown')],
+    ['供应商 ID', meta?.provider_ref ?? row.provider],
+    ['供应商修订', meta?.provider_revision],
+    ['配置修订', meta?.config_revision],
+    ['关联标识', meta?.request_id],
+    ['请求结果', meta?.outcome && translate(meta.outcome)],
     ['模型', row.model],
     ['请求模型', row.request_model],
-    ['计价模型', row.pricing_model ?? (row.cost_kind === 'estimate' ? row.model : undefined)],
+    ['响应模型', meta?.response_model],
+    ['推理强度', row.effort],
+    ['请求档位', meta?.request_tier],
+    ['响应档位', meta?.response_tier],
+    ['计价模型', quote?.model ?? row.pricing_model ?? (row.cost_kind === 'estimate' ? row.model : undefined)],
     ['服务档位', row.tier ?? '未知'],
     ['档位来源', row.tier_source && translate(row.tier_source)],
-    ['未缓存输入 / 输出', number(row.input) + ' / ' + number(row.output)],
-    ['缓存读取 / 写入', number(row.cache_read) + ' / ' + number(row.cache_write)],
+    ['未缓存输入 / 输出', measured ? number(row.input) + ' / ' + number(row.output) : '未返回计量'],
+    ['缓存读取 / 写入', measured ? number(row.cache_read) + ' / ' + number(row.cache_write) : '未知'],
     ['费用（美元）', row.cost_usd ?? '未知'],
     ['计价方式', translate(row.cost_kind)],
-    ['汇总截止时间（不含）', row.end != null ? ledgerTime(row.end) : undefined],
+    ['汇总截止时间（不含）', row.end != null ? formatTime(row.end) : undefined],
   ]
   return (
-    <Modal title="计量明细" detail={appName(row.app) + ' · ' + ledgerTime(row.at)} onClose={close}>
+    <Modal title="计量明细" detail={appName(row.app) + ' · ' + formatTime(row.at)} onClose={close}>
       <div className="modal-body">
         <dl className="result">
           {fields.map(([label, value]) =>
@@ -109,6 +119,7 @@ function Measurement({ row, close }: { row: Detail; close: () => void }) {
             ),
           )}
         </dl>
+        {quote && <QuoteBreakdown quote={quote} />}
       </div>
     </Modal>
   )
@@ -127,13 +138,13 @@ function PeriodSummary({ data }: { data: Summary }) {
         <div>
           输入 / 输出 Token
           <strong>
-            {number(data.input)} / {number(data.output)}
+            {data.unknown_token_requests === data.requests ? '—' : number(data.input) + ' / ' + number(data.output)}
           </strong>
         </div>
         <div>
           缓存读取 / 写入
           <strong>
-            {number(data.cache_read)} / {number(data.cache_write)}
+            {data.unknown_token_requests === data.requests ? '—' : number(data.cache_read) + ' / ' + number(data.cache_write)}
           </strong>
         </div>
         <div>
@@ -143,6 +154,10 @@ function PeriodSummary({ data }: { data: Summary }) {
           </strong>
         </div>
       </div>
+      {!!data.mapped_accounts?.length && <Table columns={['映射账号','请求数','已知费用','费用未知']}>
+        {data.mapped_accounts.map(a=><tr key={a.alias}><td>{a.alias}</td><td>{number(a.requests)}</td>
+          <td>{a.requests===a.unknown_requests?'—':money(a.cost_usd)}</td><td>{number(a.unknown_requests)}</td></tr>)}
+      </Table>}
       <div className="bars">
         {rows.map(([model, count]) => (
           <div key={model}>
@@ -154,6 +169,7 @@ function PeriodSummary({ data }: { data: Summary }) {
       </div>
       <p className="panel-note">
         按请求数显示前六个模型。
+        {!!data.unknown_token_requests && <>有 {number(data.unknown_token_requests)} 次请求未返回计量，Token 合计只含已测量记录。</>}
         {data.unknown_requests === data.requests ? (
           '当前记录均无可用费用数据。'
         ) : (
@@ -168,71 +184,6 @@ function PeriodSummary({ data }: { data: Summary }) {
   )
 }
 
-function Pages({
-  offset,
-  more,
-  onChange,
-}: {
-  offset: number
-  more?: boolean
-  onChange: (next: number) => void
-}) {
-  return more || offset > 0 ? (
-    <div className="pages">
-      <button
-        className="icon-btn"
-        disabled={!offset}
-        aria-label="上一页"
-        onClick={() => onChange(offset - pageSize)}
-      >
-        <ChevronLeft size={16} />
-      </button>
-      第 {offset / pageSize + 1} 页
-      <button
-        className="icon-btn"
-        disabled={!more}
-        aria-label="下一页"
-        onClick={() => onChange(offset + pageSize)}
-      >
-        <ChevronRight size={16} />
-      </button>
-    </div>
-  ) : null
-}
-
-function QuotaValue({ metric }: { metric: Metric }) {
-  const unit = metric.unit === 'requests' ? '次' : metric.unit
-  return (
-    <div className="quota-value">
-      <span>{metric.label}</span>
-      {metric.percent != null && (
-        <>
-          <progress max="100" value={metric.percent} aria-label={metric.label} />
-          <b>已用 {number(metric.percent)}%</b>
-        </>
-      )}
-      {metric.used != null && (
-        <span>
-          已用 {number(metric.used)}
-          {metric.total != null && ' / ' + number(metric.total)} {unit}
-        </span>
-      )}
-      {metric.total != null && metric.used == null && (
-        <span>
-          总量 {number(metric.total)} {unit}
-        </span>
-      )}
-      {metric.remaining != null && (
-        <span>
-          剩余 {number(metric.remaining)} {unit}
-        </span>
-      )}
-      {metric.reset_at != null && <small>{ledgerTime(metric.reset_at)} 重置</small>}
-    </div>
-  )
-}
-
-const pageSize = 15
 const periods = [
   { label: '今天', days: 1 },
   { label: '近 7 天', days: 7 },
@@ -266,7 +217,14 @@ export function Usage() {
     ...(app && { app }),
     ...(period && { from: start.getTime() / 1000, to: end.getTime() / 1000 }),
   }
-  const usageFilter = canChoose ? { ...filter, channel } : filter
+  const reprice = findAction(actions, 'telemetry.reprice')
+  const [tools,setTools]=useState<'filters'|'audit'>()
+  const [saved,setSaved]=useState<{scope:string;fields:UsageFilter}>()
+  const supportsFilters=['telemetry.history','telemetry.summary'].every(id=>findAction(actions,id)?.capability.input_schema.properties?.account_map)
+  const reportScope=JSON.stringify([snapshot.node.id,findAction(actions,'telemetry.summary')?.plugin])
+  const advanced=supportsFilters && saved?.scope===reportScope?saved.fields:{}
+  const usageFilter = { ...filter,...advanced,...(canChoose && {channel}) }
+  const canAudit=Boolean(findAction(actions,'telemetry.exclusions') || (canChoose&&findAction(actions,'telemetry.reconcile')))
   const catalog = useRead<{ providers: { id: string; name: string }[] }>(
     'provider.list',
     {},
@@ -280,12 +238,17 @@ export function Usage() {
     limit: pageSize,
     offset,
   })
+  const [quotaSelection, setQuotaSelection] = useState<{ scope: string; fields: QuotaFilters }>()
+  const quotaScope = JSON.stringify([snapshot.node.id, source, app])
+  const quotaFilter = quotaSelection?.scope === quotaScope ? quotaSelection.fields : {}
+  const accountNode = source || (nodes.length === 1 ? snapshot.node.id : '')
   const quota = useRead<{ observations: Observation[]; has_more: boolean }>(
     'telemetry.quota',
     {
       ...filter,
       limit: pageSize,
       offset: quotaOffset,
+      ...quotaInput(actions, 'telemetry.quota', quotaFilter, accountNode),
     },
     !gateway,
   )
@@ -306,8 +269,11 @@ export function Usage() {
   ])
   const current = !source || source === snapshot.node.id
   const peer = nodes.find((host) => host.id === source)
-  const collect = actions.filter(
-    (a) => a.capability.id === 'quota.collect' && a.instance === 'default' && (!app || a.app === app),
+  // Legacy collection can only query the current native login. Never present
+  // it as an action on a filtered account, target, or provider.
+  const collect = Object.keys(quotaFilter).length ? [] : actions.filter(
+    (a) => a.capability.id === 'quota.collect' && a.capability.effect === 'refresh' &&
+      a.instance === 'default' && (!app || a.app === app),
   )
   const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name ?? id
   function resetPages() {
@@ -401,9 +367,14 @@ export function Usage() {
           )}
         </Notice>
       )}
-      <Panel title={gateway ? '网关用量' : '用量概览'}>
+      <Panel title={gateway ? '网关用量' : '用量概览'} extra={
+        <div className="flex flex-wrap gap-2">
+          {supportsFilters&&<button className="btn small" onClick={()=>setTools('filters')}>筛选与账号映射{Object.keys(advanced).length?' · 已应用':''}</button>}
+          {canAudit&&<button className="btn small" onClick={()=>setTools('audit')}>核账与排除原因</button>}
+        </div>
+      }>
         {gateway && (
-          <p className="panel-note">仅统计由此中心转发、且响应中包含用量的请求。会话与导入记录单独统计。</p>
+          <p className="panel-note">仅统计由此中心转发的请求。会话与导入记录单独统计，缺失的计量保留为未知。</p>
         )}
         <DataState query={summary}>
           {summary.data?.requests ? (
@@ -426,6 +397,20 @@ export function Usage() {
         </DataState>
       </Panel>
       {!gateway && (
+        <QuotaPanel
+          key={JSON.stringify([quotaScope, quotaFilter])}
+          app={app}
+          source={source}
+          accountNode={accountNode}
+          history={observations}
+          filter={quotaFilter}
+          apply={(fields) => {
+            setQuotaSelection({ scope: quotaScope, fields })
+            setQuotaOffset(0)
+          }}
+        />
+      )}
+      {!gateway && (
         <Panel
           title="配额观测"
           extra={
@@ -434,7 +419,7 @@ export function Usage() {
                 collect.map((action) => (
                   <button className="btn small" key={action.app} onClick={() => launch({ action })}>
                     <RefreshCw />
-                    仅查询 {appName(action.app)}
+                    仅查 {appName(action.app)} 当前登录
                   </button>
                 ))}
             </div>
@@ -442,7 +427,7 @@ export function Usage() {
         >
           {current && !!collect.length && (
             <p className="panel-note">
-              仅查询会显示当前配额，不写入历史。
+              此处仅查询当前原生登录，不写入历史。
               {collect.some((item) => findAction(actions, 'telemetry.sync', item.app)) &&
                 '要写入下方历史，请在同步时勾选采集配额。'}
             </p>
@@ -458,6 +443,13 @@ export function Usage() {
                         {appName(row.app)} · {translate(row.provider)}
                       </strong>
                       <small>{nodeName(row.node)}</small>
+                      {row.target_v2 && (
+                        <>
+                          <small>目标 · {row.target_v2.id}</small>
+                          {row.target_v2.account_ref && <small>账号 · {row.target_v2.account_ref}</small>}
+                          <small title={row.target_v2.revision}>修订 · {row.target_v2.revision.slice(0, 12)}</small>
+                        </>
+                      )}
                     </span>
                   </td>
                   <td>
@@ -475,7 +467,10 @@ export function Usage() {
           <Pages offset={quotaOffset} more={quota.data?.has_more} onChange={setQuotaOffset} />
         </Panel>
       )}
-      <Panel title="请求记录">
+      <Panel title="请求记录" extra={reprice && entries.some(row => !row.end && row.cost_kind === 'unknown' && row.metadata_v2?.tokens_known !== false) && (
+        <button className="btn small" onClick={() => launch({action: reprice, title:'补齐本页未知费用',
+          input: {...usageFilter, limit: pageSize, offset}, fixed:true})}>补齐本页费用</button>
+      )}>
         <DataState query={history} empty={!entries.length ? '暂无请求记录' : ''}>
           <Table
             columns={[
@@ -499,6 +494,7 @@ export function Usage() {
                   <span className="stack">
                     <strong>{appName(row.app)}</strong>
                     <small>{nodeName(row.node)}</small>
+                    {row.account_alias&&<small>{row.account_alias}</small>}
                   </span>
                 </td>
                 <td>
@@ -522,7 +518,7 @@ export function Usage() {
                   )}
                 </td>
                 <td>
-                  {number(row.input)} / {number(row.output)}
+                  {row.metadata_v2?.tokens_known === false ? '未返回计量' : number(row.input) + ' / ' + number(row.output)}
                   {(row.cache_read > 0 || row.cache_write > 0) && (
                     <small className="block">
                       缓存读 / 写 {number(row.cache_read)} / {number(row.cache_write)}
@@ -548,13 +544,16 @@ export function Usage() {
                     </>
                   )}
                 </td>
-                <td>{row.status_code ?? '—'}</td>
+                <td>{row.status_code ?? '—'}{row.metadata_v2?.outcome && <small className="block">{translate(row.metadata_v2.outcome)}</small>}</td>
               </tr>
             ))}
           </Table>
         </DataState>
         <Pages offset={offset} more={history.data?.has_more} onChange={setOffset} />
       </Panel>
+      {tools==='filters' && supportsFilters && <UsageFilters initial={advanced} rows={entries} nodeName={nodeName}
+        onClose={()=>setTools(undefined)} onApply={fields=>{setSaved({scope:reportScope,fields});setOffset(0);setTools(undefined)}}/>}
+      {tools==='audit' && canAudit && <Reconciliation filter={filter} nodeName={nodeName} canCompare={!!canChoose} onClose={()=>setTools(undefined)}/>}
       {detail && <Measurement row={detail} close={() => setDetail(undefined)} />}
     </>
   )

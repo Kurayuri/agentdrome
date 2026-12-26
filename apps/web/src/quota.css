@@ -1,0 +1,24 @@
+.quota-panel .panel-head small { font-size: 12px; }
+.quota-panel td { max-width: 25em; }
+.quota-filters, .quota-summary, .quota-subhead, .quota-choice { display: flex; align-items: center; gap: 12px; }
+.quota-filters { flex-wrap: wrap; align-items: end; padding: 0 21px 16px; }
+.quota-filters label.field { flex: 1 0 125px; min-width: 0; }
+.quota-filters select, .quota-filters input { min-width: 0; width: 100%; }
+.quota-filters .btn { min-height: 37px; }
+.quota-summary { flex-wrap: wrap; background: #f5f7ff; padding: 12px 21px; font-size: 13px; border-block: 1px solid var(--line); }
+.quota-summary span { color: #35437e; }
+.quota-subhead { justify-content: space-between; padding: 13px 21px; border-top: 1px solid var(--line); }
+.quota-choice { align-items: baseline; gap: 8px; }
+.quota-choice input { flex-shrink: 0; accent-color: var(--indigo); }
+.quota-refs { font-size: 12px; margin-top: 4px; color: var(--muted); }
+.quota-refs small { display: block; }
+.quota-refs summary { cursor: pointer; }
+.quota-panel .quota-value { flex-wrap: wrap; gap: 5px 10px; }
+.quota-panel td.wrap { min-width: 125px; }
+@media (max-width: 620px) {
+  .quota-panel td, .quota-panel td.wrap { max-width: none; min-width: 0; }
+  .quota-filters, .quota-subhead, .quota-summary { padding-inline: 16px; }
+  .quota-filters label.field { flex-basis: 45%; }
+  .quota-filters input, .quota-filters select { font-size: 13px; }
+  .quota-subhead { flex-wrap: wrap; }
+}

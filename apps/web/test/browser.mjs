@@ -11,6 +11,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
+import { verifyLocal } from './local-browser.mjs'
+import { verifyQuota } from './quota-browser.mjs'
+import { verifyAnalysis } from './analysis-browser.mjs'
 
 const web = resolve(import.meta.dirname, '..')
 const target = resolve(web, '../../target')
@@ -78,7 +81,8 @@ function host(role, name) {
   const identity = join(home, 'identity.json')
   json('pair', 'export', identity)
   async function serve(...extra) {
-    const proc = spawn(exe, ['--home', state, 'serve', '--port', '0', '--web-dir', dist, ...extra], {
+    const ports = extra.includes('--port') ? [] : ['--port', '0']
+    const proc = spawn(exe, ['--home', state, 'serve', ...ports, '--web-dir', dist, ...extra], {
       env,
       cwd: home,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -134,7 +138,7 @@ async function verify() {
   const demo = join(temp, 'demo')
   writeFileSync(demo, readFileSync(join(web, 'test/fixtures/demo-plugin.cjs')), { mode: 0o700 })
   hub.json('plugin', 'install', demo, '--trust')
-  await hub.serve('--peer-listen', peer)
+  const center = await hub.serve('--peer-listen', peer)
   const edge = await node.serve()
   const online = () => hub.json('nodes').some((n) => n.id === node.id && n.online)
   await waitFor(online, 'Peer did not connect')
@@ -225,7 +229,19 @@ async function verify() {
   await page.goto(link)
   await page.getByText('已停止', { exact: true }).first().waitFor()
   assert(await page.evaluate(() => !location.hash && Boolean(sessionStorage.getItem('agentdrome.token'))))
+  const fleetPeer = page.getByRole('row').filter({ hasText: node.name }).filter({ hasText: '进入实例' })
+  await fleetPeer.getByText('实时', { exact: true }).waitFor()
+  await fleetPeer.getByText('SSH Hub', { exact: true }).waitFor()
+  await fleetPeer.getByText('daemon', { exact: true }).waitFor()
   await capture('overview')
+  await button('进入实例', fleetPeer).click()
+  await button('切换节点，当前 ' + node.name).waitFor()
+  await page.getByRole('heading', { name: 'Agent 实例' }).waitFor()
+  await button('切换节点，当前 ' + node.name).click()
+  await modal.getByRole('button', { name: /Studio/ }).click()
+  await button('切换节点，当前 ' + hub.name).waitFor()
+  await nav('概览')
+  await fleetPeer.getByText('实时', { exact: true }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await verifyMobileTables()
   await capture('mobile')
@@ -243,6 +259,16 @@ async function verify() {
 
   checkpoint('Enable a process plugin and reject a stale preview')
   await nav('插件管理')
+  const suite = page.locator('details.suite').filter({hasText:'agentdrome suite install codex'})
+  await suite.locator('summary').click()
+  await suite.getByText('usage-rescan', {exact:true}).waitFor()
+  await button('检查插件').click()
+  await page.getByText(/已核对 .* 个插件/).waitFor()
+  await page.getByText('依赖未授权 · demo', {exact:true}).waitFor()
+  await page.setViewportSize({width:360,height:800})
+  await verifyMobileTables()
+  await page.setViewportSize({width:1366,height:900})
+  await suite.locator('summary').click()
   const plugin = page.getByRole('article').filter({ hasText: '任务队列测试插件' })
   const pluginFilter = page.getByRole('searchbox', { name: '搜索插件' })
   await pluginFilter.fill('demo')
@@ -320,8 +346,15 @@ async function verify() {
   await button('关闭窗口', modal).click()
 
   checkpoint('Create a hub account, assign it and activate its provider on the paired node')
+  const billing = { requests: 0 }
   upstream = httpServer((req, res) => {
     req.resume()
+    if (req.method === 'GET' && req.url === '/user/balance') {
+      billing.requests++
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ balance_infos: [{ currency: 'CNY', total_balance: '37.50' }] }))
+      return
+    }
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(
       JSON.stringify({
@@ -356,6 +389,9 @@ async function verify() {
   await field('account_id').selectOption({ index: 1 })
   assert.equal(await field('protocol').locator('option[value=responses]').count(), 0)
   await field('protocol').selectOption('gemini')
+  assert.equal(await field('balance_method').inputValue(), 'none')
+  await field('balance_method').selectOption('deepseek')
+  assert(await field('base_url').evaluate((el) => el.required))
   await field('model').fill('sample-model')
   await field('base_url').fill('http://127.0.0.1:' + upstream.address().port)
   await capture('provider-form')
@@ -405,6 +441,10 @@ async function verify() {
   const codexStatus = page.getByRole('row').filter({ hasText: 'Codex' }).filter({ hasText: '尚未采集用量' })
   await codexStatus.waitFor()
   await button('查看全部时间').waitFor()
+  const assigned = page.getByRole('row').filter({ hasText: '仅中心可查' })
+  await assigned.waitFor()
+  assert(await button('仅查询', assigned).isDisabled())
+  assert.equal(billing.requests, 0)
   await button('刷新').click()
   await page.getByText('所选时段暂无用量记录').waitFor()
   assert.equal(node.json('invoke', 'telemetry.summary').result.requests, 0)
@@ -474,6 +514,10 @@ async function verify() {
   await button('返回本机').waitFor()
   await capture('offline')
   await button('返回本机').click()
+  await nav('概览')
+  await fleetPeer.getByText('历史记录', { exact: true }).waitFor()
+  assert(await button('进入实例', fleetPeer).isDisabled())
+  await capture('fleet-history')
   checkpoint('Keep gateway measurements separate from reported usage')
   await nav('用量与配额')
   await page.getByText('128 / 24', { exact: true }).first().waitFor()
@@ -488,9 +532,18 @@ async function verify() {
   await page.getByText('所选范围暂无网关回包用量').waitFor()
   await button('本地会话与导入').click()
   await page.getByText('128 / 24', { exact: true }).first().waitFor()
+  checkpoint('Verify a hub-only billing target, confirm an exact refresh and inspect its history')
+  await verifyQuota({ page, hub, modal, billing, button, preview, confirm, capture, verifyMobileTables })
   await nav('操作记录')
   await page.getByText('queue.resize', { exact: true }).first().waitFor()
   await capture('audit')
+  checkpoint('Compare history reports with CLI, switch dashboard plugins and inspect mobile charts')
+  await verifyAnalysis({ page, hub, nav, button, modal, billing, capture, verifyMobileTables })
+  checkpoint('Save local indexing settings and verify browser trust across a restart')
+  await verifyLocal({ page, button, modal, nav, capture, verifyMobileTables, hub, restart: async () => {
+    await stop(center)
+    await hub.serve('--port', new URL(base).port)
+  } })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
   console.log('Passed. Screenshots in target/verification/web-*.png')
 }

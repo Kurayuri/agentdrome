@@ -43,15 +43,7 @@ function readOptions<T>(dashboard: Dashboard, action: Action | undefined, input:
     snapshot: { node },
   } = dashboard
   return queryOptions({
-    queryKey: [
-      'read',
-      node.id,
-      action?.plugin,
-      action?.capability.id,
-      action?.app,
-      action?.instance,
-      input,
-    ],
+    queryKey: ['read', node.id, action?.plugin, action?.capability.id, action?.app, action?.instance, input],
     enabled: enabled && node.online && action?.capability.effect === 'read',
     queryFn: ({ signal }) => {
       if (!action) throw new Error('未找到可用能力')
@@ -67,11 +59,15 @@ export function useRead<T>(id: string, input: Fields = {}, enabled = true) {
   return { ...query, supported: action?.capability.effect === 'read' }
 }
 
-export function useReadEach<T>(id: string, instance?: string) {
+export function useReadEach<T>(id: string, instance?: string, app?: string | null) {
   const dashboard = useDashboard()
   const available = dashboard.actions.filter(
     (a) =>
-      a.capability.id === id && a.capability.effect === 'read' && (!instance || a.instance === instance),
+      a.capability.id === id &&
+      a.capability.effect === 'read' &&
+      (!instance || a.instance === instance) &&
+      app !== null &&
+      (!app || a.app === app),
   )
   const queries = useQueries({
     queries: available.map((action) => readOptions<T>(dashboard, action, {}, true)),

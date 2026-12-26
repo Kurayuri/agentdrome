@@ -17,6 +17,30 @@ export function time(at?: number, full = true) {
 }
 
 const labels: Record<string, string> = {
+  none: '关闭',
+  credit_grants: '信用额度（Credit Grants 兼容）',
+  deepseek: '余额（DeepSeek 兼容）',
+  balance: '第三方余额',
+  auth_expired: '授权过期',
+  rate_limited: '请求受限',
+  timeout: '查询超时',
+  binding_missing: '缺少绑定',
+  binding_changed: '绑定已变化',
+  hub_only: '仅中心可查',
+  unverified: '未能核实',
+  invalid_response: '响应无效',
+  response_too_large: '模型目录超出限制',
+  upstream_error: '上游异常',
+  backoff: '等待重试',
+  staged: '等待入账',
+  replayed: '已补记历史',
+  deferred: '已延后',
+  'collection.configure': '调整定时采集',
+  'session.remember': '记住浏览器登录',
+  'session.revoke': '撤销浏览器登录',
+  'plugin.suite': '调整套件',
+  'plugin.upgrade': '更新独立插件',
+  'plugin.rollback': '回退独立插件',
   'plugin.authorize': '调整插件授权',
   'plugin.enable': '启用插件',
   'plugin.disable': '停用插件',
@@ -28,9 +52,23 @@ const labels: Record<string, string> = {
   sessions: '本地会话与导入',
   gateway: '网关实测',
   quota_unavailable: '未能获取配额',
+  upgrade_hub: '中心账本暂不支持新版记录，批次已保留。请先升级中心',
+  hub_conflict: '中心账本存在冲突，原批次已保留',
+  unconfirmed: '中心回执不完整，稍后重试',
   quota_ingest_failed: '配额写入失败',
   usage_unavailable: '未能获取用量',
+  binding_review_required: '采集器已变化，请在插件页预演并绑定后继续',
+  usage_compare_failed: '核对账本失败，已保留原扫描进度',
   usage_collect_or_price_failed: '用量采集或计价失败',
+  selected: '配置选择，未经客户端核实',
+  cancelled: '已取消',
+  incomplete: '响应未完成',
+  tokens_unknown: '响应缺少计量',
+  tier_unpriced: '没有对应档位的价格',
+  model_unpriced: '没有对应模型的价格',
+  component_unpriced: '缺少分项费率',
+  amount_unrepresentable: '金额超出精确表示范围',
+  context_overflow: '上下文计数溢出',
   request: '请求参数',
   response: '服务响应',
   usage_collect_failed: '用量采集失败',
@@ -119,9 +157,9 @@ export function Badge({ status }: { status: string }) {
     'confirmed',
   ].includes(status)
     ? 'good'
-    : ['failed', 'unhealthy', 'error', 'denied', 'expired'].includes(status)
+    : ['failed', 'unhealthy', 'error', 'denied', 'expired', 'auth_expired', 'invalid_response', 'upstream_error'].includes(status)
       ? 'bad'
-      : ['pending', 'partial', 'login_required', 'action_required', 'refresh', 'write', 'unknown'].includes(
+      : ['pending', 'partial', 'login_required', 'action_required', 'refresh', 'write', 'unknown', 'rate_limited', 'timeout', 'unverified', 'binding_changed', 'binding_missing'].includes(
             status,
           )
         ? 'wait'
