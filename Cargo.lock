@@ -271,6 +271,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-projects"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-platform",
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-providers"
 version = "0.2.0"
 dependencies = [
