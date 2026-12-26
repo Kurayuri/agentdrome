@@ -38,6 +38,33 @@ class PricingTests(unittest.TestCase):
         self.assertEqual({b["capability"] for b in result["bindings"]},
                          {"pricing.list", "pricing.save", "pricing.quote"})
 
+    def test_group_charges_only_depend_on_used_components_and_defined_ratios(self):
+        host = self.host
+        self.bind("litellm")
+        host.invoke("litellm.update", {"source": "inline", "models": {
+            "flat": {
+                "litellm_provider": "local", "input_cost_per_token": "1e-6",
+                "output_cost_per_token": "2e-6", "output_cost_per_token_above_1k_tokens": "3e-6",
+            },
+            "zero": {
+                "litellm_provider": "local", "input_cost_per_token": 0, "output_cost_per_token": 0,
+                "input_cost_per_token_priority": 0, "input_cost_per_token_above_1k_tokens": "4e-6",
+            },
+        }}, apply=True)
+        turn = dict(record("flat"), app="grokbuild", source="grok_session", input=2000, output=0)
+        call = dict(record("zero", tier="priority"), id="call", input=2000, output=0)
+        result = host.invoke("pricing.quote", {"records": [
+            turn, dict(turn, id="variable", output=1), call, dict(call, id="free", input=1000)
+        ]})
+        self.assertTrue(result["rate_version"].startswith("litellm:4:"))
+        fixed, variable, unknown, free = result["records"]
+        self.assertEqual(fixed["cost_usd"], "0.002")
+        self.assertIn("group_linear", fixed["quote_v2"]["rule"])
+        self.assertIsNone(fixed["quote_v2"]["rates"]["output"])
+        self.assertEqual(variable["quote_v2"]["reason"], "aggregate_context_unknown")
+        self.assertEqual(unknown["quote_v2"]["reason"], "component_unpriced")
+        self.assertEqual(free["cost_usd"], "0")
+
     def test_old_registry_and_manual_table_survive_explicit_import_and_revert(self):
         host = self.host
         # Simulate the 0.1.1 registry shape, preserving an initialized host identity.
