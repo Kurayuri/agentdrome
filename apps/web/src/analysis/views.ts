@@ -11,6 +11,7 @@ const target =
 const stats = ['total', 'daily', 'details'].flatMap((name) => totals.map((field) => name + '.' + field))
 for (const field of [
   'requests',
+  'prompt_model_groups',
   'failed',
   'known_status',
   'failure_rate',
@@ -27,7 +28,7 @@ const quota = { root: ['has_more'], observations: [...target, 'at', 'status'] }
 // A plugin may lay out these values, never provide code, arguments, URLs or a target.
 const datasets = {
   'telemetry.summary': {
-    root: totals,
+    root: [...totals, 'prompt_model_groups'],
     groups: [...totals, 'node', 'app', 'model'],
     mapped_accounts: [...totals, 'alias'],
   },
@@ -41,6 +42,7 @@ const datasets = {
       'at',
       'end',
       'provider',
+      'source',
       'model',
       'cost_kind',
       'tier',

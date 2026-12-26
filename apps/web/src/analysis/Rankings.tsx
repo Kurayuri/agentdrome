@@ -1,4 +1,4 @@
-import { record, type Fields } from '../contracts'
+import { appName, record, type Fields } from '../contracts'
 import { useState } from 'react'
 import { Modal, Table, number } from '../ui'
 import {
@@ -28,11 +28,13 @@ export function drillInput(extra: unknown, scope: Fields): Fields | null {
   return extra
 }
 
-export function Summary({ data, details, daily }: { data: Totals; details: Totals; daily: Totals }) {
+export function Summary({
+  data, details, daily, aggregate,
+}: { data: Totals; details: Totals; daily: Totals; aggregate?: boolean }) {
   return (
     <dl className="panel report-cards">
       <div>
-        <dt>请求总数</dt>
+        <dt>{aggregate ? '计量总数' : '请求总数'}</dt>
         <dd>{number(data.requests)}</dd>
         <small>
           明细 {number(details.requests)} · 日汇总 {number(daily.requests)}
@@ -178,9 +180,10 @@ export function Rankings({
   performance: boolean
   select: (d: Drill) => void
 }) {
+  const countLabel = rows.some((row) => row.performance?.prompt_model_groups) ? '计量总数' : '请求数'
   const columns = performance
     ? ['分组', '明细请求', '端到端', '首 Token', '后续 Token 间隔', '失败率', '下钻']
-    : ['分组', '已知费用', '费用未知', '请求数', '已知 Token', '缓存读取占比', '下钻']
+    : ['分组', '已知费用', '费用未知', countLabel, '已知 Token', '缓存读取占比', '下钻']
   const max = Math.max(...rows.map((r) => Number(r.total.cost_usd)))
   return (
     <Table columns={columns}>
@@ -190,7 +193,10 @@ export function Rankings({
           <tr key={i}>
             <td className="wrap">
               <span className="muted">{base + i + 1} · </span>
-              <strong>{label}</strong>
+              <strong>{row.filter?.app === label ? appName(label) : label}</strong>
+              {!!p?.prompt_model_groups && (
+                <small className="block">{performance ? '已排除' : '含'} {number(p.prompt_model_groups)} 条提示词 × 模型汇总</small>
+              )}
             </td>
             {performance
               ? [

@@ -1,9 +1,11 @@
 import { RefreshCw } from 'lucide-react'
 import { appName, record } from './contracts'
+import { collectors } from './applications'
 import { useDashboard, type useReadEach } from './dashboard'
 import { Notice, Panel, Table, number, time, translate } from './ui'
 
 interface UsageProgress {
+  checkpoint?: { source_id?: string; collector?: { id?: string } }
   scanning?: boolean
   interrupted?: boolean
   started?: number
@@ -78,7 +80,7 @@ const coverageLabels: Record<string, string> = {
   default_only: '仅扫描默认目录',
 }
 
-function UsageState({ data }: { data?: Health }) {
+function UsageState({ data, extra }: { data?: Health; extra: boolean }) {
   if (!data) return <>—</>
   const { usage } = data
   if (data.usage_available === false) {
@@ -112,9 +114,12 @@ function UsageState({ data }: { data?: Health }) {
       {usage.rescan_required && <small>来源或代际已变化，需要重新扫描</small>}
       {usage.coverage && coverageLabels[usage.coverage] && (
         <small>
-          {coverageLabels[usage.coverage]}
-          {usage.managed_profiles != null && ' · ' + number(usage.managed_profiles) + ' 个受管目录'}
+          {extra && usage.coverage === 'partial' ? '部分默认会话无法核实' : coverageLabels[usage.coverage]}
+          {!extra && usage.managed_profiles != null && ' · ' + number(usage.managed_profiles) + ' 个受管目录'}
         </small>
+      )}
+      {usage.checkpoint?.collector?.id && (
+        <small>上次入账来源 · {usage.checkpoint.collector.id}</small>
       )}
       {left && <small>{left}</small>}
     </span>
@@ -171,14 +176,20 @@ function ScheduleState({ data }: { data?: Health }) {
 
 export function Sync({ app, health, inSettings }: { app: string; health: StatusRows; inSettings?: boolean }) {
   const { actions, launch, local, snapshot } = useDashboard()
+  const discoversSources = snapshot.groups?.some((g) => g.members.includes('usage.collect')) ||
+    actions.some((a) => a.capability.id === 'usage.collect')
+  const collector = (app: string) => collectors(actions, app).usage
   const tasks = actions
     .filter(
-      (a) => a.capability.id === 'telemetry.sync' && a.instance === 'default' && (!app || a.app === app),
+      (a) => a.app && a.capability.id === 'telemetry.sync' && a.instance === 'default' && (!app || a.app === app),
     )
     .flatMap((action) => {
       const status = health.find((row) => row.action.app === action.app)?.data
-      const quotaOnly = status?.usage_available === false
-      const usageOnly = status?.quota_available === false
+      // A retained outbox advertises health/sync even after uninstall.
+      // Never offer an unrelated quota refresh while health is loading.
+      const { usage, nativeQuota } = collectors(actions, action.app)
+      const quotaOnly = status?.usage_available === false || (discoversSources && !usage)
+      const usageOnly = status?.quota_available === false || (discoversSources && !nativeQuota)
       if (quotaOnly && usageOnly) return []
       const fixed = quotaOnly || usageOnly
       return [{ action, quotaOnly, usageOnly, fixed }]
@@ -214,6 +225,8 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
       {!!tasks.length && (
         <p className="panel-note">
           “刷新”只读取账本。要采集当前节点的会话用量，请点击对应应用的同步按钮，预览后确认。
+          {tasks.some(({ action }) => collector(action.app)?.plugin === 'extra-usage') &&
+            'extra-usage 仅读取默认目录，不核实登录。'}
           {needsRetry && <strong>请再次同步以继续采集。</strong>}
           {tasks.some((t) => !t.fixed) && '手动同步默认不查询配额，勾选后可能访问官方服务。'}
           {tasks.some((t) => t.quotaOnly) && '只有配额来源的应用需单独确认查询，可能访问官方服务。'}
@@ -228,9 +241,14 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
         <Table columns={['应用', '用量采集', '等待上报', '定时采集', '最近错误']}>
           {health.map(({ action, data, error }) => (
             <tr key={action.app}>
-              <td>{appName(action.app)}</td>
               <td>
-                <UsageState data={error ? undefined : data} />
+                <span className="stack">
+                  {appName(action.app)}
+                  {collector(action.app) && <small>{collector(action.app)?.plugin}</small>}
+                </span>
+              </td>
+              <td>
+                <UsageState data={error ? undefined : data} extra={collector(action.app)?.plugin === 'extra-usage'} />
               </td>
               <td>
                 {number(data?.pending)}

@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyProjects } from './projects-browser.mjs'
+import { verifyExtraUsage } from './extra-usage-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyProxy } from './proxy-browser.mjs'
 import { installFilters } from './filter-browser.mjs'
@@ -286,7 +287,7 @@ async function verify() {
   await capture('mobile-pair-review')
   await guide.click()
   await page.setViewportSize({ width: 1366, height: 900 })
-  assert.equal(await page.getByRole('row').count(), 3)
+  assert.equal(await page.getByRole('region', { name: '节点列表' }).getByRole('row').count(), 3)
   await capture('nodes')
   await nav('Agent 实例')
   await page.getByText('已停止', { exact: true }).first().waitFor()
@@ -672,11 +673,18 @@ async function verify() {
   checkpoint('Apply one inherited template, check MCP ownership and restore the original files')
   await verifyProjects({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
-  console.log('Passed. Screenshots in target/verification/web-*.png')
 }
 
 try {
-  await verify()
+  const onlyExtra = process.argv.includes('--extra-usage')
+  if (onlyExtra) browser = await chromium.launch({ args: ['--no-proxy-server'], headless: true })
+  else await verify()
+  const collector = join(dirname(exe), 'agentdrome-extra-usage')
+  if (onlyExtra || existsSync(collector)) {
+    checkpoint('Verify optional session collector in a separate disposable home')
+    await verifyExtraUsage(browser, host('standalone', 'Sources'), collector)
+  }
+  console.log(onlyExtra ? 'Passed optional session collector checks.' : 'Passed. Screenshots in target/verification/web-*.png')
 } catch (error) {
   const safe = String(error.message)
     .replace(/#token=[^\s"']+/g, '#token=…')

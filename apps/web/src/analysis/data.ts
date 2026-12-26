@@ -19,6 +19,7 @@ interface Duration {
   coverage: number | null
 }
 export interface Performance {
+  prompt_model_groups?: number
   requests: number
   known_status: number
   failed: number

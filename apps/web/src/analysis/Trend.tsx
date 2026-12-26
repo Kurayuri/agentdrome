@@ -13,8 +13,12 @@ function value(t: Totals, m: Metric) {
   if (m === 'cost') return t.requests && t.unknown_requests === t.requests ? null : Number(t.cost_usd)
   return t.requests
 }
-const format = (t: Totals, m: Metric) =>
-  m === 'cost' ? knownCost(t) : number(value(t, m) ?? undefined) + ' ' + metrics[m]
+function describe({ total, performance }: Bucket, metric: Metric) {
+  const groups = performance?.prompt_model_groups
+  const label = metric === 'requests' && groups ? '计量总数' : metrics[metric]
+  const text = metric === 'cost' ? knownCost(total) : number(value(total, metric) ?? undefined) + ' ' + label
+  return groups ? text + ' · 含 ' + number(groups) + ' 条提示词 × 模型汇总' : text
+}
 const grains = { hour: '小时', day: '日', week: '周', month: '月' }
 type Select = (drill: Drill) => void
 type Props = { scope: Scope; metric: Metric; drill: Select }
@@ -51,7 +55,7 @@ function Calendar({ scope, metric, drill, input }: { input: Scope } & Props) {
             label = stamp(at, scope.utc_offset_minutes, true)
           const n = bucket ? value(bucket.total, metric) : null
           const intensity = n == null ? 'unknown' : max ? Math.ceil((4 * n) / max) : 0
-          const title = label + ' · ' + (bucket ? format(bucket.total, metric) : '无归入当日的数据')
+          const title = label + ' · ' + (bucket ? describe(bucket, metric) : '无归入当日的数据')
           return (
             <button
               key={at}
@@ -111,10 +115,11 @@ export function Trend({
   drill: Select
 }) {
   const [metric, choose] = useState<Metric>('requests')
+  const labels = data.performance?.prompt_model_groups ? { ...metrics, requests: '计量总数' } : metrics
   const points = data.trend.map((b) => {
     const { from, to } = intersection(scope, b)
     const label = stamp(from, scope.utc_offset_minutes, grain !== 'hour')
-    return { from, to, label, tooltip: format(b.total, metric), value: value(b.total, metric) }
+    return { from, to, label, tooltip: describe(b, metric), value: value(b.total, metric) }
   })
   return (
     <div className="report-trends">
@@ -123,7 +128,7 @@ export function Trend({
         extra={
           <div className="report-options">
             <select aria-label="趋势指标" value={metric} onChange={(e) => choose(e.target.value as Metric)}>
-              {Object.entries(metrics).map(([k, l]) => (
+              {Object.entries(labels).map(([k, l]) => (
                 <option key={k} value={k}>
                   {l}
                 </option>
@@ -141,7 +146,7 @@ export function Trend({
       >
         <Chart
           key={grain}
-          title={'用量趋势 · ' + metrics[metric]}
+          title={'用量趋势 · ' + labels[metric]}
           points={points}
           start={scope.from}
           end={scope.to}
@@ -162,7 +167,7 @@ export function Trend({
           )}
         </div>
       </Panel>
-      <Panel title="日历热力图" extra={<small>{metrics[metric]}</small>}>
+      <Panel title="日历热力图" extra={<small>{labels[metric]}</small>}>
         {scope.to - scope.from <= 366 * day ? (
           <Calendar scope={scope} input={input} metric={metric} drill={drill} />
         ) : (

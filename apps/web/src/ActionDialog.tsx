@@ -3,6 +3,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, CircleCheck, LoaderCircle } from 'lucide-react'
 import {
+  appName,
   findAction,
   projectAction,
   record,
@@ -16,6 +17,7 @@ import { ApiError } from './api'
 import { fieldName, multiline, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
+import { collectors } from './applications'
 import { NativeLogin } from './NativeLogin'
 import { DefaultLoginDialog } from './DefaultLogin'
 import { CallerFields, CallerReview } from './callers/CallerFields'
@@ -44,7 +46,7 @@ function Field({
   const value = hidden ? '' : (initial ?? field.default ?? '')
   const label = fieldName(name, field)
   const choices =
-    options ?? field.enum?.map((item) => ({ value: String(item), label: translate(String(item)) }))
+    options ?? field.enum?.map((item) => ({ value: String(item), label: name === 'app' ? appName(String(item)) : translate(String(item)) }))
   const numeric = field.type === 'integer' || field.type === 'number'
   const strings = field.type === 'array' && field.items?.type === 'string'
   const help = field.description
@@ -242,6 +244,7 @@ function Result({
   )
     return <>{time(value)}</>
   const text = String(value)
+  if (name === 'app') return <>{appName(text)}</>
   return (
     <>
       {[
@@ -250,7 +253,6 @@ function Result({
         'kind',
         'effect',
         'instance',
-        'app',
         'protocol',
         'error',
         'channel',
@@ -320,7 +322,7 @@ function BindingResult({ reply, unbind }: { reply: Reply; unbind: boolean }) {
         <div>
           <dt>应用 / 实例</dt>
           <dd>
-            {first.app ? translate(String(first.app)) : '全部'} /{' '}
+            {first.app ? appName(String(first.app)) : '全部'} /{' '}
             {first.instance ? translate(String(first.instance)) : '全部'}
           </dd>
         </div>
@@ -368,8 +370,13 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     snapshot: { node, supports_expected_plugin },
   } = useDashboard()
   const client = useQueryClient()
-  const { action, options, fixed } = request
+  const { action, options } = request
   const { capability } = action
+  // Quick actions and the plugin page do not supply the sync panel's fixed
+  // input. Never suggest querying a login on a usage-only application.
+  const source = collectors(actions, action.app)
+  const usageOnly = capability.id === 'telemetry.sync' && source.usage && !source.nativeQuota && !request.input
+  const fixed = request.fixed || usageOnly
   const isAccount = capability.id === 'account.save'
   const localAccount = isAccount && node.id === local.id
   const project = projectAction(capability.id)
