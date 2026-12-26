@@ -42,8 +42,12 @@ export function servers(data: Fields) {
 }
 
 export function templates(data: Fields) {
+  const pending = record(data.pending) ? data.pending : undefined
+  const interrupted = data.status === 'recovery_required'
+  if (interrupted && (!pending || (pending.app !== 'codex' && pending.app !== 'agy') || !string(pending.id)))
+    throw new Error('无法核对中断发布的目标，请在本机查看目录。')
   return {
-    recovery: data.status === 'recovery_required',
+    recovery: interrupted ? { app: string(pending?.app), id: string(pending?.id) } : undefined,
     items: objects(data.items).map((row) => {
       if (row.kind !== 'prompt' && row.kind !== 'skill') throw new Error('不支持该资源类型。')
       const kind: 'prompt' | 'skill' = row.kind
@@ -120,12 +124,17 @@ export function Servers({ catalog: c }: { catalog: Catalog }) {
             const pin = { id, revision }
             const apply = (action: string, title: string) =>
               c.open(sync, { ...pin, action }, title + ' · ' + id)
-            const supported = row.supported && ['absent', 'matched'].includes(row.status)
+            // A newer catalog revision may require another client. The installed
+            // revision remains under management until explicitly removed.
+            const publish = row.supported && ['absent', 'matched'].includes(row.status)
+            const installed = row.managed && row.status === 'matched'
             return (
               <tr key={id}>
                 <td>
-                  <strong>{id}</strong>
-                  <small>修订 {revision}</small>
+                  <span className="stack">
+                    <strong>{id}</strong>
+                    <small>修订 {revision}</small>
+                  </span>
                 </td>
                 <td>
                   <span className="stack">
@@ -135,10 +144,9 @@ export function Servers({ catalog: c }: { catalog: Catalog }) {
                 </td>
                 <td>
                   <span className="stack">
-                    {!row.supported ? <span>此应用不支持</span> : <Status value={row.status} />}
-                    {row.managed && row.status === 'matched' && (
-                      <Badge status={row.enabled ? 'enabled' : 'disabled'} />
-                    )}
+                    {!row.supported && <span>{installed ? '当前目录版本不兼容' : '此应用不支持'}</span>}
+                    {(row.supported || row.managed) && <Status value={row.status} />}
+                    {installed && <Badge status={row.enabled ? 'enabled' : 'disabled'} />}
                     {row.updated && <small>目录有新修订</small>}
                   </span>
                 </td>
@@ -160,17 +168,17 @@ export function Servers({ catalog: c }: { catalog: Catalog }) {
                     >
                       编辑
                     </Operation>
-                    {supported && (!row.enabled || row.updated) && (
+                    {publish && (!row.enabled || row.updated) && (
                       <Operation action={sync} onClick={() => apply('enable', '同步并启用')}>
                         {row.enabled ? '同步新版本' : '同步并启用'}
                       </Operation>
                     )}
-                    {supported && row.enabled && (
+                    {installed && row.enabled && (
                       <Operation action={sync} onClick={() => apply('disable', '停用服务')}>
                         停用
                       </Operation>
                     )}
-                    {supported && row.managed && (
+                    {installed && (
                       <Operation action={sync} onClick={() => apply('remove', '移除已同步的配置')}>
                         移除配置
                       </Operation>
@@ -180,7 +188,7 @@ export function Servers({ catalog: c }: { catalog: Catalog }) {
                         回退
                       </Operation>
                     )}
-                    {row.detachable && !supported && (
+                    {row.detachable && !installed && row.status !== 'absent' && (
                       <Operation action={sync} onClick={() => apply('detach', '保留原文件并解除托管')}>
                         解除托管
                       </Operation>
@@ -264,8 +272,14 @@ export function Templates({ catalog: c }: { catalog: Catalog }) {
       {message && <Notice>{message}</Notice>}
       {recovery ? (
         <div className="project-message">
-          <Notice>检测到未完成的发布。请先核对文件，再恢复操作。</Notice>
-          <Operation action={recover} onClick={() => c.open(recover, {}, undefined, true)}>
+          <Notice>
+            {appName(recovery.app)} 的 {recovery.id} 发布未完成。
+            {recovery.app === c.app ? '请先核对文件，再恢复操作。' : '请切换至该应用核对文件与恢复操作。'}
+          </Notice>
+          <Operation
+            action={recovery.app === c.app ? recover : undefined}
+            onClick={() => c.open(recover, {}, undefined, true)}
+          >
             核对发布状态
           </Operation>
         </div>
@@ -318,16 +332,17 @@ export function Templates({ catalog: c }: { catalog: Catalog }) {
                           停用
                         </Operation>
                       )}
-                      {receipt && (
+                      {receipt && row.status !== 'unavailable' && (
                         <Operation action={rollback} onClick={() => c.open(rollback, { id, receipt })}>
                           回退
                         </Operation>
                       )}
-                      {row.enabled && ['missing', 'modified', 'unavailable'].includes(row.status) && (
-                        <Operation action={detach} onClick={() => c.open(detach, pin)}>
-                          保留文件并解除托管
-                        </Operation>
-                      )}
+                      {(row.enabled || receipt) &&
+                        ['missing', 'modified', 'unavailable'].includes(row.status) && (
+                          <Operation action={detach} onClick={() => c.open(detach, pin)}>
+                            {row.enabled ? '保留文件并解除托管' : '解除旧目录回退记录'}
+                          </Operation>
+                        )}
                       {!row.enabled && !row.apps.length && (
                         <Operation action={remove} onClick={() => c.open(remove, pin)}>
                           卸载

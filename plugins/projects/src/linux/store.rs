@@ -37,6 +37,21 @@ impl Recipe {
     fn describe(&self) -> Value {
         json!({"workspace":self.path(),"revision":self.revision,"inherit":self.inherit,"items":self.items})
     }
+    fn check_parent(&self, global: &[Item]) -> Result<()> {
+        // Check only the intended slots, even if the project is on an
+        // unmounted volume. An independent recipe never sees global items.
+        if self.inherit {
+            for item in &self.items {
+                ensure!(
+                    !global
+                        .iter()
+                        .any(|parent| parent.slot() == item.slot() && parent.kind != item.kind),
+                    "同一资源 ID 的项目与全局类型冲突，请核对继承关系"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -193,6 +208,9 @@ impl Store {
         if (selected.is_none_or(|r| r.inherit) || workspace.is_none())
             && let Some(global) = self.get(None)
         {
+            if let Some(local) = selected {
+                local.check_parent(&global.items)?;
+            }
             for item in &global.items {
                 entries.insert(item.slot(), ("global", item.clone()));
             }
@@ -201,9 +219,6 @@ impl Store {
             && let Some(local) = selected
         {
             for item in &local.items {
-                if let Some((_, parent)) = entries.get(&item.slot()) {
-                    ensure!(parent.kind == item.kind, "同一资源 ID 的项目与全局类型冲突");
-                }
                 entries.insert(item.slot(), ("workspace", item.clone()));
             }
         }
@@ -251,6 +266,11 @@ impl Store {
                 "全局组合不能设置继承"
             );
             let project = path.map(inspect).transpose()?;
+            if project.is_none() {
+                for local in &self.recipes {
+                    local.check_parent(&items)?;
+                }
+            }
             ensure!(
                 current.as_ref().is_none_or(|c| c.project == project),
                 "目录已更换，请先移除旧组合"

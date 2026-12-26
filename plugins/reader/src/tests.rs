@@ -68,6 +68,53 @@ fn compressed_continuation_uses_last_identity_and_visible_text() -> Result<()> {
 }
 
 #[test]
+fn user_context_is_filtered_at_text_part_boundaries() -> Result<()> {
+    let root = private()?;
+    let dir = root.path().join("sessions");
+    fs::create_dir(&dir)?;
+    let card = "<environment_context>private</environment_context>";
+    let quote = "请解释 <environment_context>引用</environment_context>";
+    let rows = [
+        json!(["第一段", {"type":"input_text","text":card}, "第二段"]),
+        json!([card, "提问", card]),
+        json!(format!(" {card}\r\n{card}\n  续问")),
+        json!(["<environment_context>private", quote]),
+        json!("  <environment_context_extra>普通文字"),
+    ];
+    let mut input = String::from(SIMPLE);
+    for row in rows {
+        input.push_str(
+            &json!({"type":"response_item","payload":{
+                "type":"message","role":"user","content":row
+            }})
+            .to_string(),
+        );
+        input.push('\n');
+    }
+    fs::write(dir.join("rollout-parts.jsonl"), input)?;
+    let parsed = read(root.path())?;
+    let texts: Vec<_> = parsed
+        .session
+        .messages
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "hello",
+            "第一段\n第二段",
+            "提问",
+            "  续问",
+            quote,
+            "  <environment_context_extra>普通文字"
+        ]
+    );
+    assert!(parsed.session.find("private").is_none());
+    Ok(())
+}
+
+#[test]
 fn malformed_oversized_and_partial_files_are_distinct() -> Result<()> {
     let root = private()?;
     let dir = root.path().join("sessions");

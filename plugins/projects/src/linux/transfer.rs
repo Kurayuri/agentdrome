@@ -173,7 +173,7 @@ fn resolve(
     } else {
         let local = catalog.read(ctx, app, item.kind, &item.id)?;
         if item.kind == Kind::Mcp {
-            if public.digest.as_ref() != Some(&local.digest) {
+            if public.id != item.id || public.digest.as_ref() != Some(&local.digest) {
                 return Err("digest_mismatch");
             }
         } else {

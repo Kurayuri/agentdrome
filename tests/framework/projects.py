@@ -162,6 +162,24 @@ class Projects(unittest.TestCase):
         self.assertEqual(self.item("docs", **self.where)["source"], "global")
         self.assertFalse(list(self.project.iterdir()))
 
+    def test_inherited_kind_collisions_are_rejected_in_both_save_orders(self):
+        prompt = dict(kind="prompt", id="review", revision=1, enabled=True)
+        skill = dict(prompt, kind="skill")
+        server = self.server()
+        local = self.save([prompt, server], inherit=True, if_global_revision=0, **self.where)
+        previous = self.store.read_bytes()
+        self.invoke("save", dict(if_revision=0, items=[skill]), fail=True)
+        self.assertEqual(self.store.read_bytes(), previous)
+        self.assertEqual(self.item(server["id"], **self.where)["status"], "ready")
+        local = self.save([prompt, server], revision=local, inherit=False,
+                          if_global_revision=0, **self.where)
+        glob = self.save([skill])
+        self.assertEqual(self.item("review", **self.where)["kind"], "prompt")
+        self.assertEqual(self.item("review")["kind"], "skill")
+        self.invoke("save", dict(if_revision=local, if_global_revision=glob, inherit=True,
+                                 items=[prompt], **self.where), fail=True)
+        self.assertEqual(self.item(server["id"], **self.where)["status"], "ready")
+
     def test_independent_provider_and_instance_checks(self):
         h = self.h
         account = h.invoke("account.save", {"app":"codex", "name":"local", "kind":"native",
@@ -208,6 +226,11 @@ class Projects(unittest.TestCase):
         here = self.asset(host=other)
         local = self.server(host=other)
         transfer["bindings"] = [dict(**key(mcp), target_id=local["id"], revision=local["revision"])]
+        # Renaming a public reference must not reuse a different server's digest.
+        renamed = dict(transfer, bindings=[dict(transfer["bindings"][0], id="other")],
+                       bundle=dict(bundle, items=[dict(bundle["items"][0], id="other")]))
+        self.assertEqual(self.invoke("import", renamed, host=other)["issues"][0]["reason"], "digest_mismatch")
+        self.invoke("import", renamed, host=other, apply=True, fail=True)
         for invalid in (dict(bundle, workspace=str(self.project)), dict(bundle, app="agy"),
                         dict(bundle, items=[dict(bundle["items"][0], command="no")] )):
             self.invoke("import", dict(transfer, bundle=invalid), host=other, apply=True, fail=True)

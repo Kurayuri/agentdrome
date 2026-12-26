@@ -100,6 +100,47 @@ class SessionReader(unittest.TestCase):
             self.assertNotIn(value, display)
         self.assertFalse(list(self.data.iterdir()))
 
+    def test_environment_cards_before_and_after_questions(self):
+        card = "<environment_context>\r\n<cwd>private-context</cwd>\r\n</environment_context>"
+        block = {"type": "input_text", "text": card}
+        self.file.write_bytes(lines(
+            {"type": "session_meta", "payload": {"id": "mixed"}},
+            message("user", [block, {"type": "input_text", "text": "先问"}]),
+            message("user", ["再问", block]),
+            message("user", "  " + card + "\r\n    保留缩进"),
+            message("user", ["之前", card + "紧接的问题", block, "之后"]),
+            message("assistant", "答复"),
+        ))
+        original = fingerprint(self.file)
+        result = self.call("search", {"query": "先问"})
+        row, = result["items"]
+        self.assertEqual((row["title"], row["snippet"], row["match_index"]), ("先问", "先问", 0))
+        self.assertEqual(self.call("search", {"query": "private-context"})["total"], 0)
+        page = self.call("read", ref(row))
+        exported = self.call("export", ref(row))
+        for messages in [page["messages"], exported["bundle"]["session"]["messages"]]:
+            self.assertEqual([m["text"] for m in messages],
+                             ["先问", "再问", "    保留缩进", "之前\n紧接的问题\n之后", "答复"])
+        self.assertEqual(fingerprint(self.file), original)
+
+    def test_event_fallback_filters_only_leading_user_cards(self):
+        card = "<environment_context>private-event</environment_context>"
+        example = "<environment_context>示例</environment_context>"
+        self.file.write_bytes(lines(
+            {"type": "session_meta", "payload": {"id": "legacy"}},
+            {"type": "event_msg", "payload": {"type": "user_message",
+                "message": card + "\n" + card + "\n继续提问"}},
+            message("user", [card, {"type": "input_text", "text": "  " + card}]),
+            {"type": "event_msg", "payload": {"type": "user_message",
+                "message": ["请解释 " + example, card]}},
+            {"type": "event_msg", "payload": {"type": "agent_message", "message": example}},
+        ))
+        row, = self.call("search", {"query": "继续提问"})["items"]
+        data = self.call("export", ref(row))
+        self.assertEqual([m["text"] for m in data["bundle"]["session"]["messages"]],
+                         ["继续提问", "请解释 " + example, example])
+        self.assertEqual(self.call("search", {"query": "private-event"})["total"], 0)
+
     def test_reversible_labels_without_touching_native_logs_or_usage(self):
         # Use an independent non-forked transcript for the usage baseline.
         rows = [json.loads(line) for line in self.file.read_bytes().splitlines()]

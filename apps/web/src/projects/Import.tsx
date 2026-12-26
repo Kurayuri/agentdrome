@@ -49,7 +49,9 @@ export function Import({
     const key = rowKey(entry)
     const choices =
       entry.kind === 'mcp'
-        ? (mcps.data ?? []).filter((row) => row.supported && row.digest === entry.digest)
+        ? (mcps.data ?? []).filter(
+            (row) => row.supported && row.id === entry.id && row.digest === entry.digest,
+          )
         : entry.kind === 'provider'
           ? (providers.data?.providers ?? []).filter((row) => row.app === c.app)
           : undefined
@@ -100,7 +102,9 @@ export function Import({
         <input type="file" accept=".json,application/json" onChange={(e) => void read(e.target.files?.[0])} />
       </label>
       <p className="muted">
-        逐项确认本机对应关系。技能和提示词按版本与内容摘要核对。合并引用会覆盖同名选择，保留其他条目，不会在客户端启用配置。
+        逐项确认本机对应关系。MCP 声明摘要包含 ID，请先在本机登记相同 ID
+        和声明。技能和提示词按版本与内容摘要核对。
+        合并引用会覆盖同名选择，保留其他条目，不会在客户端启用配置。
       </p>
       {error && <Notice>{error}</Notice>}
       {rows.map(({ entry, key, options, binding }) => (
