@@ -115,6 +115,53 @@ impl Core {
         let registry = self.registry.read().await;
         Ok(registry.select(req)?.capability(&req.capability)?.clone())
     }
+    /// Supply a private local report only to the reviewed bundled reader
+    /// selected by the registry. Never fall back to a replacement reader.
+    pub async fn builtin_query(&self, req: &Invoke, id: &str, generation: u64) -> Outcome<Value> {
+        let registry = self.registry.read().await;
+        let p = registry.select(req)?;
+        if registry.generation != generation
+            || !p.info.builtin
+            || p.id() != id
+            || p.capability(&req.capability)?.effect != Effect::Read
+        {
+            return Err(Fault::new("conflict", "Required local reader changed"));
+        }
+        let call = self.prepare(req, &self.node.id, Phase::Query, None);
+        self.executor(&registry).call(p, &call, None).await
+    }
+
+    /// Pin the approved built-in implementations and their effect types
+    /// without invoking them. The callback cannot await completion under
+    /// the registry lock.
+    pub async fn admit_local<T>(
+        &self,
+        generation: u64,
+        requirements: &[(Invoke, &str, Effect)],
+        commit: impl FnOnce() -> Outcome<T> + Send,
+    ) -> Outcome<T> {
+        let registry = self.registry.read().await;
+        if registry.generation != generation {
+            return Err(Fault::new(
+                "conflict",
+                "Plugin bindings changed during approval",
+            ));
+        }
+        for (req, id, effect) in requirements {
+            let selected = registry.select(req)?;
+            if selected.id() != *id
+                || !selected.info.builtin
+                || selected.capability(&req.capability)?.effect != *effect
+            {
+                return Err(Fault::new(
+                    "unavailable",
+                    "Required built-in reader is unavailable",
+                ));
+            }
+        }
+        commit()
+    }
+
     /// Discover the explicit application targets of one scheduled capability.
     /// A wildcard plugin can still be invoked directly by callers.
     pub async fn applications(&self, capability: &str) -> std::collections::BTreeSet<String> {

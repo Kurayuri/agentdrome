@@ -7,6 +7,8 @@ mod host;
 mod http;
 mod local;
 mod native;
+#[cfg(target_os = "linux")]
+mod probes;
 mod proxy;
 mod relay;
 mod worker;

@@ -12,4 +12,5 @@ url.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["process", "net", "fs"] }
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true

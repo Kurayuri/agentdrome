@@ -66,6 +66,8 @@ pub fn start(app: Arc<App>, port: u16, schedule: watch::Receiver<Schedule>) {
         }
     });
     tokio::spawn(replay::run(app.clone()));
+    #[cfg(target_os = "linux")]
+    tokio::spawn(crate::probes::schedule(app.clone()));
     if app.core.node.role == Role::Node {
         refresh_catalog(app, port);
     }

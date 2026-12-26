@@ -24,6 +24,8 @@ const BUNDLED: &[&str] = &[
     "quota",
     "balance",
     "callers",
+    "kicker",
+    "lmfpd",
     "telemetry",
     "analysis",
     "display",
