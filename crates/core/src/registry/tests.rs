@@ -11,6 +11,68 @@ fn binding(capability: &str, plugin: &str, app: &str) -> Binding {
 }
 
 #[tokio::test]
+async fn application_defaults_preserve_explicit_wildcard_and_removed_bindings() {
+    const PAIR: &[&str] = &["list", "pick"];
+    let policy = Grants::default()
+        .application_group(PAIR)
+        .default_application_group("initial", PAIR, "first")
+        .default_application_group("initial", PAIR, "second");
+    for app in ["first", ""] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("state")).unwrap();
+        let old = Settings {
+            bindings: vec![binding("pick", "external", app)],
+            ..Default::default()
+        };
+        store.set("registry", &old).unwrap();
+        let registry = Registry::load(&store, vec![], &policy).await.unwrap();
+        let owner = |app: &str| {
+            registry
+                .owner(
+                    &Invoke::new("list", json!({})).app(app),
+                    registry.group("list"),
+                )
+                .unwrap()
+        };
+        assert_eq!(owner("first"), Some("external"));
+        assert_eq!(
+            owner("second"),
+            Some(if app.is_empty() {
+                "external"
+            } else {
+                "initial"
+            })
+        );
+        let mut saved: Settings = store.get("registry").unwrap().unwrap();
+        assert_eq!(saved.bindings.len(), if app.is_empty() { 1 } else { 3 });
+        saved.bindings.clear();
+        store.set("registry", &saved).unwrap();
+        let reopened = Registry::load(&store, vec![], &policy).await.unwrap();
+        assert!(reopened.config.bindings.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn reject_duplicate_or_mis_scoped_application_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("state")).unwrap();
+    for policy in [
+        Grants::default()
+            .global_group(&["pick"])
+            .default_application_group("first", &["pick"], "one"),
+        Grants::default()
+            .application_group(&["pick"])
+            .default_application_group("first", &["pick"], ""),
+        Grants::default()
+            .application_group(&["pick"])
+            .default_application_group("first", &["pick"], "one")
+            .default_application_group("other", &["pick"], "one"),
+    ] {
+        assert!(Registry::load(&store, vec![], &policy).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn overlapping_policies_cannot_create_multiple_owners() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(&temp.path().join("state")).unwrap();
