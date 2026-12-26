@@ -29,6 +29,23 @@ pub(super) fn check_location(unit: &Unit) -> Result<()> {
     trusted_dir(&directory(unit))
 }
 
+// Only the confirmed start holds this particular journal inode locked.
+// The lock disappears on power loss, unlike the Starting record, and a
+// concurrent service stop/disable only holds the directory lock.
+pub(super) fn lock_activation(unit: &Unit) -> Result<File> {
+    let guard = File::open(directory(unit).join("current.json"))?;
+    guard.try_lock()?;
+    Ok(guard)
+}
+
+pub(super) fn activation_in_progress(unit: &Unit) -> Result<bool> {
+    match File::open(directory(unit).join("current.json"))?.try_lock() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
 pub(super) fn lock(unit: &Unit) -> Result<File> {
     let parent = unit.path.parent().context("missing unit parent")?;
     fs::DirBuilder::new()
@@ -37,6 +54,7 @@ pub(super) fn lock(unit: &Unit) -> Result<File> {
         .create(parent)?;
     let dir = directory(unit);
     ensure_private_dir(&dir)?;
+    File::open(parent)?.sync_all()?;
     let guard = File::open(dir)?;
     guard
         .try_lock()

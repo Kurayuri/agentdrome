@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import shutil
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,8 @@ class Manager:
         self.service = None
         self.enabled = True
         self.fail = None
+        self.after_enable = None
+        self.before_start = None
         self.calls = []
         self.override = ""
         self.server = socketserver.UnixStreamServer(str(host.root / "control"), Request)
@@ -80,6 +83,9 @@ class Manager:
             )
         if op == "start":
             assert not self.service
+            if self.before_start:
+                hook, self.before_start = self.before_start, None
+                hook()
             command = self.unit.read_text().split("ExecStart=:", 1)[1].splitlines()[0]
             args = shlex.split(command.replace("%%", "%"))
             assert Path(args[0]).is_relative_to(self.host.root.parent)
@@ -91,6 +97,9 @@ class Manager:
             self.stop()
         elif op in ("enable", "disable"):
             self.enabled = op == "enable"
+            if self.enabled and self.after_enable:
+                hook, self.after_enable = self.after_enable, None
+                hook()
         else:
             assert op == "daemon-reload"
         return 0, ""
@@ -139,13 +148,16 @@ def packages(root, plugins):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux user services only")
-class NodeRollout(unittest.TestCase):
+class ManagedNode(unittest.TestCase):
+    home_suffix = ""
+
     def setUp(self):
         self.addCleanup(os.umask, os.umask(0o077))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         h = self.host = Host(root, "node", "hub")
+        h.command[2] += self.home_suffix
         h.pair(Host(root, "peer", "node"))
         snapshot = h.json("capabilities")
         self.version = snapshot["host_version"]
@@ -194,6 +206,19 @@ class NodeRollout(unittest.TestCase):
         digest = self.preview(*args)
         return self.host.json(*args, "--apply", "--expect", digest)["result"]
 
+
+class LegacyService(ManagedNode):
+    home_suffix = "/"
+
+    def test_unit_named_after_trailing_slash_cannot_bypass_maintenance(self):
+        result = self.host.run(*self.switch, fail=True)
+        self.assertIn("canonical service home", result.stderr)
+        self.assertNotIn("stop", self.manager.calls)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.host.json("capabilities")["node"]["id"], self.host.id)
+
+
+class NodeRollout(ManagedNode):
     def test_untrusted_release_or_changed_service_never_stops(self):
         h = self.host
         h.run("--node", h.id, *self.switch, fail=True)
@@ -243,6 +268,10 @@ class NodeRollout(unittest.TestCase):
         alias.symlink_to(h.root)
         h.command[2] = str(alias / "state")
         h.run("capabilities", fail=True)
+        h.run("service", "install", "--apply", fail=True)
+        h.command[2] = str(h.home) + "/"
+        h.run("capabilities", fail=True)
+        h.run("service", "install", "--apply", fail=True)
         h.command[2] = str(h.root.parent / "peer/state")
         self.assertNotEqual(h.json("capabilities")["node"]["id"], h.id)
         h.command[2] = str(h.home)
@@ -292,6 +321,108 @@ class NodeRollout(unittest.TestCase):
         self.assertEqual(self.unit_text, self.unit.read_text())
         self.assertTrue(self.manager.enabled)
 
+    def test_failed_cleanup_still_disables_automatic_startup(self):
+        h, manager = self.host, self.manager
+        self.apply(*self.switch)
+        self.apply(*self.rollback)
+
+        def exit_and_reject_stop():
+            manager.stop()
+            manager.fail = "stop"
+
+        manager.after_enable = exit_and_reject_stop
+        h.run(*self.resume, "--apply", "--expect", self.preview(*self.resume), fail=True)
+        self.assertEqual(manager.calls[-2:], ["stop", "disable"])
+        self.assertFalse(manager.enabled)
+        self.assertIsNone(manager.service)
+        row = h.json("rollout", "status")["history"][-1]
+        self.assertEqual((row["action"], row["stage"], row["status"]),
+                         ("rollback", "starting", "failed"))
+
+    def test_legacy_plan_without_plugin_evidence_can_be_inspected_but_not_reused(self):
+        h = self.host
+        enabled = sorted(p["manifest"]["id"] for p in h.json("capabilities")["plugins"]
+                         if p["builtin"] and p["enabled"])
+        self.apply(*self.switch)
+        private = self.unit.parent / ("." + self.unit.name + ".rollout") / "current.json"
+        saved = json.loads(private.read_text())
+        self.assertEqual(saved["plan"].pop("enabled_builtins"), enabled)
+        self.assertNotIn("enabled_builtins", self.record.read_text())
+        private.write_text(json.dumps(saved))
+        self.assertEqual(h.json("rollout", "status")["history"][-1]["stage"], "stopped")
+        for args in (self.resume, self.rollback):
+            self.assertIn("no enabled plugin inventory", h.run(*args, fail=True).stderr)
+        h.run("capabilities", fail=True)
+        self.assertFalse(self.manager.enabled)
+        self.assertIsNone(self.manager.service)
+
+    def test_health_rejects_lost_plugin_even_when_the_program_exists(self):
+        h = self.host
+        self.apply(*self.switch)
+        self.assertTrue((self.new / ("agentdrome-" + self.enabled)).is_file())
+
+        def change_registry_at_startup():
+            # Only this disposable host: model a candidate that drops an
+            # existing registration during startup despite a complete package.
+            with sqlite3.connect(h.home / "host.sqlite3") as db:
+                state = json.loads(db.execute("SELECT v FROM kv WHERE k='registry'").fetchone()[0])
+                state["disabled"].append(self.enabled)
+                db.execute("UPDATE kv SET v=? WHERE k='registry'", (json.dumps(state),))
+
+        self.manager.before_start = change_registry_at_startup
+        result = h.run(*self.resume, "--apply", "--expect", self.preview(*self.resume), fail=True)
+        self.assertIn("lost an enabled bundled plugin", result.stderr)
+        self.assertEqual(h.json("rollout", "status")["history"][-1]["status"], "failed")
+        self.assertFalse(self.manager.enabled)
+        self.assertIsNone(self.manager.service)
+        self.assertIn("data changed", h.run(*self.resume, fail=True).stderr)
+
+    def test_interrupted_enable_recovers_only_after_confirmed_disable_and_resume(self):
+        h, manager = self.host, self.manager
+        # Cancel a failed stop so this retry may legitimately reuse the
+        # original database without passing restored data to an old host.
+        manager.fail = "stop"
+        h.run(*self.switch, "--apply", "--expect", self.preview(*self.switch), fail=True)
+        manager.fail = None
+        self.apply(*self.rollback)
+        enabled, release = threading.Event(), threading.Event()
+
+        def hold_reply():
+            enabled.set()
+            release.wait(30)
+
+        manager.after_enable = hold_reply
+        args = [*h.command, *self.resume, "--apply", "--expect", self.preview(*self.resume)]
+        with subprocess.Popen(args, cwd=h.root, env=h.env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as command:
+            try:
+                self.assertTrue(enabled.wait(30))
+            finally:
+                command.terminate()
+                command.wait(timeout=10)
+                release.set()
+        manager.stop()
+        self.assertTrue(manager.enabled)
+        row = h.json("rollout", "status")["history"][-1]
+        self.assertEqual((row["stage"], row["status"]), ("starting", "running"))
+
+        # An automatic restart cannot use an abandoned Starting record.
+        manager.call(["--user", "--no-pager", "start", self.unit.name])
+        self.assertNotEqual(manager.service.wait(timeout=10), 0)
+        self.assertIn("maintenance", (h.root / "service.log").read_text())
+        manager.stop()
+        self.assertIn("service disable", h.run(*self.resume, fail=True).stderr)
+        h.run("service", "start", "--apply", fail=True)
+        h.run("service", "enable", "--apply", fail=True)
+        h.run("capabilities", fail=True)
+        self.assertEqual(h.json("service", "disable")["status"], "preview")
+        self.assertTrue(manager.enabled)
+        h.json("service", "disable", "--apply")
+        self.assertFalse(manager.enabled)
+        self.assertEqual(self.apply(*self.resume)["status"], "rolled_back")
+        self.assertTrue(manager.enabled)
+        self.assertEqual(self.unit_text, self.unit.read_text())
+
     def test_rollback_requires_verified_old_data_and_preserves_newer_writes(self):
         h = self.host
         archive, key = str(h.root / "cold.archive"), str(h.root / "backup.key")
@@ -307,6 +438,12 @@ class NodeRollout(unittest.TestCase):
         sealed = h.root / "sealed"
         h.home.rename(sealed)
         self.assertEqual(h.json("rollout", "status")["history"][-1]["stage"], "restoring")
+        alias = h.root.parent / "held-home-alias"
+        alias.symlink_to(h.root)
+        for spelling in (str(h.home) + "/", str(alias / "state")):
+            h.command[2] = spelling
+            h.run("capabilities", fail=True)
+            h.run("service", "install", "--apply", fail=True)
         self.assertFalse(h.home.exists())
         h.command[2] = str(sealed)
         self.apply("recovery", "restore", archive, "--key-file", key, "--to", str(h.home))

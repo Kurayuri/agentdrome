@@ -1,6 +1,7 @@
 //! Prove which generated user unit and process own the local endpoint.
 //! Neither preview nor health checks may fall back to opening the database.
 use super::{
+    Plan,
     release::{Release, uid},
     service::{Unit, render_for, systemctl},
 };
@@ -13,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     net::SocketAddr,
     os::unix::fs::MetadataExt,
@@ -83,6 +84,11 @@ pub(super) struct Options {
 }
 
 impl Options {
+    pub fn matches_current_process(&self, home: &Path, target: &Path) -> Result<bool> {
+        let (dir, actual) = Self::process(home, std::process::id())?;
+        Ok(dir == target && actual == *self)
+    }
+
     pub fn render(&self, unit: &Unit, home: &Path, dir: &Path) -> Result<String> {
         let web = self.web.then(|| dir.join("web"));
         Ok(unit.marked(&render_for(
@@ -157,7 +163,7 @@ pub(super) struct Live {
     pub dir: PathBuf,
     pub options: Options,
     pub version: Option<String>,
-    pub enabled: Vec<String>,
+    pub enabled: BTreeSet<String>,
 }
 
 pub(super) fn version(text: &str) -> Result<[u64; 3]> {
@@ -195,7 +201,7 @@ pub(super) fn process(unit: &Unit, home: &Path, manager: Manager) -> Result<Live
         dir,
         options,
         version: None,
-        enabled: Vec::new(),
+        enabled: BTreeSet::new(),
     })
 }
 
@@ -247,26 +253,25 @@ pub(super) async fn inspect(
     })
 }
 
-pub(super) async fn healthy(
-    unit: &Unit,
-    home: &Path,
-    node_id: &str,
-    target: &Release,
-    options: &Options,
-) -> Result<()> {
+pub(super) async fn healthy(unit: &Unit, plan: &Plan, target: &Release) -> Result<Manager> {
+    let required = plan.source_builtins()?;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let manager = Manager::read(unit)?;
         ensure!(manager.pid.is_some(), "service stopped during startup");
-        match inspect(unit, home, node_id, manager).await {
+        match inspect(unit, &plan.home, &plan.node_id, manager).await {
             Ok(live) => {
                 ensure!(
                     live.dir == target.dir
-                        && &live.options == options
+                        && live.options == plan.options
                         && live.version == target.version,
                     "running distribution, options or version do not match the plan"
                 );
-                return Ok(());
+                ensure!(
+                    required.is_subset(&live.enabled),
+                    "running service lost an enabled bundled plugin"
+                );
+                return Ok(manager);
             }
             Err(e) if Instant::now() >= deadline => {
                 return Err(e.context("service health check failed"));
