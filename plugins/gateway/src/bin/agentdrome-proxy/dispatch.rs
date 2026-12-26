@@ -303,7 +303,7 @@ pub(super) fn dispatch(
         return Ok(stop("unauthorized"));
     }
     attempts::initialize(db)?;
-    let Some(previous) = attempts::previous(db, &call.app, &req, mask)? else {
+    let Some(previous) = attempts::previous(db, &call.app, &req, mask, now)? else {
         return Ok(stop("attempt_conflict"));
     };
     let retry = route.routing.as_ref().is_some_and(|r| r.allow_retry);
