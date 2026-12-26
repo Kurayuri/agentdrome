@@ -26,6 +26,7 @@ const BUNDLED: &[&str] = &[
     "callers",
     "kicker",
     "lmfpd",
+    "reader",
     "telemetry",
     "analysis",
     "display",
@@ -146,6 +147,9 @@ const CALLERS: &[&str] = &[
 
 pub fn grants(new_home: bool) -> Grants {
     let grants = state::policy(Grants::default())
+        .scoped(crate::library::OPERATIONS)
+        .application_group(crate::library::OPERATIONS)
+        .default_application_group("reader", crate::library::OPERATIONS, "codex")
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
         .serialized_service("caller.check")

@@ -2,6 +2,7 @@
 //! its own mutually authenticated listener and cannot call these endpoints.
 use crate::{
     host::App,
+    library::Library,
     local::{Controls, Principal, token},
     proxy::{self, Proxy},
     relay, worker,
@@ -202,8 +203,12 @@ async fn cli(
     State(app): State<Arc<App>>,
     Extension(proxy): Extension<Arc<Proxy>>,
     Extension(controls): Extension<Arc<Controls>>,
+    Extension(library): Extension<Arc<Library>>,
     Json(req): Json<Request>,
 ) -> Response {
+    if req.method == "reader" {
+        return reply(library.manage(&app.core, req.params).await);
+    }
     if req.method == "proxy.lease" {
         return reply(proxy.lease(&app, req.params).await);
     }
@@ -211,6 +216,15 @@ async fn cli(
         return reply(controls.cli(app.core.store(), req.params));
     }
     reply(app.dispatch(req, true).await)
+}
+
+async fn library(
+    State(app): State<Arc<App>>,
+    Extension(principal): Extension<Principal>,
+    Extension(library): Extension<Arc<Library>>,
+    Json(body): Json<Value>,
+) -> Response {
+    reply(library.web(&app.core, principal, body).await)
 }
 
 struct Serving(PathBuf);
@@ -267,6 +281,7 @@ pub async fn serve(
         .route("/api/v1/invoke", post(invoke))
         .route("/api/v1/confirm", post(confirm))
         .route("/api/v1/local", post(local))
+        .route("/api/v1/library", post(library))
         .route("/internal", post(cli))
         .route_layer(middleware::from_fn_with_state(gate, authorized));
     let mut router = api
@@ -279,6 +294,7 @@ pub async fn serve(
             get(proxy::forward).post(proxy::forward),
         )
         .layer(Extension(Arc::new(Proxy::new(port))))
+        .layer(Extension(Arc::new(Library::default())))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .with_state(app.clone());
     let web = match web {

@@ -5,6 +5,7 @@ mod fleet;
 mod gateway;
 mod host;
 mod http;
+mod library;
 mod local;
 mod native;
 #[cfg(target_os = "linux")]
