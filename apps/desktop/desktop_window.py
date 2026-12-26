@@ -3,6 +3,7 @@ from datetime import datetime
 import signal
 import sys
 import threading
+import time
 
 import gi
 
@@ -12,7 +13,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from desktop_bus import Tray, notify
 from desktop_labels import STATUS, group_note, lines
-from desktop_model import Alerts
+from desktop_model import Alerts, local_day
 
 
 def session_bus():
@@ -55,7 +56,9 @@ class Desktop:
             self.notifications.set_active(notifications)
         else:
             self.bus_closed()
-        self.timer = GLib.timeout_add_seconds(interval, self.tick)
+        self.interval = interval
+        self.day = local_day(time.time())
+        self.timer = GLib.timeout_add_seconds(1, self.tick)
         self.refresh()
 
     def build(self):
@@ -188,13 +191,23 @@ class Desktop:
             notify(self.bus, body, done)
 
     def tick(self):
-        self.refresh()
+        # Wall clock for the day boundary (including resume), monotonic for
+        # ordinary refreshes. A busy reader leaves one new-day read due.
+        now = time.time()
+        if not self.day[0] <= now < self.day[1]:
+            self.day = local_day(now)
+            self.next_read = 0
+            if self.report:
+                self.display(self.report.current_usage(now))
+        if time.monotonic() >= self.next_read:
+            self.refresh()
         return GLib.SOURCE_CONTINUE
 
     def refresh(self, page=None):
         if self.closed or self.busy:
             return
         self.busy = True
+        self.next_read = time.monotonic() + self.interval
         for button in [self.retry, *self.pages]:
             button.set_sensitive(False)
 
@@ -205,14 +218,8 @@ class Desktop:
 
         threading.Thread(target=worker, daemon=True, name="desktop-summary").start()
 
-    def render(self, view, page):
-        if self.closed:
-            return
-        self.busy = False
-        self.report = report = view.report
-        self.retry.set_sensitive(True)
-        for button in self.pages:
-            button.set_sensitive(report.connected)
+    def display(self, report):
+        self.report = report
         at = datetime.fromtimestamp(report.checked_at).strftime("%H:%M:%S")
         self.title.set_subtitle(f"{STATUS[report.status]} · {at}")
         note = group_note(report.usage)
@@ -223,6 +230,16 @@ class Desktop:
             self.labels[key].set_text(value)
         if self.tray:
             self.tray.attention(report.status != "online" or any(report.issues().values()))
+
+    def render(self, view, page):
+        if self.closed:
+            return
+        self.busy = False
+        report = view.report.current_usage(time.time())
+        self.retry.set_sensitive(True)
+        for button in self.pages:
+            button.set_sensitive(report.connected)
+        self.display(report)
         self.deliver()
         if page:
             if report.connected:

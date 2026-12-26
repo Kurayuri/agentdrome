@@ -192,6 +192,27 @@ class Desktop(unittest.TestCase):
         with self.assertRaises(ValueError):
             summary_plugin(snapshot)
 
+    def test_once_crossing_midnight_does_not_publish_the_previous_day_as_today(self):
+        node = {"id": "n", "online": True}
+        cap = {"id": "telemetry.summary", "visibility": "public", "effect": "read", "version": 1,
+               "input_schema": {"properties": dict.fromkeys(("node", "from", "to", "channel"))}}
+        plugin = {"status": "ready", "enabled": True,
+                  "manifest": {"id": "one", "protocol": 1, "capabilities": [cap]}}
+        snapshot = {"node": node, "nodes": [node], "plugins": [plugin], "bindings": []}
+        total = dict(requests=3, input=8, output=5, cache_read=10, cache_write=11, unknown_requests=3,
+                     recorded_usd="0", estimated_usd="0", cost_usd="0", unknown_token_requests=0)
+        start, end = local_day(1_800_000_000)
+        with patch("desktop_api.endpoint", return_value=(1234, "local")), \
+                patch("desktop_api._request") as api, patch("desktop_api.time.time", side_effect=[end - 1, end]):
+            api.side_effect = [snapshot, {"paused": False, "effective": {"usage": True, "quota": False}},
+                               {"latest": []}, {**total, "groups": [{**total, "node": "n"}]}]
+            view = refresh(BIN, self.home)
+        self.assertEqual(api.call_args.args[-1]["input"],
+                         {"node": "n", "channel": "sessions", "from": start, "to": end})
+        self.assertEqual(view.report.status, "partial")
+        self.assertIsNone(view.report.usage)
+        self.assertEqual(view.report.schedule, "usage")
+
     def test_time_window_counts_and_partial_costs(self):
         previous = os.getenv("TZ")
         try:
@@ -263,11 +284,12 @@ class Desktop(unittest.TestCase):
             env=env, cwd=self.home, timeout=30, text=True, capture_output=True)
         if process.returncode == 77:
             self.skipTest("optional integration needs system PyGObject/GTK 3")
-        self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertNotIn("Traceback", process.stderr)
+        self.assertEqual(process.returncode, 0, process.stderr + process.stdout)
+        self.assertNotIn("Traceback", process.stderr + process.stdout)
 
 
-def private_display():
+@patch("time.time", return_value=1_800_000_000)
+def private_display(_clock):
     # Child only. Never call Gtk, inspect a bus or launch a browser on the developer desktop.
     if os.environ.get("AGENTDROME_TEST_PRIVATE_DESKTOP") != str(Path.cwd()) or \
             os.environ.get("HOME") != str(Path.cwd()) or not os.getenv("DBUS_SESSION_BUS_ADDRESS"):
@@ -311,11 +333,12 @@ def private_display():
     bus.register_object("/org/freedesktop/Notifications", provider, accept, None, None)
     names = [Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
              for name in (WATCHER, NOTIFICATIONS)]
-    usage = Usage(1, 2, 701282, 88, 99, 22, 11, 2, 1, "1.25", "0.02")
-    good = View(Report("online", 1700000000, usage, "both", Jobs(0, 0, 0, 1600), Peers(2, 2)), 7840)
-    issue = View(Report("online", 1700000001, usage, "usage", Jobs(1, 0, 0, 1600), Peers(1, 2)), 7840)
+    now = int(time.time())
+    usage = Usage(*local_day(now), 701282, 88, 99, 22, 11, 2, 1, "1.25", "0.02")
+    good = View(Report("online", now, usage, "both", Jobs(0, 0, 0, 1600), Peers(2, 2)), 7840)
+    issue = View(Report("online", now, usage, "usage", Jobs(1, 0, 0, 1600), Peers(1, 2)), 7840)
     view = issue
-    app = Window(lambda: view, tray=True, opener=lambda w, url, t: opened.append(url))
+    app = Window(lambda: view, interval=3600, tray=True, opener=lambda w, url, t: opened.append(url))
     until(lambda: not app.busy and app.tray.ready)
     check.assertEqual(len(notices), 0)
     check.assertEqual(registrations[0][1], ITEM_PATH)
@@ -369,7 +392,24 @@ def private_display():
     until(lambda: len(notices) == 2)
     check.assertEqual(opened[-1], "http://127.0.0.1:7840/#settings")
     app.notifications.set_active(False)
-    view = View(Report("expired", 1700000002))
+    # Simulate a delayed response from yesterday. The worker can finish,
+    # but its queued GTK callback cannot run until we spin the private loop.
+    app.refresh()
+    with patch("time.time", return_value=usage.end):
+        app.tick()
+        check.assertTrue(app.busy)
+        check.assertEqual(app.labels["requests"].get_text(), "—")
+        until(lambda: not app.busy)
+        check.assertEqual(app.labels["cost"].get_text(), "—")
+        check.assertEqual(app.labels["scheduled"].get_text(), "仅用量")
+        today = replace(usage, start=usage.end, end=local_day(usage.end)[1], requests=12)
+        view = replace(good, report=replace(good.report, usage=today, checked_at=usage.end))
+        app.tick()
+        until(lambda: not app.busy)
+        check.assertEqual(app.labels["requests"].get_text(), "12")
+        app.tick()
+        check.assertFalse(app.busy)
+    view = View(Report("expired", now))
     app.action("usage")
     until(lambda: not app.busy)
     check.assertEqual(len(opened), 2)

@@ -1,5 +1,5 @@
 """Strict projection of the local Web contracts. No raw rows survive a refresh."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
 import re
@@ -42,6 +42,9 @@ class Usage:
     recorded_usd: str
     estimated_usd: str
     prompt_model_groups: int = 0
+
+    def contains(self, now):
+        return self.start <= now < self.end
 
     def __post_init__(self):
         # Shared by the Linux ledger projection and the WSL wire decoder.
@@ -150,6 +153,11 @@ class Report:
     @property
     def connected(self):
         return self.status in ("online", "partial")
+
+    def current_usage(self, now):
+        if self.usage and not self.usage.contains(now):
+            return replace(self, status="partial", usage=None)
+        return self
 
     def issues(self):
         # Pending or interrupted attempts cannot establish recovery.

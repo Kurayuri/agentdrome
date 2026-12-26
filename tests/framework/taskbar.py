@@ -76,6 +76,9 @@ class Taskbar(unittest.TestCase):
             self.assertEqual(decode(encode(REPORT), 0, at), Report("stale", 0))
         boundary = replace(REPORT, usage=replace(REPORT.usage, start=NOW - 86399, end=NOW + 1))
         self.assertEqual(fresh(boundary, NOW + 1), Report("stale", 0))
+        tomorrow = replace(REPORT, usage=replace(REPORT.usage, start=NOW, end=NOW + 86400))
+        self.assertEqual(decode(encode(tomorrow), 0, NOW - 1), Report("stale", 0))
+        self.assertEqual(decode(encode(tomorrow), 0, NOW), tomorrow)
         legacy = asdict(REPORT)
         legacy["usage"].pop("prompt_model_groups", None)
         self.assertEqual(decode(json.dumps(legacy).encode(), 0, NOW), REPORT)
@@ -134,6 +137,11 @@ os.execve(sys.argv[4], sys.argv[4:], {"HOME":os.getcwd(),"LANG":"C.UTF-8","PATH"
         self.assertIsNone(host.process.poll())
         host.stop()
         self.assertEqual(until(Probe(argv).poll, "offline helper"), Report("offline", 0))
+        host.start()
+        recovered = until(Probe(argv).poll, "reconnected helper")
+        self.assertEqual(recovered.status, "online")
+        self.assertEqual(recovered.usage.requests, 0)
+        self.assertIsNone(host.process.poll())
 
     @unittest.skipUnless(importlib.util.find_spec("tkinter") and all(
         shutil.which(name) for name in ("xvfb-run", "Xvfb", "xauth")), "requires Tk and Xvfb")

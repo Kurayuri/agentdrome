@@ -50,7 +50,7 @@ def unique(items):
 
 def fresh(report, now):
     if report.connected and (not -5 <= now - report.checked_at <= MAX_AGE
-                             or report.usage and now >= report.usage.end):
+                             or report.usage and not report.usage.contains(now)):
         return Report("stale", 0)
     return report
 
