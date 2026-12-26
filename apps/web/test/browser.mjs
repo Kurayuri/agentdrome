@@ -12,7 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyProjects } from './projects-browser.mjs'
-import { verifyExtraUsage } from './extra-usage-browser.mjs'
+import { verifyCollectorBinding, verifyExtraUsage, verifySingleUsage } from './extra-usage-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyNodeLedger, verifyProxy } from './proxy-browser.mjs'
 import { installFilters } from './filter-browser.mjs'
@@ -50,8 +50,8 @@ async function waitFor(test, message) {
   } while (Date.now() < end)
   throw new Error(message)
 }
-function host(role, name) {
-  const home = join(temp, role)
+function host(role, name, folder = role) {
+  const home = join(temp, folder)
   const state = join(home, 'state')
   const codex = join(home, 'codex')
   const agy = join(home, 'agy')
@@ -697,10 +697,19 @@ try {
   const onlyExtra = process.argv.includes('--extra-usage')
   if (onlyExtra) browser = await chromium.launch({ args: ['--no-proxy-server'], headless: true })
   else await verify()
+  const single = join(dirname(exe), 'agentdrome-usage-claude')
+  if (onlyExtra || existsSync(single)) {
+    checkpoint('Verify isolated opt-in collection for one application')
+    await verifySingleUsage(browser, host('standalone', 'Claude', 'single-source'), single)
+  }
   const collector = join(dirname(exe), 'agentdrome-extra-usage')
   if (onlyExtra || existsSync(collector)) {
     checkpoint('Verify optional session collector in a separate disposable home')
     await verifyExtraUsage(browser, host('standalone', 'Sources'), collector)
+  }
+  if (existsSync(single) && existsSync(collector)) {
+    checkpoint('Resolve one overlapping application without duplicating its source')
+    await verifyCollectorBinding(browser, host('standalone', 'Binding', 'source-binding'), single, collector)
   }
   console.log(onlyExtra ? 'Passed optional session collector checks.' : 'Passed. Screenshots in target/verification/web-*.png')
 } catch (error) {

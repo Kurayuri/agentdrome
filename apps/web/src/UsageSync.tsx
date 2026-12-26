@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react'
 import { appName, record } from './contracts'
-import { collectors } from './applications'
+import { collectors, optionalCollector, usageConflict } from './applications'
 import { useDashboard, type useReadEach } from './dashboard'
 import { Notice, Panel, Table, number, time, translate } from './ui'
 
@@ -80,7 +80,7 @@ const coverageLabels: Record<string, string> = {
   default_only: '仅扫描默认目录',
 }
 
-function UsageState({ data, extra }: { data?: Health; extra: boolean }) {
+function UsageState({ data, app, plugin }: { data?: Health; app: string; plugin?: string }) {
   if (!data) return <>—</>
   const { usage } = data
   if (data.usage_available === false) {
@@ -102,6 +102,8 @@ function UsageState({ data, extra }: { data?: Health; extra: boolean }) {
     )
   }
   const left = backlog(usage)
+  // A binding may have changed since the most recent committed scan.
+  const extra = optionalCollector(app, usage.checkpoint?.collector?.id ?? plugin)
   return (
     <span className="stack">
       {usage.last_success != null
@@ -177,7 +179,7 @@ function ScheduleState({ data }: { data?: Health }) {
 }
 
 export function Sync({ app, health, inSettings }: { app: string; health: StatusRows; inSettings?: boolean }) {
-  const { actions, launch, local, snapshot } = useDashboard()
+  const { actions, conflicts, launch, local, snapshot } = useDashboard()
   const discoversSources = snapshot.groups?.some((g) => g.members.includes('usage.collect')) ||
     actions.some((a) => a.capability.id === 'usage.collect')
   const collector = (app: string) => collectors(actions, app).usage
@@ -189,12 +191,13 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
       const status = health.find((row) => row.action.app === action.app)?.data
       // A retained outbox advertises health/sync even after uninstall.
       // Never offer an unrelated quota refresh while health is loading.
-      const { usage, nativeQuota } = collectors(actions, action.app)
-      const quotaOnly = status?.usage_available === false || (discoversSources && !usage)
-      const usageOnly = status?.quota_available === false || (discoversSources && !nativeQuota)
+      const { usage, nativeQuota, optional } = collectors(actions, action.app)
+      const resolved = discoversSources || usageConflict(conflicts, action.app)
+      const quotaOnly = status?.usage_available === false || (resolved && !usage)
+      const usageOnly = status?.quota_available === false || (resolved && !nativeQuota)
       if (quotaOnly && usageOnly) return []
       const fixed = quotaOnly || usageOnly
-      return [{ action, quotaOnly, usageOnly, fixed }]
+      return [{ action, quotaOnly, usageOnly, fixed, optional }]
     })
   if (!tasks.length && !health.length) return null
   const needsRetry = health.some(
@@ -227,8 +230,8 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
       {!!tasks.length && (
         <p className="panel-note">
           “刷新”只读取账本。要采集当前节点的会话用量，请点击对应应用的同步按钮，预览后确认。
-          {tasks.some(({ action }) => collector(action.app)?.plugin === 'extra-usage') &&
-            'extra-usage 仅读取默认目录，不核实登录。'}
+          {tasks.some(({ optional, quotaOnly }) => optional && !quotaOnly) &&
+            '可选会话采集器仅读取对应应用的默认目录，不核实登录。'}
           {needsRetry && <strong>请再次同步以继续采集。</strong>}
           {tasks.some((t) => !t.fixed) && '手动同步默认不查询配额，勾选后可能访问官方服务。'}
           {tasks.some((t) => t.quotaOnly) && '只有配额来源的应用需单独确认查询，可能访问官方服务。'}
@@ -250,7 +253,9 @@ export function Sync({ app, health, inSettings }: { app: string; health: StatusR
                 </span>
               </td>
               <td>
-                <UsageState data={error ? undefined : data} extra={collector(action.app)?.plugin === 'extra-usage'} />
+                {usageConflict(conflicts, action.app) ? '需核对绑定' : (
+                  <UsageState data={error ? undefined : data} app={action.app} plugin={collector(action.app)?.plugin} />
+                )}
               </td>
               <td>
                 {number(data?.pending)}

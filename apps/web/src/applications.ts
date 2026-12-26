@@ -1,22 +1,40 @@
 import type { Action } from './contracts'
 
-/** Names are useful for uninstalled, historical applications. They grant no capability. */
-const names = {
-  codex: 'Codex',
-  agy: 'Antigravity',
+/** Packaging choices describe Linux release files, never the active binding. */
+const optionalNames = {
   claude: 'Claude Code',
   gemini: 'Gemini CLI',
   opencode: 'OpenCode',
   pi: 'Pi',
   grokbuild: 'Grok Build',
 }
+export const optionalCollectors = Object.entries(optionalNames).map(([app, name]) => ({
+  app, name, id: 'usage-' + app,
+}))
+export const bundledCollector = 'extra-usage'
+
+export function optionalCollector(app: string, plugin?: string) {
+  const single = optionalCollectors.find((candidate) => candidate.app === app)
+  if (!single) return
+  if (plugin === single.id) return 'single'
+  if (plugin === bundledCollector) return 'bundle'
+}
+
+/** Names are useful for uninstalled, historical applications. They grant no capability. */
+const names = { codex: 'Codex', agy: 'Antigravity', ...optionalNames }
 export const applicationIds = (actions: Action[]) =>
   [...new Set([...Object.keys(names), ...actions.map((a) => a.app).filter(Boolean)])]
 export const appName = (id: string) => Object.hasOwn(names, id) ? names[id as keyof typeof names] : id
+export const usageConflict = (conflicts: Action[][], app: string) =>
+  conflicts.some((group) => group.some((a) =>
+    a.app === app && a.instance === 'default' && a.capability.id === 'usage.collect'))
+
 export function collectors(actions: Action[], app: string) {
   const scoped = actions.filter((a) => a.app === app && a.instance === 'default')
+  const usage = scoped.find((a) => a.capability.id === 'usage.collect' && a.capability.effect === 'read')
   return {
-    usage: scoped.find((a) => a.capability.id === 'usage.collect' && a.capability.effect === 'read'),
+    usage,
+    optional: optionalCollector(app, usage?.plugin),
     nativeQuota: scoped.find((a) => a.capability.id === 'quota.collect' && a.capability.effect === 'refresh'),
   }
 }

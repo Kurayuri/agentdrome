@@ -503,6 +503,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "url",
+ "uuid",
  "zstd",
 ]
 
