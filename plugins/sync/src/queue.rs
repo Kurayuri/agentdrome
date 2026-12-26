@@ -64,6 +64,15 @@ pub struct Prepared {
     pub coverage: Option<Coverage>,
 }
 
+impl Prepared {
+    // Recompute from the durable batch after a crash or a rejected receipt.
+    // Recording a failure is a successful write, not a successful query.
+    pub(super) fn measurement_error(&self, lane: &str) -> Option<&'static str> {
+        (lane == "quota" && self.batch["observations"][0]["status"] != "ok")
+            .then_some("quota_unavailable")
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     // The frozen v1 protocol had no dependency resolution metadata.
@@ -74,7 +83,7 @@ pub enum Comparison {
 
 pub struct Queue {
     db: Connection,
-    node: String,
+    pub(super) node: String,
     pub app: String,
     pub collector: Option<Collector>,
     pub bound: bool,
@@ -199,9 +208,20 @@ impl Queue {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let accepted = conflicts::split(&tx, &self.node, &self.app, lane, item, rejected)?;
-        let n=tx.execute("UPDATE lanes SET cursor=?4,staged=NULL,last_success=unixepoch(),last_error=NULL,checked=unixepoch()
+        let n = tx.execute(
+            "UPDATE lanes SET cursor=?4,staged=NULL,
+            last_success=CASE WHEN ?6 IS NULL THEN unixepoch() ELSE last_success END,
+            last_error=?6,checked=unixepoch()
             WHERE node=?1 AND app=?2 AND lane=?3 AND staged=?5",
-            params![self.node,self.app,lane,item.cursor,serde_json::to_string(item)?])?;
+            params![
+                self.node,
+                self.app,
+                lane,
+                item.cursor,
+                serde_json::to_string(item)?,
+                item.measurement_error(lane)
+            ],
+        )?;
         ensure!(n == 1, "staged batch changed");
         if lane == "usage" {
             progress::save(&tx, &self.node, &self.app, item)?;

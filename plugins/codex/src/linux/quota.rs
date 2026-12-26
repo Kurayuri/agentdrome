@@ -6,7 +6,7 @@ use super::{
 };
 use agentdrome_agent_adapter::{
     account,
-    quota::{Metric, metric, observation},
+    quota::{Metric, current_observation, metric, observation},
 };
 use agentdrome_platform::files::read_owned;
 use agentdrome_plugin_sdk::{Call, Phase};
@@ -74,6 +74,15 @@ fn snapshot(node: &str, home: Option<&Path>) -> Result<Snapshot, &'static str> {
     })
 }
 
+fn plan(account: &Value) -> Option<&str> {
+    account["account"]["planType"].as_str().filter(|v| {
+        matches!(
+            *v,
+            "free" | "go" | "plus" | "pro" | "business" | "team" | "enterprise" | "edu"
+        )
+    })
+}
+
 pub fn inspect(call: &Call, home: Option<&Path>) -> Value {
     let result = snapshot(&call.node, home);
     let (login, availability) = match &result {
@@ -88,12 +97,7 @@ pub fn inspect(call: &Call, home: Option<&Path>) -> Value {
     info["quota"] = json!({"status":availability});
     if let Ok(v) = result {
         info["quota"]["pool_ref"] = json!(v.pool);
-        if let Some(plan) = v.account["account"]["planType"].as_str()
-            && matches!(
-                plan,
-                "free" | "go" | "plus" | "pro" | "business" | "team" | "enterprise" | "edu"
-            )
-        {
+        if let Some(plan) = plan(&v.account) {
             info["quota"]["plan"] = json!(plan);
         }
     }
@@ -101,11 +105,11 @@ pub fn inspect(call: &Call, home: Option<&Path>) -> Value {
 }
 
 fn measure(
+    before: &mut Snapshot,
     node: &str,
     home: Option<&Path>,
     expected: Option<&Value>,
 ) -> Result<Vec<Metric>, &'static str> {
-    let mut before = snapshot(node, home)?;
     if expected.is_some_and(|value| value.as_str() != before.pool.as_deref()) {
         return Err("binding_changed");
     }
@@ -114,7 +118,7 @@ fn measure(
         .request("account/rateLimits/read", Value::Null)
         .map_err(status)?;
     let after = read(&mut before.client)?;
-    if after != before.account || identity(node, &after, home).ok() != Some(before.pool) {
+    if after != before.account || identity(node, &after, home).as_ref().ok() != Some(&before.pool) {
         return Err("binding_changed");
     }
     let metrics = parse(&data).map_err(|_| "invalid_response")?;
@@ -133,16 +137,38 @@ pub fn query(call: &Call, home: Option<&Path>) -> Result<Value> {
             && (home.is_none() || call.input["pool_ref"].is_string()),
         "invalid subscription target"
     );
-    Ok(
-        match measure(&call.node, home, Some(&call.input["pool_ref"])) {
-            Ok(metrics) => json!({"status":"ok","metrics":metrics}),
-            Err(reason) => json!({"status":reason,"metrics":[]}),
-        },
-    )
+    let measured = snapshot(&call.node, home).and_then(|mut before| {
+        measure(&mut before, &call.node, home, Some(&call.input["pool_ref"]))
+    });
+    Ok(match measured {
+        Ok(metrics) => json!({"status":"ok","metrics":metrics}),
+        Err(reason) => json!({"status":reason,"metrics":[]}),
+    })
 }
 
-pub fn collect() -> Result<Value> {
-    match measure("", None, None) {
+pub fn collect(call: &Call) -> Result<Value> {
+    // Never look up a second account to label a previous reading. The same
+    // connection supplies the original binding, metrics and final check.
+    let measured = match snapshot(&call.node, None) {
+        Ok(mut before) => {
+            let result = measure(&mut before, &call.node, None, None);
+            if let Some(pool) = &before.pool
+                && call.instance == "default"
+                && !call.node.is_empty()
+            {
+                return current_observation(
+                    &call.node,
+                    "codex",
+                    pool,
+                    plan(&before.account),
+                    result,
+                );
+            }
+            result
+        }
+        Err(reason) => Err(reason),
+    };
+    match measured {
         Ok(metrics) => observation("codex", "native", "ok", metrics),
         Err("unsupported" | "auth_expired") => {
             observation("codex", "unknown", "unsupported", vec![])

@@ -15,7 +15,7 @@ agentdrome probes window
 
 宿主只接受默认 Codex 的本机原生订阅。检查会比对同一用户私有目录的登录元数据、运行中守护进程的工作区、有效配置及来源层。不刷新令牌。无法证实登录、使用托管目录或代理、配置了其他提供方、发现身份变化时先暂停。在目标设备上通过官方客户端重新登录或修复路由，再核实身份。该检查无法证明上游仍接受授权，也无法阻止其他程序在最后核验与实际调用之间切换身份。
 
-若缺少新鲜观测，可启用[单独的额度采集](quickstart.md)。只有能够核实当前订阅池和绑定修订的采集结果能供 Kicker 使用。也可从目标列表核对 `native:current` 的修订后手动刷新。以下第二行可能联网查询额度。
+若缺少新鲜观测，可启用[单独的额度采集](quickstart.md)。[周期采集](../../plugins/quota/README.md#周期采集当前登录)核实默认实例的订阅池和绑定修订后，结果可供 Kicker 使用。也可从目标列表核对 `native:current` 的修订后手动刷新。以下第二行可能联网查询额度。
 
 ```sh
 agentdrome quota refresh --app codex --target 'native:current@REVISION'

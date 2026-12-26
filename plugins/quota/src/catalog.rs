@@ -239,18 +239,14 @@ impl Directory<'_> {
         if route.status == "ready" && !enabled(self.ctx, capability) {
             route.status = "unavailable";
         }
-        target.revision = digest(json!([
-            call.node,
-            call.app,
-            call.instance,
-            target.id,
-            target.account_ref,
-            target.pool_ref,
-            target.plan,
+        target.revision = target.revision_for(
+            &call.node,
+            &call.app,
+            &call.instance,
             p.map(|p| p.revision),
             a.map(|a| a.revision),
-            capability
-        ]));
+            capability,
+        );
         target.validate()?;
         Ok(Entry {
             target,

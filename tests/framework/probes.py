@@ -62,15 +62,18 @@ class Subscription(Session):
         return super().dispatch(method, params)
 
 
-class Probes(unittest.TestCase):
+class ProbeFixture:
+    subscription = Subscription
+    role = "standalone"
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="", dir="/tmp")
         self.addCleanup(temp.cleanup)
-        node = self.node = Host(temp.name, "n", "standalone")
+        node = self.node = Host(temp.name, "n", self.role)
         node.env["PROBE_PRIVATE"] = "private-marker"
         node.env["AGENTDROME_LMFPD_BIN"] = str(node.root / "mock-lmfpd")
         self.home = Path(node.env["CODEX_HOME"])
-        self.server = Subscription(self.home)
+        self.server = self.subscription(self.home)
         serve(self, self.server)
         self.addCleanup(node.stop)
         login(self.home)
@@ -127,6 +130,8 @@ class Probes(unittest.TestCase):
             lane["checked"] = lane["attempted"]
             db.execute("UPDATE kv SET v=? WHERE k='probes.v1'", (json.dumps(state),))
 
+
+class Probes(ProbeFixture, unittest.TestCase):
     def reading(self):
         target = catalog(self.node)["native:current"]
         return {

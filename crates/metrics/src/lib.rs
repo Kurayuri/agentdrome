@@ -195,11 +195,45 @@ impl Observation {
     /// Keep the relative order of v2 samples captured within one Unix second
     /// even after a delayed or out-of-order delivery. V1 IDs stay opaque.
     pub fn new_id() -> String {
-        let nanos = std::time::SystemTime::now()
+        Self::stamp().0
+    }
+
+    fn stamp() -> (String, i64) {
+        let instant = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        format!("quota:{nanos:020}:{}", uuid::Uuid::new_v4())
+            .unwrap_or_default();
+        let id = format!("quota:{:020}:{}", instant.as_nanos(), uuid::Uuid::new_v4());
+        (id, instant.as_secs() as i64)
+    }
+
+    /// Take the sample time and ordered ID from a single clock reading. An
+    /// invalid measurement is a failed read of the same target, never zero.
+    pub fn for_target(
+        app: &str,
+        target: TargetRef,
+        kind: &str,
+        status: &str,
+        metrics: Vec<Metric>,
+    ) -> Result<Self> {
+        let (id, at) = Self::stamp();
+        let mut sample = Self {
+            id,
+            at,
+            app: app.to_owned(),
+            provider: target
+                .provider_ref
+                .clone()
+                .unwrap_or_else(|| kind.to_owned()),
+            target: Some(target),
+            status: status.to_owned(),
+            metrics,
+        };
+        if sample.validate().is_err() {
+            sample.status = "invalid_response".into();
+            sample.metrics.clear();
+            sample.validate()?;
+        }
+        Ok(sample)
     }
 
     pub fn validate(&self) -> Result<()> {

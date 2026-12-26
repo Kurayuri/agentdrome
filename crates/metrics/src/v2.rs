@@ -4,6 +4,7 @@ use crate::{CostKind, Usage, money, text};
 use anyhow::{Context, Result, ensure};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,6 +124,47 @@ pub struct TargetRef {
 }
 
 impl TargetRef {
+    /// Stable wire fingerprint shared by explicit selection and periodic
+    /// observation. Keep the original catalog field order and nulls.
+    pub fn revision_for(
+        &self,
+        node: &str,
+        app: &str,
+        instance: &str,
+        provider_revision: Option<u64>,
+        account_revision: Option<u64>,
+        capability: &str,
+    ) -> String {
+        let fields = serde_json::json!([
+            node,
+            app,
+            instance,
+            self.id,
+            self.account_ref,
+            self.pool_ref,
+            self.plan,
+            provider_revision,
+            account_revision,
+            capability
+        ]);
+        format!("{:x}", Sha256::digest(fields.to_string().as_bytes()))
+    }
+
+    /// Only a stable pool, observed by the default native client, qualifies
+    /// for automatic association with the current-login target.
+    pub fn current_native(node: &str, app: &str, pool: &str, plan: Option<&str>) -> Self {
+        let mut target = Self {
+            id: "native:current".into(),
+            revision: String::new(),
+            account_ref: None,
+            provider_ref: None,
+            pool_ref: Some(pool.into()),
+            plan: plan.map(str::to_owned),
+        };
+        target.revision = target.revision_for(node, app, "default", None, None, "quota.native");
+        target
+    }
+
     pub fn validate(&self) -> Result<()> {
         text(&self.id)?;
         text(&self.revision)?;

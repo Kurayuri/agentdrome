@@ -100,7 +100,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         "quota.collect" if call.phase == Phase::Preview => Ok(
             json!({"app":"codex","source":"account/rateLimits/read","network":true,"inference":false}),
         ),
-        "quota.collect" => quota::collect(),
+        "quota.collect" => quota::collect(call),
         action if action.starts_with("runtime.") => {
             if call.instance == "desktop" {
                 daemon::desktop().dispatch(call)

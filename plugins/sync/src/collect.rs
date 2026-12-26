@@ -139,13 +139,9 @@ pub(super) fn price(records: &mut [Usage], call: &mut Invoke<'_>) -> Result<()> 
     Ok(())
 }
 
-fn quota(app: &str, call: &mut Invoke<'_>) -> Result<Prepared> {
+fn quota(queue: &Queue, call: &mut Invoke<'_>) -> Result<Prepared> {
     let sample: Observation = serde_json::from_value(call("quota.collect", json!({}))?)?;
-    sample.validate()?;
-    ensure!(
-        sample.app == app && sample.status == "ok" && !sample.metrics.is_empty(),
-        "quota unavailable"
-    );
+    crate::quota::check_current(queue, &sample)?;
     Ok(Prepared {
         skip_upload: vec![],
         coverage: None,
@@ -254,7 +250,7 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
                 queue.scanning(false)?;
                 result
             } else {
-                quota(&queue.app, call)
+                quota(queue, call)
             };
             let Ok(mut item) = result else {
                 error = Some(if lane == "usage" {
@@ -328,6 +324,10 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
         more = item.more;
         remaining = item.remaining;
         deferred = item.deferred;
+        if let Some(code) = item.measurement_error(lane) {
+            error = Some(code);
+            break;
+        }
         if !more || start.elapsed() >= USAGE_BUDGET {
             break;
         }
@@ -369,7 +369,8 @@ pub fn sync(
             continue;
         }
         let status = lane(queue, key, &mut call)?;
-        success |= status["status"] == "ok" || status["batches"].as_u64().is_some_and(|n| n > 0);
+        success |= status["status"] == "ok"
+            || (key == "usage" && status["batches"].as_u64().is_some_and(|n| n > 0));
         failure |= status["status"] == "failed" || status["status"] == "partial";
         result[key] = status;
     }
