@@ -13,6 +13,7 @@ pub(crate) use paths::state;
 use serde_json::{Value, json};
 
 const SCHEMA: u64 = 1;
+const INSTANCE_REF: &str = "managed-instance-ref-v1";
 
 /// A replacement must advertise this complete family to keep launch, its
 /// selected provider and all per-instance configuration under one owner.
@@ -92,8 +93,17 @@ fn transfer(ctx: &mut Context, call: &Call, rules: &Rules) -> Result<Value> {
         if page["offset"] == 0 {
             let (mut summary, blockers) = rows::review(ctx, app, rules, &rows);
             summary["profiles"] = json!(roots);
-            let supports = [format!("managed-{app}-v1"), anchor];
-            let mut required = supports.to_vec();
+            let mut required = vec![format!("managed-{app}-v1"), anchor];
+            let mut supports = required.clone();
+            supports.push(INSTANCE_REF.to_owned());
+            // References outlive an instance preset. Even an empty current
+            // list may still need an implementation that preserves them.
+            if rows
+                .iter()
+                .any(|row| matches!(row, rows::Row::Source { source } if source.has_instance()))
+            {
+                required.push(INSTANCE_REF.to_owned());
+            }
             required.extend(blockers.into_iter().map(str::to_owned));
             page["migration"] = json!({"required":required,"supports":supports,"summary":summary});
         }

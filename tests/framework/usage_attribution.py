@@ -64,6 +64,46 @@ class Attribution(unittest.TestCase):
         home = Path(self.host.json("launch", saved["app"])["profile"])
         return saved, (home / ".gemini" if saved["app"] == "agy" else home)
 
+    def test_named_instance_requires_an_unambiguous_historical_selection(self):
+        h = self.host
+        for app in ("codex", "agy"):
+            with self.subTest(app=app):
+                account = h.invoke("account.save", {"app": app, "name": "Research",
+                    "kind": "native", "custody": "local"}, apply=True)
+
+                def new_instance(name):
+                    data = {"account_id": account["id"], "name": name}
+                    saved = h.invoke("instance.save", data, app=app, apply=True)["instance"]
+                    profile = Path(h.json("launch", app, "--instance", saved["id"])["profile"])
+                    return saved["id"], (profile / ".gemini" if app == "agy" else profile)
+
+                first, folder = new_instance("Instance One")
+                now = int(time.time()) + 2
+                write_session(app, folder, "older", 100)
+                write_session(app, folder, "single", now)
+                h.invoke("telemetry.sync", {"quota": False}, app=app, apply=True)
+                scope = {"app": app, "instance": first}
+                rows = h.invoke("telemetry.history", scope)["records"]
+                self.assertEqual(len(rows), 1)
+                original = rows[0]["metadata_v2"]
+                self.assertEqual(original["evidence"], "selected")
+                self.assertEqual(original["account_ref"], account["id"])
+                self.assertEqual(original["instance"], first)
+                self.assertNotIn(str(folder), json.dumps(rows))
+                self.assertNotIn("Instance One", json.dumps(rows))
+
+                second, other = new_instance("Instance Two")
+                self.assertEqual(other, folder)
+                write_session(app, folder, "shared", int(time.time()) + 3)
+                h.invoke("telemetry.sync", {"quota": False}, app=app, apply=True)
+                self.assertEqual(h.invoke("telemetry.history", scope)["records"][0]["metadata_v2"], original)
+                self.assertEqual(h.invoke("analysis.usage", scope)["total"]["requests"], 1)
+                self.assertEqual(h.invoke("telemetry.summary", {**scope, "instance": second})["requests"], 0)
+                shared = h.invoke("telemetry.history", {**scope, "instance": "managed_cli"})["records"]
+                self.assertEqual(len(shared), 2)
+                self.assertEqual(shared[0]["metadata_v2"]["account_ref"], account["id"])
+                self.assertNotIn("account_ref", shared[1]["metadata_v2"])
+
     def test_two_profiles_old_copies_and_account_renames(self):
         for app in ("codex", "agy"):
             with self.subTest(app=app):

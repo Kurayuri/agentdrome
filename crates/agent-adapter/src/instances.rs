@@ -169,16 +169,20 @@ fn launch(ctx: &mut Context, call: &Call, instances: &[Instance]) -> Result<Valu
     );
     let id: Uuid =
         serde_json::from_value(call.input["instance_id"].clone()).context("无效实例 ID")?;
+    ensure!(
+        !id.is_nil() && call.input["instance_id"] == id.to_string(),
+        "无效实例 ID"
+    );
     let selected = instances
         .iter()
         .find(|i| i.id == id)
         .context("找不到指定的受管 CLI 实例")?;
     selected.settings.validate(&call.app)?;
+    ensure!(!selected.account_id.is_nil(), "无效实例账号");
     let profile = Native::lookup(ctx, &call.app, &selected.account_id.to_string())?;
-    let mut spec = profile.launch();
-    spec["instance_id"] = json!(id);
+    let mut spec = transcripts::named(ctx, &call.app, &profile, selected.id)?;
     spec["settings"] = json!(selected.settings);
-    transcripts::launch(ctx, &call.app, spec, None)
+    Ok(spec)
 }
 
 fn effects(call: &Call) -> Value {

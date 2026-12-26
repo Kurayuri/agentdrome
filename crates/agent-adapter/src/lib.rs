@@ -84,7 +84,10 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
             .output(json!({"type":"object","required":["roots"],"additionalProperties":false,
                 "properties":{"roots":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
                   "schema":{"const":2},"sources":{"type":"array","items":{"type":"object",
-                    "required":["root","source_ref","instance","bindings"]}},
+                    "required":["root","source_ref","instance","bindings"],
+                    "properties":{"bindings":{"type":"array","items":{"type":"object","properties":{
+                        "instance_ref":{"type":"string","minLength":36,"maxLength":36}
+                    }}}}}},
                   "default_bindings":{"type":"array"},"deferred":{"type":"integer","minimum":0}}})))
         .capability(runtime_status())
         .capability(Capability::new("runtime.diagnostics","本机原生诊断",Effect::Read)
