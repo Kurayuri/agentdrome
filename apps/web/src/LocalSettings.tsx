@@ -20,6 +20,7 @@ import { Sync, type Health } from './UsageSync'
 import { Delivery } from './Delivery'
 import { LedgerBackups } from './LedgerBackups'
 import { JobHistory } from './JobHistory'
+import { ProbeJobs } from './ProbeJobs'
 import { NotificationSettings } from './Notifications'
 import { Modal, Notice, Panel, Pending, Table, number, time } from './ui'
 import './local.css'
@@ -337,6 +338,7 @@ function LocalControls() {
       )}
       <Sync app="" health={health} inSettings />
       <JobHistory />
+      <ProbeJobs />
       <Delivery />
       <NotificationSettings />
       <LedgerBackups />

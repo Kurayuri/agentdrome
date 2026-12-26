@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { verifyProbes } from './probes-browser.mjs'
 import { seedRetention, verifyRetention } from './retention-browser.mjs'
 
 // Uses the existing disposable Chromium profile. No user-service calls.
@@ -39,6 +40,7 @@ export async function verifyLocal({ page, button, modal, nav, capture, verifyMob
   seedRetention(hub)
   await nav('本机设置')
   await page.getByText('配置本机索引').waitFor()
+  await verifyProbes({ page, capture, verifyMobileTables, hub })
   const source = hub.json('invoke', 'telemetry.sources').result
   const sample = source.items.find((row) => row.app === 'codex' && row.channel === 'sessions')
   assert(sample?.detail_rows > 0)

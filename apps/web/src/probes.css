@@ -1,0 +1,24 @@
+.probe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.probe-toolbar p { flex: 1 1 330px; }
+.probe-status .table-scroll { margin-top: 10px; }
+.probe-status tbody { font-variant-numeric: tabular-nums; }
+.probe-status .wrap { max-width: 240px; }
+.probe-status .badge { margin-bottom: 2px; }
+.probe-guide { min-width: 0; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; }
+.probe-guide summary { color: var(--indigo); font-weight: 500; }
+.probe-guide h3 { margin-top: 17px; font-weight: 600; }
+.probe-guide p { margin-top: 7px; color: #46536a; }
+.probe-guide .field { margin-top: 12px; width: min(210px, 100%); }
+.probe-guide pre {
+  margin-top: 8px; border-radius: 7px; padding: 10px 13px;
+  background: #f6f8fb; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px;
+}
+@media (max-width: 900px) {
+  .probe-status .wrap { max-width: none; }
+  .probe-status .table-scroll td,
+  .probe-status .table-scroll th { padding-inline: 10px; }
+}
+@media (max-width: 620px) {
+  .probe-status .table-reflow tbody tr { padding-inline: 0; }
+  .probe-status .table-reflow tbody td { padding-inline: 34% 0; }
+}
