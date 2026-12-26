@@ -98,6 +98,73 @@ class Diagnostics(unittest.TestCase):
                          str(self.root / "chosen"))
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_inspection_requires_an_absolute_local_directory_and_never_creates_one(self):
+        self.invoke("--node", "other", "platform", "--inspect-state", fail=True)
+        for path, reason in (("relative", "unsupported_path"),
+                             (self.root / ".." / "other", "unsupported_path"),
+                             (self.root.joinpath(*(["x"] * 65)), "too_deep")):
+            report = self.report("--inspect-state", "--home", path)
+            self.assertEqual(report["status"], "blocked")
+            self.assertEqual(report["inspection"], {"status": reason, "acl_checked": False})
+        self.assertEqual(self.report("--inspect-state")["inspection"]["status"], "missing")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_existing_state_inspection_is_read_only_and_acl_is_unverified(self):
+        state = self.root / "selected"
+        state.mkdir(mode=0o700)
+        self.env["AGENTDROME_HOME"] = str(state)
+        marker = state / "host.db"
+        marker.write_bytes(b"must-not-read")
+        self.assertNotIn("inspection", self.report())
+        report = self.report("--inspect-state")
+        status = "permissions_unverified" if SYSTEM == "windows" else "owner_mode_match"
+        self.assertEqual(report["inspection"], {"status": status, "acl_checked": False})
+        self.assertEqual(report["status"], "blocked" if SYSTEM == "windows" else "candidate")
+        for file in (marker, marker / "child"):
+            report = self.report("--inspect-state", "--home", file)
+            self.assertEqual(report["inspection"]["status"], "not_directory")
+        if SYSTEM != "windows":
+            state.chmod(0o750)
+            report = self.report("--inspect-state")
+            self.assertEqual(report["status"], "blocked")
+            self.assertEqual(report["inspection"]["status"], "mode_mismatch")
+            self.assertEqual(state.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(list(state.iterdir()), [marker])
+        self.assertEqual(marker.read_bytes(), b"must-not-read")
+
+    @unittest.skipIf(SYSTEM == "windows", "creating symlinks may require privileges")
+    def test_inspection_stops_at_links_including_dangling_ancestors(self):
+        linked, target = self.root / "link", self.root / "target"
+        linked.symlink_to(target, target_is_directory=True)
+        for path in (linked, linked / "descendant", str(linked) + "/"):
+            report = self.report("--inspect-state", "--home", path)
+            self.assertEqual(report["inspection"]["status"], "link_or_reparse_point")
+            self.assertEqual(report["status"], "blocked")
+        self.assertFalse(target.exists())
+        target.mkdir(mode=0o700)
+        report = self.report("--inspect-state", "--home", str(linked) + "/")
+        self.assertEqual(report["inspection"]["status"], "link_or_reparse_point")
+        self.assertEqual(list(target.iterdir()), [])
+
+    @unittest.skipUnless(SYSTEM == "windows", "Windows directory junctions")
+    def test_windows_inspection_stops_at_a_junction(self):
+        # /D ignores user AutoRun commands. Only literal names under our
+        # temporary working directory are passed to the command interpreter.
+        target = self.root / "target"
+        target.mkdir()
+        cmd = Path(self.env["SystemRoot"]) / "System32/cmd.exe"
+        subprocess.run([cmd, "/D", "/C", "mklink", "/J", "junction", "target"],
+                       cwd=self.root, env=self.env, capture_output=True, check=True, timeout=15)
+        junction = self.root / "junction"
+        try:
+            for path in (junction, junction / "child"):
+                report = self.report("--inspect-state", "--home", path)
+                self.assertEqual(report["status"], "blocked")
+                self.assertEqual(report["inspection"]["status"], "link_or_reparse_point")
+        finally:
+            junction.rmdir()
+        self.assertEqual(list(target.iterdir()), [])
+
     @unittest.skipIf(SYSTEM == "linux", "Linux already owns its state backend")
     def test_legacy_state_requires_a_choice_and_host_access_stays_closed(self):
         old = self.root / ".local/state/agentdrome"

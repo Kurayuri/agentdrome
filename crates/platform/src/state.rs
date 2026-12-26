@@ -1,11 +1,14 @@
-//! Local state placement is separate from validating file ownership and ACLs.
+//! Local state placement is separate from inspecting directory metadata.
 //! Resolution never creates, migrates or opens the contents of a node home.
+mod inspection;
 use anyhow::{Context, Result, bail, ensure};
+use inspection::occupied;
+pub use inspection::{Inspection, inspect};
 use serde::Serialize;
 use std::{
     env,
     ffi::OsString,
-    fs, io,
+    io,
     path::{Component, Path, PathBuf},
 };
 
@@ -67,14 +70,6 @@ pub fn resolve(explicit: Option<&Path>) -> Result<Home> {
         |name| env::var_os(name),
         occupied,
     )
-}
-
-fn occupied(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 
 fn local_absolute(path: &Path) -> bool {

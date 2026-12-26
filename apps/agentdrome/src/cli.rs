@@ -78,7 +78,11 @@ impl From<Mode> for Role {
 #[derive(Subcommand)]
 enum Command {
     /// Show local state placement and compiled backends without opening a node
-    Platform,
+    Platform {
+        /// Inspect the selected absolute directory's metadata without opening a node
+        #[arg(long)]
+        inspect_state: bool,
+    },
     /// Initialize a private home and an identity. Omit for standalone use
     Init {
         #[arg(long, value_enum)]
@@ -397,8 +401,8 @@ impl Cli {
             self.node.is_empty() || self.command.targetable(),
             "This command is local only. Run it on the intended host without --node."
         );
-        if matches!(self.command, Command::Platform) {
-            return platform::show(self.home.as_deref(), self.json);
+        if let Command::Platform { inspect_state } = self.command {
+            return platform::show(self.home.as_deref(), self.json, inspect_state);
         }
         agentdrome_platform::state::require_host()?;
         let dir = agentdrome_platform::state::resolve(self.home.as_deref())?.path;
@@ -629,6 +633,7 @@ mod tests {
     fn only_forwarded_commands_can_take_a_node_target() {
         for (args, expected) in [
             ("platform", false),
+            ("platform --inspect-state", false),
             ("init --role hub", false),
             ("pair remove device", false),
             ("serve", false),

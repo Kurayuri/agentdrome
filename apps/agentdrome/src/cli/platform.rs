@@ -9,9 +9,19 @@ use std::{
     path::Path,
 };
 
-pub(super) fn show(explicit: Option<&Path>, compact: bool) -> Result<()> {
-    let home = match state::resolve(explicit) {
-        Ok(home) => json!({
+pub(super) fn show(explicit: Option<&Path>, compact: bool, inspect_state: bool) -> Result<()> {
+    let selection = if inspect_state {
+        state::inspect(explicit).map(|(home, result)| (home, Some(result)))
+    } else {
+        state::resolve(explicit).map(|home| (home, None))
+    };
+    let home = match selection {
+        Ok((home, Some(result))) => json!({
+            "status": if result.blocked() { "blocked" } else { "candidate" },
+            "location": serde_json::to_value(home)?,
+            "inspection": {"status": result, "acl_checked": false},
+        }),
+        Ok((home, None)) => json!({
             "status": "candidate",
             "location": serde_json::to_value(home)?,
         }),
