@@ -14,7 +14,7 @@ import { chromium } from 'playwright'
 import { verifyProjects } from './projects-browser.mjs'
 import { verifyExtraUsage } from './extra-usage-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
-import { verifyProxy } from './proxy-browser.mjs'
+import { verifyNodeLedger, verifyProxy } from './proxy-browser.mjs'
 import { installFilters } from './filter-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
 import { verifyCallers } from './callers-browser.mjs'
@@ -75,15 +75,18 @@ function host(role, name) {
     AGENTDROME_CODEX_HOME: join(home, '.codex'),
     AGENTDROME_AGY_HOME: join(home, '.gemini'),
   }
-  const command = (...args) =>
+  const run = (args, input) =>
     execFileSync(exe, ['--home', state, '--json', ...args], {
       cwd: home,
       env,
       stdio: 'pipe',
+      input,
       encoding: 'utf8',
       timeout: 20_000,
     }).trim()
+  const command = (...args) => run(args)
   const json = (...args) => JSON.parse(command(...args))
+  const apply = (id, input) => JSON.parse(run(['invoke', id, '--input', '-', '--apply'], JSON.stringify(input))).result
   const id = json('init', '--role', role, '--name', name).id
   const identity = join(home, 'identity.json')
   json('pair', 'export', identity)
@@ -105,14 +108,15 @@ function host(role, name) {
     }, 'Test server never became ready')
     return proc
   }
-  async function sendSample() {
-    await promisify(execFile)(exe, ['--home', state, 'launch', 'agy', '--', 'fixture-sample'], {
+  async function sendSample(local = false) {
+    const args = local ? ['proxy', 'exec', 'agy', '--', agy] : ['launch', 'agy', '--']
+    await promisify(execFile)(exe, ['--home', state, ...args, 'fixture-sample'], {
       env,
       cwd: home,
       timeout: 15_000,
     })
   }
-  return { id, name, state, command, json, identity, sessions, serve, sendSample }
+  return { id, name, state, command, json, apply, identity, sessions, serve, sendSample }
 }
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return
@@ -580,7 +584,7 @@ async function verify() {
     .filter({ hasText: 'Antigravity' })
     .getByRole('cell', { name: '0', exact: true })
     .waitFor()
-  assert.equal(await button('网关实测').count(), 0)
+  await button('网关实测').waitFor()
   await page.getByText('已用 25%', { exact: true }).waitFor()
   await capture('usage')
   await page.setViewportSize({ width: 360, height: 780 })
@@ -598,6 +602,10 @@ async function verify() {
   await capture('failed-quota')
   await button('关闭窗口', modal).click()
 
+  checkpoint('Compare a local proxy receipt on a paired node, then reprice only on that device')
+  await verifyNodeLedger({
+    browser, page, hub, node, button, modal, capture, verifyMobileTables, waitFor, port: upstream.address().port,
+  })
   checkpoint('Observe a real gateway round trip to the synthetic upstream')
   await node.sendSample()
   await waitFor(

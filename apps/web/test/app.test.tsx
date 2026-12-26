@@ -551,7 +551,9 @@ const ledger = {
       id: 'telemetry.' + id,
       title: id,
       effect: 'read' as const,
-      input_schema: { properties: { channel: { enum: ['sessions', 'gateway'] } } },
+      input_schema: { properties: { channel: { type: 'string', enum: ['sessions', 'gateway'] } } },
+      output_schema: { type: 'object', required: id === 'summary'
+        ? ['requests', 'input', 'output', 'cost_usd', 'groups'] : ['records', 'has_more'] },
     })),
   },
 }

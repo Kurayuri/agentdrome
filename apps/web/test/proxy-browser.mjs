@@ -3,6 +3,76 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { verifyFilters } from './filter-browser.mjs'
 
+// The same synthetic client later sends through the hub. Local receipts must
+// remain independently queryable on the sending node, even after disabling it.
+export async function verifyNodeLedger({
+  browser, page, hub, node, button, modal, capture, verifyMobileTables, waitFor, port,
+}) {
+  const history = (host) => host.json('invoke', 'telemetry.history', '--input', '{"channel":"gateway"}').result.records
+  const account = node.apply('account.save', {
+    name: 'Node fixture', app: 'agy', kind: 'api_key', custody: 'local', api_key: 'local-ledger-test-key',
+  })
+  const route = node.apply('provider.save', {
+    name: 'Node loopback', app: 'agy', account_id: account.id, protocol: 'gemini',
+    model: 'sample-model', base_url: 'http://127.0.0.1:' + port,
+  })
+  node.json('proxy', 'enable', 'agy', '--provider', route.id, '--apply')
+  await node.sendSample(true)
+  await waitFor(() => history(node).length === 1, 'No local gateway measurement')
+  node.json('proxy', 'disable', 'agy', '--apply')
+  const [receipt] = history(node)
+  assert.equal(receipt.metadata_v2.source_ref, 'proxy:local')
+  assert.equal(receipt.cost_kind, 'unknown')
+  assert.equal(history(hub).length, 0)
+
+  await button('网关实测').click()
+  await page.getByText('64 / 16', { exact: true }).first().waitFor()
+  await page.getByText(/补价需在该设备的本地控制台操作/).waitFor()
+  assert.equal(await button('补齐本页费用').count(), 0)
+  await button('计量明细').click()
+  await modal.getByText('proxy:local', { exact: true }).waitFor()
+  await button('关闭', modal).click()
+  await button('核账与排除原因').click()
+  await modal.getByText(/缺少可靠标识的会话/).waitFor()
+  assert.equal(await button('旧账排除原因', modal).count(), 0)
+  await button('关闭', modal).click()
+  await page.setViewportSize({ width: 360, height: 780 })
+  await verifyMobileTables()
+  await capture('mobile-node-gateway')
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await button('本地会话与导入').click()
+  await page.getByText('128 / 24', { exact: true }).first().waitFor()
+
+  const sessions = () => node.json('invoke', 'telemetry.history').result.records
+  const original = sessions()
+  node.apply('pricing.save', { model: 'sample-model', tier: 'priority', input: '2', output: '4', cache_read: '1' })
+  const link = node.command('ui')
+  const endpoint = new URL(link)
+  assert.equal(endpoint.hostname, '127.0.0.1')
+  const local = await browser.newPage({ locale: 'zh-CN', serviceWorkers: 'block' })
+  local.setDefaultTimeout(6000)
+  await local.route('**/*', (r) => new URL(r.request().url()).origin === endpoint.origin ? r.continue() : r.abort())
+  const dialog = local.getByRole('dialog')
+  try {
+    await local.goto(link)
+    await local.getByRole('navigation').getByRole('link', { name: '用量与配额' }).click()
+    await button('网关实测', local).click()
+    await button('补齐本页费用', local).click()
+    await button('预览操作', dialog).click()
+    await dialog.getByText('0.000224', { exact: true }).first().waitFor()
+    assert.deepEqual(history(node), [receipt])
+    await button('确认执行', dialog).click()
+    await dialog.getByText('操作已完成').waitFor()
+    await button('关闭窗口', dialog).click()
+    await local.getByText('$0.000224', { exact: true }).first().waitFor()
+    assert.equal(history(node)[0].cost_usd, '0.000224')
+    assert.deepEqual(sessions(), original)
+    assert.equal(history(hub).length, 0)
+  } finally {
+    await local.close()
+  }
+}
+
 // A separate local listener proves switching a route never sends a probe or
 // a model request, even when an active profile is visible in the browser.
 export async function verifyProxy({
