@@ -258,6 +258,9 @@ pub async fn serve(
         endpoint: endpoint.clone(),
         controls,
     };
+    // The local listener is bound. Set the mode before any peer can read
+    // its first snapshot; a short-lived CLI host never enters this path.
+    app.mark_serving();
     let peer_addr = app.network.start(peers, app.clone()).await?;
     let api = Router::new()
         .route("/api/v1/snapshot", get(snapshot))

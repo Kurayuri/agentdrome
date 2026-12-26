@@ -11,7 +11,14 @@ use agentdrome_transport::{Events, Handler, Identity, Network, PublicIdentity, R
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 pub struct App {
     pub core: Arc<Core>,
@@ -19,6 +26,8 @@ pub struct App {
     pub relay: Relay,
     pub public: PublicIdentity,
     pub fleet: crate::fleet::Fleet,
+    opened: Instant,
+    serving: AtomicBool,
 }
 pub fn invalid() -> Fault {
     Fault::new("invalid_request", "Invalid request parameters")
@@ -29,6 +38,7 @@ fn forbidden() -> Fault {
 
 impl App {
     pub async fn open(dir: &Path, role: Option<Role>, name: Option<&str>) -> Result<Arc<Self>> {
+        let opened = Instant::now();
         let store = Store::open(dir)?;
         // Exclusive ownership proves that a previous session's marker is
         // stale, including after unclean shutdown. Never reuse its endpoint.
@@ -56,9 +66,15 @@ impl App {
             network,
             relay: Relay::default(),
             fleet: crate::fleet::Fleet::default(),
+            opened,
+            serving: AtomicBool::new(false),
             public,
         }))
     }
+    pub(crate) fn mark_serving(&self) {
+        self.serving.store(true, Ordering::Relaxed);
+    }
+
     pub fn local(&self, id: &str) -> bool {
         id.is_empty() || id == self.core.node.id
     }
@@ -94,6 +110,11 @@ impl App {
             if snapshot {
                 if result["node"]["id"] != target {
                     return Err(Fault::new("identity_mismatch", "Node identity has changed"));
+                }
+                // Never proxy a peer's unvalidated operational metadata to
+                // the console, including on a direct snapshot request.
+                if let Some(view) = result.get_mut("service") {
+                    *view = crate::fleet::service::checked(&target, view).unwrap_or(Value::Null);
                 }
                 result["nodes"] = json!(self.network.nodes());
             }
@@ -137,6 +158,16 @@ impl App {
                 crate::worker::advertise(self, &mut snapshot).await;
                 if from == Origin::Remote {
                     snapshot.retain_public();
+                }
+                // An incoming remote snapshot reaches this branch only on a
+                // node and only from its authenticated hub (see Handler).
+                if from != Origin::Remote || self.core.node.role == Role::Node {
+                    snapshot.service = Some(crate::fleet::service::current(
+                        self.core.store().home(),
+                        &self.core.node.id,
+                        self.serving.load(Ordering::Relaxed),
+                        self.opened.elapsed().as_secs(),
+                    ));
                 }
                 Ok(json!(snapshot))
             }

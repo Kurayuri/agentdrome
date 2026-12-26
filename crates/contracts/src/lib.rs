@@ -253,6 +253,9 @@ pub struct Snapshot {
     /// Set by the serving application. Older hosts do not publish a version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_version: Option<String>,
+    /// Host-projected service health. A missing value means not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires_transfer: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -269,6 +272,8 @@ impl Snapshot {
     /// Discovery metadata must use the same visibility as the operations
     /// themselves, including references to them in bindings and groups.
     pub fn retain_public(&mut self) {
+        // Operational history requires an explicit, authorized host read.
+        self.service = None;
         self.requires_transfer.clear();
         self.suites.clear();
         let public = self

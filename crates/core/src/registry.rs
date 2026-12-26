@@ -457,6 +457,7 @@ impl Registry {
     pub fn snapshot(&self, node: Node, nodes: Vec<Node>) -> Snapshot {
         Snapshot {
             host_version: None,
+            service: None,
             requires_transfer: self
                 .config
                 .bindings
