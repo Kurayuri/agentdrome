@@ -1,5 +1,6 @@
 //! Forward one request with backpressure. Error bodies are inspected locally
 //! within a separate budget, and never enter a public frame.
+mod rejection;
 use super::meter::Meter;
 use agentdrome_plugin_sdk::Context;
 use anyhow::{Result, bail};
@@ -46,9 +47,11 @@ async fn reject(
     mut response: Response,
     meter: Option<Meter>,
     stream: bool,
-) -> Result<()> {
+    allow_retry: bool,
+) -> Result<Value> {
     let status = response.status();
     let code = status.as_u16();
+    let mut rejected = false;
     if let Some(mut m) = meter {
         // A disconnect while inspecting the error must still count as a
         // rejection, even if we never see a usable response body.
@@ -58,9 +61,13 @@ async fn reject(
             && let Ok(Some(body)) =
                 tokio::time::timeout(ERROR_DEADLINE, error_body(&mut response)).await
         {
+            rejected = allow_retry && code == 429 && !stream && rejection::explicit(&body);
             m.append(&body, stream);
         }
         ctx.emit(json!({"observation":m.finish(code,stream)}))?;
+    }
+    if rejected {
+        return Ok(json!({"status":code,"disposition":"rejected"}));
     }
     let public_status = if status.is_client_error() || status.is_server_error() {
         code
@@ -68,19 +75,26 @@ async fn reject(
         502
     };
     ctx.emit(json!({"status":public_status,"sse":false}))?;
-    ctx.emit(json!({"chunk":STANDARD.encode(REJECTION)}))
+    ctx.emit(json!({"chunk":STANDARD.encode(REJECTION)}))?;
+    Ok(json!({"status":public_status}))
 }
 
 pub(super) async fn forward(
     ctx: &Context,
     upstream: RequestBuilder,
     mut meter: Option<Meter>,
+    allow_retry: bool,
 ) -> Result<Value> {
     let mut response = match upstream.send().await {
         Ok(response) => response,
-        Err(_) => {
+        Err(error) => {
             if let Some(m) = meter {
                 ctx.emit(json!({"observation":m.failed(None)}))?;
+            }
+            // The local client has no redirects, proxies or transport
+            // retries. Timeout and post-connect I/O errors remain unknown.
+            if allow_retry && error.is_connect() && !error.is_timeout() {
+                return Ok(json!({"status":502,"disposition":"unsubmitted"}));
             }
             bail!("upstream request failed");
         }
@@ -89,8 +103,7 @@ pub(super) async fn forward(
     let code = status.as_u16();
     let stream = media_type(&response).eq_ignore_ascii_case("text/event-stream");
     if !status.is_success() {
-        reject(ctx, response, meter, stream).await?;
-        return Ok(json!({"status":code}));
+        return reject(ctx, response, meter, stream, allow_retry).await;
     }
     if let Some(m) = &meter {
         ctx.emit(json!({"pending_observation":m.provisional(Some(code))}))?;

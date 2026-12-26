@@ -19,6 +19,8 @@ struct Request {
     provider_id: String,
     revision: u64,
     generation: Option<String>,
+    #[serde(default)]
+    allow_retry: bool,
     method: String,
     path: String,
     sse: bool,
@@ -65,7 +67,7 @@ fn wire(call: &Call, req: &Request) -> Result<&'static str> {
     );
     if call.capability == "gateway.forward" {
         ensure!(
-            call.role == Role::Hub && req.generation.is_none(),
+            call.role == Role::Hub && req.generation.is_none() && !req.allow_retry,
             "requires a hub"
         );
         return match call.app.as_str() {
@@ -128,7 +130,10 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     };
     let mut access = json!({"id":req.provider_id,"revision":req.revision});
     let local = if let Some(generation) = &req.generation {
-        let route = ctx.call("proxy.resolve", json!({"generation":generation}))?;
+        let route = ctx.call(
+            "proxy.resolve",
+            json!({"generation":generation, "provider_id":req.provider_id}),
+        )?;
         ensure!(
             route["provider_id"] == req.provider_id
                 && route["provider_revision"] == req.revision
@@ -210,7 +215,12 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(response::forward(ctx, upstream, meter))
+        .block_on(response::forward(
+            ctx,
+            upstream,
+            meter,
+            local && req.allow_retry,
+        ))
 }
 
 #[cfg(test)]
