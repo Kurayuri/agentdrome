@@ -196,6 +196,58 @@ it('uses complete pages and never treats stale success metrics as a current low 
   expect(read).toHaveBeenCalledTimes(2)
 })
 
+it('checks resets again when enabling another alert on an existing status subscription', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+  const { read, user } = setup({ role: 'node' })
+  const low = { ...sample, metrics: [{ label: 'weekly', percent: 95, reset_at: now + 1 }] }
+  read.mockResolvedValueOnce({ items: [low], total: 1, has_more: false })
+  await user.click(screen.getByLabelText('授权过期'))
+  await waitFor(() => expect(localStorage.getItem('agentdrome.notifications.v1.local.auth')).toBeTruthy())
+  clock.mockReturnValue((now + 2) * 1000)
+  await user.click(screen.getByLabelText('低额度'))
+  await waitFor(() => expect(localStorage.getItem('agentdrome.notifications.v1.local.quota')).toBeTruthy())
+  expect(sent).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('reads again before alerting when the local ledger capability returns', async () => {
+  Desktop.permission = 'granted'
+  save(self.id, { expired: true })
+  const { client, read, snapshot } = setup({ role: 'node' })
+  await waitFor(() => expect(localStorage.getItem('agentdrome.notifications.v1.local.auth')).toBeTruthy())
+  const subscription = client.getQueryCache().find({ queryKey: ['notifications', self.id, 'mock', 'quota'] })
+  act(() => {
+    client.setQueryData(['snapshot'], { ...snapshot, plugins: [] })
+  })
+  await waitFor(() => expect(subscription?.getObserversCount()).toBe(0))
+  read.mockResolvedValueOnce({ items: [], total: 0, has_more: false })
+  act(() => save(self.id, { low: true }))
+  await act(async () => {
+    client.setQueryData(['snapshot'], snapshot)
+  })
+  await waitFor(() => expect(localStorage.getItem('agentdrome.notifications.v1.local.quota')).toBeTruthy())
+  expect(sent).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('rechecks cached expired grants and failed jobs before sending a newly enabled alert', async () => {
+  const { client, read, local, user } = setup({ quota: 'write' })
+  client.setQueryData(['read', self.id, 'mock', 'account.topology', '', 'default', {}], {
+    accounts: [grant],
+  })
+  client.setQueryData(['local', self.id, 'jobs'], { latest: [failed], history: [] })
+  read.mockResolvedValueOnce({ accounts: [] })
+  local.mockResolvedValueOnce({ status: 'ok', result: { latest: [], history: [] } })
+  await user.click(screen.getByLabelText('授权过期'))
+  await user.click(screen.getByLabelText('采集失败'))
+  for (const key of ['grants', 'jobs']) {
+    await waitFor(() => expect(localStorage.getItem('agentdrome.notifications.v1.local.' + key)).toBeTruthy())
+  }
+  expect(sent).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(local).toHaveBeenCalledTimes(1)
+})
+
 it('suppresses duplicate notifications after reload and re-arms on recovery', async () => {
   Desktop.permission = 'granted'
   save('local', { offline: true })
@@ -364,6 +416,35 @@ it('treats unknown data as inconclusive and ignores past resets, other nodes and
     now,
   )
   expect([...shared.low.values()]).toEqual([false])
+})
+
+it('keeps auth evidence per binding even if another login sharing a pool succeeds later', () => {
+  const expired: Sample = {
+    ...sample,
+    at: now - 10,
+    status: 'auth_expired',
+    target_v2: { ...sample.target_v2, id: 'native:current', revision: 'old' },
+    metrics: [],
+    last_success_at: undefined,
+  }
+  const checks = quotaConditions([sample, expired], self.id, 20, now)
+  expect([...checks.expired.values()].sort()).toEqual([false, true])
+  expect([...checks.low.values()]).toEqual([true])
+})
+
+it('compares successful sample times across a pool without alerting on a failed row’s old metrics', () => {
+  const failure: Sample = {
+    ...sample,
+    status: 'timeout',
+    target_v2: { ...sample.target_v2, id: 'native:current', revision: 'old' },
+    last_success_at: now - 10,
+  }
+  const low = { ...sample, at: now - 5, last_success_at: now - 5 }
+  for (const rows of [[low, failure], [failure, low]]) {
+    expect([...quotaConditions(rows, self.id, 20, now).low.values()]).toEqual([true])
+  }
+  const later = { ...failure, last_success_at: now - 1 }
+  expect([...quotaConditions([low, later], self.id, 20, now).low.values()]).toEqual([null])
 })
 
 it('de-duplicates all channels across tabs, suppresses repeats through uncertain states and re-arms', async () => {

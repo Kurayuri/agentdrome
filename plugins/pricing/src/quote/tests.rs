@@ -111,7 +111,7 @@ fn aggregate_turn_cannot_establish_per_call_context() {
     assert_eq!(q.reason.as_deref(), Some("aggregate_context_unknown"));
     assert!(q.rates.is_none() && q.components.is_none());
     assert_eq!(q.version, book.version);
-    assert!(q.version.starts_with("litellm:3:"));
+    assert!(q.version.starts_with("litellm:4:"));
 
     let mut flat = row.clone();
     flat.input -= 1;
@@ -127,7 +127,7 @@ fn aggregate_turn_cannot_establish_per_call_context() {
     // historic estimate and the complete, verifiable quote remain frozen.
     let mut prior = proxy;
     prior.source = row.source.clone();
-    prior.quote.as_mut().unwrap().version = book.version.replacen(":3:", ":2:", 1);
+    prior.quote.as_mut().unwrap().version = book.version.replacen(":4:", ":2:", 1);
     let original = prior.clone();
     book.quote(&mut prior).unwrap();
     assert_eq!(prior, original);
@@ -138,6 +138,94 @@ fn aggregate_turn_cannot_establish_per_call_context() {
     book.quote(&mut row).unwrap();
     assert_eq!(row.cost_usd.as_deref(), Some("0.015"));
     assert!(row.quote.is_none());
+}
+
+#[test]
+fn aggregate_context_depends_only_on_changes_to_metered_components() {
+    let schedule = json!({
+        "test":{
+            "litellm_provider":"local",
+            "input_cost_per_token":"1e-6","output_cost_per_token":"2e-6",
+            "cache_read_input_token_cost":"1e-6",
+            "input_cost_per_token_above_1k_tokens":"1e-6",
+            "output_cost_per_token_above_1k_tokens":"3e-6",
+            "cache_read_input_token_cost_above_2k_tokens":"2e-6",
+            "cache_read_input_token_cost_above_3k_tokens":"1e-6"
+        }
+    });
+    let book = Book::new(
+        Policy::Strict,
+        Catalog::new(),
+        Settings::default(),
+        Some(Directory::new(schedule, Origin::Inline).unwrap()),
+    )
+    .unwrap();
+    for (input, output, cache, expected) in [
+        (2000, 0, 0, Some("0.002")),
+        (2000, 1, 0, None),
+        (1000, 0, 1000, Some("0.002")),
+        (1000, 0, 1001, None),
+        // The cache rate changes and returns to the starting value.
+        (3000, 0, 1, None),
+        (3001, 0, 0, Some("0.003001")),
+    ] {
+        let mut row = usage();
+        row.app = "grokbuild".into();
+        row.source = "grok_session".into();
+        row.input = input;
+        row.output = output;
+        row.cache_read = cache;
+        let mut original = row.clone();
+        book.quote(&mut row).unwrap();
+        original.accept_quote(row.clone()).unwrap();
+        assert_eq!(
+            row.cost_usd.as_deref(),
+            expected,
+            "{input}/{output}/{cache}"
+        );
+        let q = row.quote.unwrap();
+        if expected.is_none() {
+            assert_eq!(q.reason.as_deref(), Some("aggregate_context_unknown"));
+        } else {
+            assert!(q.rule.as_deref().unwrap().contains("group_linear"));
+            assert_eq!(q.rates.unwrap().output, None);
+        }
+    }
+}
+
+#[test]
+fn zero_short_rates_cannot_imply_a_tier_ratio_for_long_context() {
+    let schedule = json!({
+        "test":{
+            "litellm_provider":"local",
+            "input_cost_per_token":0,"output_cost_per_token":"1e-6",
+            "input_cost_per_token_priority":0,
+            "input_cost_per_token_above_1k_tokens":"4e-6",
+            "input_cost_per_token_above_2k_tokens_priority":0
+        }
+    });
+    let book = Book::new(
+        Policy::Strict,
+        Catalog::new(),
+        Settings::default(),
+        Some(Directory::new(schedule, Origin::Inline).unwrap()),
+    )
+    .unwrap();
+    for (input, expected) in [(1000, Some("0")), (2000, None), (2001, Some("0"))] {
+        let mut row = usage();
+        row.tier = Some("priority".into());
+        row.cache_read = 0;
+        row.output = 0;
+        row.input = input;
+        book.quote(&mut row).unwrap();
+        assert_eq!(row.cost_usd.as_deref(), expected);
+        if expected.is_none() {
+            assert_eq!(
+                row.quote.unwrap().reason.as_deref(),
+                Some("component_unpriced")
+            );
+        }
+    }
 }
 
 #[test]

@@ -12,6 +12,30 @@ CREATE TABLE IF NOT EXISTS quarantine(
 );
 CREATE INDEX IF NOT EXISTS unresolved ON quarantine(node,app,id);";
 
+/// Only a verified replay against a *newer* local reading can retire an
+/// isolated draft. An equal revision may be our own write after a lost
+/// receipt. A local retention marker conveys no delivery information.
+fn superseding_snapshot(batch: &Value, call: &mut Invoke<'_>) -> Result<Option<String>> {
+    let review = call("telemetry.compare", batch.clone())?;
+    if review["higher_revisions"] == 0 {
+        return Ok(None);
+    }
+    ensure!(
+        review["higher_revisions"] == 1
+            && review["native_matches"] == 1
+            && review["replayed"] == json!([0])
+            && review["unchanged"] == 1
+            && review["new"] == 0
+            && review["conflicts"] == 0,
+        "invalid comparison of isolated usage"
+    );
+    let snapshot = review["snapshot"]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .context("missing comparison stamp")?;
+    Ok(Some(snapshot.to_owned()))
+}
+
 pub(super) fn split(
     db: &Connection,
     node: &str,
@@ -128,12 +152,27 @@ impl Queue {
             )
             .context("conflict not found")?;
         let batch: Value = serde_json::from_str(&body)?;
-        let preview = json!({"id":id,"digest":digest,"lane":lane,"original":batch,
-        "message":if hub.is_some() {
+        let mut preview = json!({"id":id,"digest":digest,"lane":lane,"original":batch});
+        let superseded =
+            if lane == "usage" && hub.is_some() && self.comparison != Comparison::Legacy {
+                ensure!(
+                    self.comparison == Comparison::Available,
+                    "usage_compare_unavailable"
+                );
+                superseding_snapshot(&batch, call)?
+            } else {
+                None
+            };
+        let message = if let Some(snapshot) = &superseded {
+            preview["superseded"] = json!(true);
+            preview["ledger_snapshot"] = json!(snapshot);
+            "本机已有更高修订。确认后仅移除被取代的隔离草稿。本次不会向中心发送草稿或更高修订，未核实中心是否收到过此事件。"
+        } else if hub.is_some() {
             "只重试原始记录的本机入账。确认后按原配对关系继续补传，不再次扫描或查询配额。"
         } else {
             "仅重试原始记录的本机入账。不会向中心补传，也不再次扫描或查询配额。"
-        }});
+        };
+        preview["message"] = json!(message);
         if req.phase == Phase::Preview {
             return Ok(preview);
         }
@@ -147,6 +186,12 @@ impl Queue {
             "upgrade local ledger"
         );
         check_ack(&ack, 1)?;
+        if superseded.is_some() {
+            ensure!(
+                ack["duplicates"] == 1 && ack.get("retired").is_none_or(|n| n == 0),
+                "expected a duplicate of the superseding measurement"
+            );
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -155,13 +200,19 @@ impl Queue {
             params![self.node, self.app, id, digest],
         )?;
         ensure!(removed == 1, "conflict already processed");
-        if let Some(binding) = hub {
+        if let Some(binding) = hub.filter(|_| superseded.is_none()) {
             tx.execute(
                 "INSERT INTO outbox(node,app,lane,body,hub_id) VALUES(?1,?2,?3,?4,?5)",
                 params![self.node, self.app, lane, body, binding],
             )?;
         }
         tx.commit()?;
+        if superseded.is_some() {
+            return Ok(
+                json!({"id":id,"status":"ok","superseded":true,"queued":false,
+                "message":"已移除被本机更高修订取代的隔离草稿。本次未向中心发送任何修订，未核实中心是否收到过此事件。"}),
+            );
+        }
         Ok(json!({"id":id,"status":"ok"}))
     }
 }
