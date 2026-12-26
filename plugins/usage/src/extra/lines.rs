@@ -2,7 +2,7 @@
 //! opt-in fields. Do not persist the surrounding message or error details.
 use super::{cache::Sink, count, event, files, key, model};
 use agentdrome_metrics::{Usage, observed};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use chrono::DateTime;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -10,11 +10,6 @@ use std::path::Path;
 
 pub fn parse(app: &str, path: &Path, sink: &mut Sink<'_>) -> Result<()> {
     let mut pi_header = false;
-    let session = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|s| s.to_str())
-        .and_then(key);
     let complete = files::lines(path, |v| {
         match app {
             "claude" if v["type"] == "assistant" => {
@@ -50,29 +45,6 @@ pub fn parse(app: &str, path: &Path, sink: &mut Sink<'_>) -> Result<()> {
                 // their sessionFile references or bill an aggregate as a call.
                 sink.deferred = true;
             }
-            "grokbuild" if v["method"] == "_x.ai/session/update" => {
-                let update = &v["params"]["update"];
-                if update["sessionUpdate"] == "turn_completed" {
-                    let session = session.context("invalid Grok session")?;
-                    let prompt = update["prompt_id"].as_str().and_then(key);
-                    let usage = &update["usage"];
-                    if let Some(models) = usage["modelUsage"].as_object().filter(|m| !m.is_empty())
-                    {
-                        for (name, data) in models {
-                            let at = timestamp(&v["timestamp"]);
-                            sink.emit(
-                                grok(session, prompt, name, data, at),
-                                0,
-                                at.unwrap_or_default(),
-                            )?;
-                        }
-                    } else {
-                        // A top-level fallback could become a second row
-                        // when per-model data arrives later.
-                        sink.deferred = true;
-                    }
-                }
-            }
             _ => (),
         }
         Ok(())
@@ -84,7 +56,7 @@ pub fn parse(app: &str, path: &Path, sink: &mut Sink<'_>) -> Result<()> {
 }
 
 // Numeric timestamps in Pi and Grok logs are epoch seconds or milliseconds.
-fn timestamp(value: &Value) -> Option<i64> {
+pub(super) fn timestamp(value: &Value) -> Option<i64> {
     match value.as_i64() {
         Some(n) if n > 100_000_000_000 => Some(n),
         Some(n) => n.checked_mul(1000),
@@ -177,39 +149,5 @@ fn pi(v: &Value, kind: &str) -> Option<Usage> {
         );
         row.success_count = Some(0);
     }
-    Some(row)
-}
-
-fn grok(
-    session: &str,
-    prompt: Option<&str>,
-    name: &str,
-    u: &Value,
-    stamp: Option<i64>,
-) -> Option<Usage> {
-    // One completed prompt's total per model, not a delta or one request
-    // per loop. Reasoning is already part of output. No cache creation
-    // dimension exists in this format.
-    let name = model(name)?;
-    let id = format!("grok_session:{session}:{}:{name}", prompt?);
-    let cached = count(&u["cachedReadTokens"])?;
-    let fresh = count(&u["inputTokens"])?.checked_sub(cached)?;
-    let output = count(&u["outputTokens"])?;
-    if u.get("cachedWriteTokens")
-        .is_some_and(|n| n.as_u64() != Some(0))
-        || u.get("reasoningTokens")
-            .is_some_and(|n| !matches!(count(n),Some(r) if r <= output))
-    {
-        return None;
-    }
-    let mut row = event(
-        "grokbuild",
-        id,
-        stamp? / 1000,
-        [fresh, output, cached, 0],
-        Some(&name),
-    )?;
-    row.provider = "_grok_session".into();
-    row.source = "grok_session".into();
     Some(row)
 }

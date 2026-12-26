@@ -1,6 +1,6 @@
 //! Persist only whitelisted measurements. Keep a disk-backed index of copies
 //! instead of retaining all files, messages or duplicate groups in RAM.
-use super::{files, gemini, lines, opencode};
+use super::{files, gemini, grok, lines, opencode};
 use crate::journal;
 use agentdrome_metrics::Usage;
 use anyhow::{Result, ensure};
@@ -13,7 +13,7 @@ use std::{
 
 pub(super) struct Sink<'a> {
     pub db: &'a Connection,
-    file: &'a str,
+    pub(super) file: &'a str,
     pub deferred: bool,
 }
 
@@ -83,6 +83,7 @@ fn load(db: &Connection, app: &str, path: &Path) -> Result<()> {
         };
         match app {
             "gemini" => gemini::parse(path, &mut sink)?,
+            "grokbuild" => grok::parse(path, &mut sink)?,
             "opencode" => opencode::parse(path, &mut sink)?,
             _ => lines::parse(app, path, &mut sink)?,
         }
@@ -168,7 +169,7 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM extra_pending)", [], |r| {
         r.get(0)
     })? {
-        merge(&tx)?;
+        merge(&tx, app)?;
     }
     deferred += tx.query_row(
         "SELECT (SELECT count(*) FROM extra_files WHERE deferred=1) +
@@ -181,7 +182,10 @@ pub fn refresh(db: &mut Connection, app: &str, home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn merge(db: &Connection) -> Result<()> {
+fn merge(db: &Connection, app: &str) -> Result<()> {
+    if app == "grokbuild" {
+        grok::expand(db)?;
+    }
     // Rank by native evidence first. A newer DB row or completed message
     // disappearing does not authorize a rollback to an old archived copy.
     db.execute_batch(
@@ -195,8 +199,13 @@ fn merge(db: &Connection) -> Result<()> {
                      WHERE b.id=a.id AND (b.priority,b.updated)>(a.priority,a.updated))
             AND NOT EXISTS (SELECT 1 FROM extra_order o
                      WHERE o.id=a.id AND (o.priority,o.updated)>(a.priority,a.updated))
-          GROUP BY a.id;
-         INSERT INTO extra_conflicts SELECT id FROM winners WHERE conflict;
+          GROUP BY a.id;",
+    )?;
+    if app == "grokbuild" {
+        grok::reconcile(db)?;
+    }
+    db.execute_batch(
+        "INSERT INTO extra_conflicts SELECT id FROM winners WHERE conflict;
          INSERT OR REPLACE INTO extra_order SELECT id,priority,updated FROM winners WHERE NOT conflict;
          DELETE FROM extra_pending;"
     )?;

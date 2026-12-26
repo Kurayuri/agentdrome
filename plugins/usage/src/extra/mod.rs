@@ -3,6 +3,7 @@
 mod cache;
 mod files;
 mod gemini;
+mod grok;
 mod lines;
 mod opencode;
 

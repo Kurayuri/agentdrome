@@ -1,3 +1,5 @@
+mod replay;
+
 use super::*;
 use rusqlite::{Connection, params};
 use std::{collections::HashSet, fs};
