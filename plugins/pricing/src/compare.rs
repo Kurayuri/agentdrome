@@ -1,7 +1,7 @@
 //! A simulation is deliberately separate from pricing.quote. Copies of
 //! historical rows can be recalculated, but no amount is written back.
 use crate::{Policy, catalog::Catalog, directory::Source, quote::Book};
-use agentdrome_metrics::{CostKind, Usage};
+use agentdrome_metrics::{CostKind, Usage, money};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,10 +47,12 @@ pub fn run(dir: &Path, policy: Policy, input: &Value) -> Result<Value> {
             let kind = std::mem::take(&mut row.cost_kind);
             row.quote = None;
             book.quote(&mut row)?;
-            if kind != CostKind::Unknown || before != row.cost_usd {
+            let changed = before.as_deref().map(money).transpose()?
+                != row.cost_usd.as_deref().map(money).transpose()?;
+            if kind != CostKind::Unknown || changed {
                 differences.push(
                     json!({"node":node,"id":row.id,"before":before,"before_kind":kind,
-                    "after":row.cost_usd,"changed":before!=row.cost_usd}),
+                    "after":row.cost_usd,"changed":changed}),
                 );
             }
         }

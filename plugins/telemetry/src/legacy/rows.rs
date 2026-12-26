@@ -3,7 +3,7 @@ use crate::ledger::{Entry, Metric};
 use agentdrome_metrics::{CostKind, Metric as Window, Observation, Usage};
 use anyhow::{Context, Result, ensure};
 use chrono::{FixedOffset, Local, NaiveDate, TimeZone};
-use rusqlite::Row;
+use rusqlite::{Row, types::ValueRef};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Imported {
@@ -54,6 +54,62 @@ fn optional(row: &Row<'_>, name: &str) -> Result<Option<String>> {
     Ok(row
         .get::<_, Option<String>>(name)?
         .filter(|s| !s.trim().is_empty()))
+}
+
+// SQLite CAST(REAL AS TEXT) can drop significant digits and emit exponents.
+// Use the shortest round-trip decimal of the stored REAL. Keep ordinary TEXT
+// spellings byte-for-byte so importing an existing snapshot stays idempotent.
+fn amount(row: &Row<'_>, name: &str) -> Result<Option<String>> {
+    let value = match row.get_ref(name)? {
+        ValueRef::Null => return Ok(None),
+        ValueRef::Integer(n) => n.to_string(),
+        ValueRef::Real(n) => serde_json::Number::from_f64(n)
+            .context("non-finite legacy amount")?
+            .to_string(),
+        ValueRef::Text(bytes) => {
+            let raw = std::str::from_utf8(bytes)?;
+            if raw.trim().is_empty() {
+                return Ok(None);
+            }
+            raw.to_owned()
+        }
+        ValueRef::Blob(_) => anyhow::bail!("invalid legacy amount type"),
+    };
+    let Some((base, exponent)) = value.split_once(['e', 'E']) else {
+        return Ok(Some(value));
+    };
+    // Expand scientific notation without a float conversion. Bound the
+    // decimal point before padding, even for exponents like 1e2147483647.
+    let base = base.strip_prefix('+').unwrap_or(base);
+    let (whole, fraction) = base.split_once('.').unwrap_or((base, ""));
+    let digits = format!("{whole}{fraction}");
+    ensure!(
+        !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()),
+        "invalid legacy decimal"
+    );
+    let power = exponent.parse::<i32>()?;
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Ok(Some("0".to_owned()));
+    }
+    let point = whole.len() as i64 + i64::from(power) - (digits.len() - trimmed.len()) as i64;
+    let significant = trimmed.trim_end_matches('0');
+    ensure!(
+        point <= 29 && significant.len() as i64 - point <= 18,
+        "legacy decimal out of range"
+    );
+    let plain = if point <= 0 {
+        format!("0.{}{significant}", "0".repeat((-point) as usize))
+    } else if point as usize >= significant.len() {
+        format!(
+            "{significant}{}",
+            "0".repeat(point as usize - significant.len())
+        )
+    } else {
+        let (left, right) = significant.split_at(point as usize);
+        format!("{left}.{right}")
+    };
+    Ok(Some(plain))
 }
 
 fn fresh(app: &str, semantics: i64, input: u64, read: u64, write: u64) -> Result<u64> {
@@ -117,8 +173,6 @@ pub(super) fn usage(
         .map(|col| {
             if !found.contains(col) {
                 format!("NULL AS {col}")
-            } else if matches!(col, "avg_latency_ms" | "total_cost_usd") {
-                format!("CAST({col} AS TEXT) AS {col}")
             } else {
                 col.to_owned()
             }
@@ -187,7 +241,7 @@ pub(super) fn usage(
             cache_read,
             cache_write,
         )?;
-        let cost_usd = optional(row, "total_cost_usd")?;
+        let cost_usd = amount(row, "total_cost_usd")?;
         let cost_kind = if cost_usd.is_some() {
             CostKind::Recorded
         } else {
@@ -217,7 +271,7 @@ pub(super) fn usage(
             revision: 0,
             request_model,
             pricing_model,
-            avg_latency_ms: optional(row, "avg_latency_ms")?,
+            avg_latency_ms: amount(row, "avg_latency_ms")?,
             metadata: None,
             quote: None,
             success_count: row.get("success_count")?,

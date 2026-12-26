@@ -1,6 +1,6 @@
 //! Normalize LiteLLM text prices to the same per-million convention as local
 //! overrides. Ignore unrelated capabilities, media and cache-duration prices.
-use agentdrome_metrics::text;
+use agentdrome_metrics::{exact_product as product, text};
 use anyhow::{Context, Result, ensure};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -46,18 +46,6 @@ fn decimal(value: &Value) -> Result<Decimal> {
     };
     ensure!(value >= Decimal::ZERO, "negative LiteLLM rate");
     Ok(value.normalize())
-}
-
-pub fn product(a: Decimal, b: Decimal) -> Option<Decimal> {
-    let amount = a.checked_mul(b)?;
-    // rust_decimal may round instead of overflowing at its precision limit.
-    if !a.is_zero()
-        && !b.is_zero()
-        && (amount.checked_div(a) != Some(b) || amount.checked_div(b) != Some(a))
-    {
-        return None;
-    }
-    Some(amount.normalize())
 }
 
 fn rate_field(name: &str) -> Option<(usize, &str, u64)> {

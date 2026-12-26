@@ -2,7 +2,7 @@
 //! Canonical entries retain displaced observations for reconciliation.
 //! The reporting view is the only input to history and totals.
 mod identity;
-use agentdrome_metrics::{Observation, Usage, text};
+use agentdrome_metrics::{Observation, Usage, UsageMetadata, text};
 use anyhow::{Result, ensure};
 pub use identity::{public_id, stored_id};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -132,6 +132,28 @@ pub fn same_measurement(a: &Usage, b: &Usage) -> bool {
             == (b.input, b.output, b.cache_read, b.cache_write)
 }
 
+/// A rebuilt scanner can have a different view of the same session's
+/// location. A newer counter revision must not transfer its ownership.
+/// Conflicting corrections keep their original quotation in quarantine.
+fn preserves_origin(before: &Usage, after: &Usage) -> bool {
+    if before.provider != after.provider || before.source != after.source {
+        return false;
+    }
+    let Some(old) = &before.metadata else {
+        // v1 did not carry a profile binding.
+        return true;
+    };
+    let unknown = UsageMetadata::default();
+    let new = after.metadata.as_ref().unwrap_or(&unknown);
+    old.evidence == new.evidence
+        && old.source_ref == new.source_ref
+        && old.instance == new.instance
+        && old.account_ref == new.account_ref
+        && old.provider_ref == new.provider_ref
+        && old.config_revision == new.config_revision
+        && old.provider_revision == new.provider_revision
+}
+
 /// An exact key lookup shared by ingestion and the pre-commit review.
 pub fn lookup(db: &Connection, key: (&str, &str, &str, &str)) -> Result<Option<Entry>> {
     let body: Option<String> = db
@@ -202,7 +224,7 @@ impl Report {
             // A different measurement at an old revision needs review.
             let newer = match (&prior.metric, &row.metric) {
                 (Metric::Usage(a), Metric::Usage(b)) if prior.rank == 0 && row.rank == 0 => {
-                    b.revision > a.revision
+                    b.revision > a.revision && preserves_origin(a, b)
                 }
                 _ => row.rank > prior.rank,
             };

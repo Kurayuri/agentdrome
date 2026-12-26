@@ -130,6 +130,22 @@ def decimal_amount(value):
     return number
 
 
+def check_charges(item, quote, fields):
+    parts = {k: decimal_amount(quote["components"][k]) for k in fields}
+    require(sum(parts.values()) == Decimal(item["cost_usd"]))
+    if "rates" not in quote:
+        return
+    tier = decimal_amount(quote["tier_multiplier"])
+    provider = decimal_amount(quote["provider_multiplier"])
+    for field, amount in parts.items():
+        count = item[field]
+        if not count:
+            require(amount == 0)
+            continue
+        rate = decimal_amount(quote["rates"][field])
+        require(count * rate * tier * provider / 1_000_000 == amount)
+
+
 def validate_extensions(item, kind):
     if kind == "quota":
         if "target_v2" in item:
@@ -179,7 +195,7 @@ def validate_extensions(item, kind):
             require("reason" in q and "components" not in q)
         else:
             require("reason" not in q and q["components"].keys() == fields)
-            require(sum(map(decimal_amount, q["components"].values())) == Decimal(item["cost_usd"]))
+            check_charges(item, q, fields)
 
 
 def normalize(kind, item, rank=0):
@@ -279,6 +295,18 @@ def replayed(old, item):
         before[k] == item[k] for k in fields)
 
 
+def preserves_origin(before, after):
+    if before["provider"] != after["provider"] or before["source"] != after["source"]:
+        return False
+    if "metadata_v2" not in before:
+        return True
+    old = before["metadata_v2"]
+    new = after.get("metadata_v2", {})
+    fields = ("source_ref", "instance", "account_ref", "provider_ref", "config_revision", "provider_revision")
+    return old["evidence"] == new.get("evidence", "unknown") and all(
+        old.get(k) == new.get(k) for k in fields)
+
+
 def compare(state, node, app, data):
     require(app)
     stored = unique_index(r for r in state["rows"]
@@ -330,7 +358,8 @@ def ingest(state, node, app, data, is_hub):
                 stored[key_] = row
             elif old["metric"] == row["metric"] or (kind == "usage" and replayed(old, item)):
                 result["duplicates"] += 1
-            elif kind == "usage" and old["rank"] == 0 and item["revision"] > metric(old)["revision"]:
+            elif (kind == "usage" and old["rank"] == 0 and item["revision"] > metric(old)["revision"]
+                  and preserves_origin(metric(old), item)):
                 result["updated"] += 1
                 item["id"] = metric(old)["id"]
                 stored[key_] = row

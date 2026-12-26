@@ -4,7 +4,7 @@ use crate::{
     Policy,
     catalog::{self, Catalog},
     directory::Directory,
-    litellm::{Model, Selection, Units, product},
+    litellm::{Model, Selection},
     settings::Settings,
     storage,
 };
@@ -59,44 +59,6 @@ fn observed_tier(row: &Usage) -> (Option<&str>, Option<&str>) {
         return (Some(tier), Some("request"));
     }
     (row.tier.as_deref(), row.tier_source.as_deref())
-}
-
-fn charge(
-    units: Units,
-    counts: [u64; 4],
-    tier: Decimal,
-    provider: Decimal,
-) -> Option<(Components, String)> {
-    let mut amounts = [Decimal::ZERO; 4];
-    let mut sum = Decimal::ZERO;
-    let million = Decimal::from(1_000_000);
-    for (i, count) in counts.into_iter().enumerate() {
-        if count == 0 {
-            continue;
-        }
-        let n = product(units[i]?, Decimal::from(count))?;
-        let price = product(product(n, tier)?, provider)?;
-        let usd = price.checked_div(million)?.normalize();
-        if usd.scale() > 18 || product(usd, million)? != price {
-            return None;
-        }
-        let next = sum.checked_add(usd)?;
-        if next.checked_sub(usd)? != sum || next.checked_sub(sum)? != usd {
-            return None;
-        }
-        sum = next;
-        amounts[i] = usd;
-    }
-    let [input, output, cache_read, cache_write] = amounts.map(|n| n.to_string());
-    Some((
-        Components {
-            input,
-            output,
-            cache_read,
-            cache_write,
-        },
-        sum.normalize().to_string(),
-    ))
 }
 
 impl Book {
@@ -341,13 +303,9 @@ impl Book {
         if !tariff.covers(counts) {
             return Err("component_unpriced");
         }
-        let (parts, total) = charge(
-            tariff.selection.rates,
-            counts,
-            tariff.factor,
-            provider_factor,
-        )
-        .ok_or("amount_unrepresentable")?;
+        let (parts, total) =
+            Components::charge(row, tariff.selection.rates, tariff.factor, provider_factor)
+                .ok_or("amount_unrepresentable")?;
         quote.components = Some(parts);
         Ok(total)
     }

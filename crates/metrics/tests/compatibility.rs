@@ -72,3 +72,30 @@ fn quote_can_neither_change_measurements_nor_lose_precision() {
     priced.quote = None;
     assert!(row.accept_quote(priced).is_err());
 }
+
+#[test]
+fn supplied_rates_are_bound_to_each_counter_and_both_multipliers() {
+    let mut valid = frozen()["usage"].clone();
+    valid["quote_v2"] = json!({"catalog":"test", "version":"v2", "model":"demo",
+        "tier_multiplier":"0.5", "provider_multiplier":"2",
+        "rates":{"input":"1", "output":"1.00", "cache_read":"0.5"},
+        "components":{"input":"0.0000070","output":"0.000004","cache_read":"0.000001","cache_write":"0.00"}});
+    let check = |row: Value| serde_json::from_value::<Usage>(row).unwrap().validate();
+    check(valid.clone()).unwrap();
+    for (field, value) in [
+        ("/quote_v2/rates/input", json!("200")),
+        ("/quote_v2/rates/cache_read", Value::Null),
+        ("/quote_v2/tier_multiplier", json!("1")),
+        ("/quote_v2/provider_multiplier", json!("0.5")),
+        ("/input", json!(8)),
+        ("/cache_write", json!(1)),
+    ] {
+        let mut altered = valid.clone();
+        *altered.pointer_mut(field).unwrap() = value;
+        assert!(check(altered).is_err(), "{field}");
+    }
+    // Swapping two components leaves the total alone.
+    valid["quote_v2"]["components"]["input"] = json!("0.000004");
+    valid["quote_v2"]["components"]["output"] = json!("0.000007");
+    assert!(check(valid).is_err());
+}

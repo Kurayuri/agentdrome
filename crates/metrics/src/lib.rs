@@ -1,7 +1,9 @@
 //! Wire types shared by collectors, pricing and telemetry. No I/O or database policy.
+mod charge;
 mod query;
 mod total;
 mod v2;
+pub use charge::exact_product;
 pub use query::query_schema;
 pub use total::Total;
 pub mod observed;
@@ -157,7 +159,7 @@ impl Usage {
             meta.validate(self)?;
         }
         if let Some(quote) = &self.quote {
-            quote.validate(self.cost_usd.as_deref())?;
+            quote.validate(self)?;
         }
         Ok(())
     }

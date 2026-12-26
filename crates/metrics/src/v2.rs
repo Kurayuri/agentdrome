@@ -159,7 +159,7 @@ impl Components {
             &self.cache_write,
         ]
     }
-    fn sum(&self) -> Result<Decimal> {
+    pub(crate) fn sum(&self) -> Result<Decimal> {
         self.amounts()
             .into_iter()
             .try_fold(Decimal::ZERO, |total, amount| {
@@ -208,7 +208,7 @@ pub struct Quote {
 }
 
 impl Quote {
-    pub(crate) fn validate(&self, amount: Option<&str>) -> Result<()> {
+    pub(crate) fn validate(&self, row: &Usage) -> Result<()> {
         for field in [&self.model, &self.catalog, &self.version] {
             text(field)?;
         }
@@ -224,22 +224,29 @@ impl Quote {
         {
             text(field)?;
         }
-        money(&self.tier_multiplier)?;
-        money(&self.provider_multiplier)?;
+        let tier = money(&self.tier_multiplier)?;
+        let provider = money(&self.provider_multiplier)?;
         if let Some(rates) = &self.rates {
-            for rate in [
-                &rates.input,
-                &rates.output,
-                &rates.cache_read,
-                &rates.cache_write,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                money(rate)?;
+            let units = [
+                rates.input.as_deref().map(money).transpose()?,
+                rates.output.as_deref().map(money).transpose()?,
+                rates.cache_read.as_deref().map(money).transpose()?,
+                rates.cache_write.as_deref().map(money).transpose()?,
+            ];
+            // Older quotes may include only the decomposition. When a rate
+            // table is supplied, each charge must also match its own counter.
+            if let Some(parts) = &self.components {
+                let expected = crate::charge::component_amounts(row, units, tier, provider)
+                    .context("missing rate or unrepresentable charge")?;
+                for (value, calculated) in parts.amounts().into_iter().zip(expected) {
+                    ensure!(
+                        money(value)? == calculated,
+                        "component differs from quoted rate"
+                    );
+                }
             }
         }
-        match (amount, &self.components, &self.reason) {
+        match (row.cost_usd.as_deref(), &self.components, &self.reason) {
             (Some(total), Some(parts), None) => ensure!(
                 parts.sum()? == money(total)?,
                 "quote total differs from components"

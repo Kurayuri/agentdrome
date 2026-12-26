@@ -261,3 +261,25 @@ fn unsupported_precision_and_context_overflow_are_reported_per_record() {
     );
     assert!(small.cost_usd.is_none());
 }
+
+#[test]
+fn comparison_uses_numeric_amounts_without_rewriting_the_original_text() {
+    let mut row = usage();
+    row.input = 1_000_000;
+    row.output = 0;
+    row.cache_read = 0;
+    row.cost_kind = CostKind::Recorded;
+    row.cost_usd = Some("1.00".into());
+    let report = crate::compare::run(
+        Path::new("."),
+        Policy::Strict,
+        &json!({
+            "records": [row], "rates":{"test":{"input":"1","output":"2"}}
+        }),
+    )
+    .unwrap();
+    let delta = &report["comparisons"][0];
+    assert_eq!(delta["before"], "1.00");
+    assert_eq!(delta["after"], "1");
+    assert_eq!(delta["changed"], false);
+}

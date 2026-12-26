@@ -67,6 +67,26 @@ class RoundTrip(unittest.TestCase):
             query = {"channel": "gateway"}
             self.assertEqual(source.invoke(method, query), dest.invoke(method, query), method)
 
+    def test_priced_components_match_their_own_rates_and_counts(self):
+        quote = {"catalog": "manual", "version": "2", "model": "example",
+                 "tier_multiplier": "2", "provider_multiplier": "0.5",
+                 "rates": {"input": "1.00", "output": "2", "cache_read": "0", "cache_write": None},
+                 "components": {"input": "0.000008", "output": "0.000010",
+                                "cache_read": "0", "cache_write": "0"}}
+        valid = dict(sample(1), quote_v2=quote, cost_usd="0.000018")
+        for exe in (RUST, PYTHON):
+            with self.subTest(exe=exe.name), TemporaryDirectory() as d:
+                sink = Sink(exe, Path(d) / "ledger")
+                for change in ({"tier_multiplier": "1"},
+                               {"rates": {**quote["rates"], "cache_read": None}},
+                               {"rates": {**quote["rates"], "input": "200"}},
+                               {"components": {**quote["components"], "input": "0.00001",
+                                               "output": "0.000008"}}):
+                    bad = dict(valid, quote_v2={**quote, **change})
+                    sink.invoke("ingest", {"records": [bad]}, expect_error=True)
+                self.assertEqual(sink.invoke("summary")["requests"], 0)
+                self.assertEqual(sink.invoke("ingest", {"records": [valid]})["inserted"], 1)
+
     def test_concurrent_writes(self):
         with TemporaryDirectory() as d:
             sink = Sink(PYTHON, Path(d) / "shared")
@@ -76,6 +96,34 @@ class RoundTrip(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(send, range(24)))
             self.assertEqual(sink.invoke("summary")["requests"], 24)
+
+    def test_native_counter_correction_requires_consistent_origin(self):
+        meta = {"account_ref": "a", "provider_ref": "p", "provider_revision": "1",
+                "config_revision": "old", "source_ref": "first", "instance": "default",
+                "evidence": "selected"}
+        for exe in (RUST, PYTHON):
+            with self.subTest(exe=exe.name), TemporaryDirectory() as d:
+                sink = Sink(exe, Path(d) / "ledger")
+                changes = [{"provider": "other"}, {"source": "other"}]
+                for field in meta:
+                    changed = "verified" if field == "evidence" else "other"
+                    changes.append({"metadata_v2": {**meta, field: changed}})
+                initial = [dict(sample(i), revision=1, metadata_v2=meta) for i in range(len(changes))]
+                stripped = dict(sample(99), revision=1, metadata_v2=meta)
+                legacy = dict(sample(100), revision=1)
+                sink.invoke("ingest", {"records": initial + [stripped, legacy]})
+                original = sink.invoke("history")
+                different = [dict(row, revision=2, input=11, **change) for row, change in zip(initial, changes)]
+                different.append(dict(sample(99), revision=2, input=11))
+                result = sink.invoke("ingest", {"records": different})
+                self.assertEqual(result["conflicts"], len(different))
+                self.assertEqual(result["conflict_indices"], list(range(len(different))))
+                self.assertEqual(sink.invoke("history"), original)
+                # Non-identity metadata can improve, including on a v1 record.
+                updates = [dict(initial[0], revision=2, input=11, metadata_v2=dict(meta, response_tier="default")),
+                           dict(legacy, revision=2, input=12, metadata_v2={"source_ref": "codex:default"})]
+                self.assertEqual(sink.invoke("ingest", {"records": updates})["updated"], 2)
+                self.assertEqual(sink.invoke("ingest", {"records": updates})["duplicates"], 2)
 
     def test_both_ways(self):
         with TemporaryDirectory() as d:

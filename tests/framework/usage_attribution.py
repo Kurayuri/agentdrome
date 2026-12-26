@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from support import Host
+from support import BIN, Host
 
 
 def write_session(app, base, name, at):
@@ -141,6 +141,44 @@ class Attribution(unittest.TestCase):
             self.assertEqual(rows[0]["provider"], provider["id"])
             report = self.host.invoke("telemetry.summary", {"app": "codex"})
             self.assertEqual((report["requests"], report["input"], report["output"]), (3, total, total))
+
+    def test_correction_from_rebuilt_index_cannot_reassign_a_moved_session(self):
+        h = self.host
+        a, (first, home_a) = self.profile("codex", "First")
+        b, (_, home_b) = self.profile("codex", "Second")
+        session = write_session("codex", home_a, "moved", int(time.time()) + 1)
+
+        def history():
+            return h.invoke("telemetry.history", {"app": "codex"})["records"]
+
+        h.invoke("telemetry.sync", {"quota": False}, app="codex", apply=True)
+        original = history()
+        self.assertEqual(original[0]["provider"], first["id"])
+        self.assertEqual(original[0]["metadata_v2"]["account_ref"], a["id"])
+
+        moved = home_b / session.relative_to(home_a)
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        session.rename(moved)
+        h.json("plugin", "install", BIN.with_name("agentdrome-usage-rescan"),
+               "--allow", "runtime.transcripts", "--trust")
+        h.json("plugin", "bind", "usage.collect", "usage-rescan", "--app", "codex", "--apply")
+        h.invoke("telemetry.sync", {"quota": False}, app="codex", apply=True)
+        self.assertEqual(history(), original)
+
+        # The new scanner's first revision has B's selection. A later counter
+        # correction from that journal is not proof that B made A's request.
+        moved.write_text(moved.read_text().replace('"input_tokens": 15', '"input_tokens": 116'))
+        candidate = h.invoke("usage.collect", app="codex")["records"][0]
+        self.assertEqual(candidate["metadata_v2"]["account_ref"], b["id"])
+        self.assertEqual((candidate["input"], candidate["revision"]), (116, 2))
+        h.invoke("telemetry.sync", {"quota": False}, app="codex", apply=True, fail=True)
+        self.assertEqual(history(), original)
+        conflict, = h.invoke("telemetry.conflicts", app="codex")["conflicts"]
+        self.assertEqual(conflict["event"], original[0]["id"])
+        retry = h.invoke("telemetry.retry", {"id": conflict["id"]}, app="codex")
+        self.assertEqual(retry["original"]["records"][0]["input"], 116)
+        h.invoke("telemetry.retry", {"id": conflict["id"]}, app="codex", apply=True, fail=True)
+        self.assertEqual(history(), original)
 
     def test_delayed_collection_across_gemini_configuration_revisions(self):
         account, (first, home1) = self.profile("agy", "Managed", "gemini")

@@ -42,6 +42,91 @@ CREATE TABLE usage_daily_rollups(date TEXT,app_type TEXT,model TEXT,request_coun
 INSERT INTO usage_daily_rollups VALUES ('1970-01-02','codex','x',7,777,77,'7.77');";
 
 #[test]
+fn real_and_text_costs_survive_preview_apply_and_reimport() {
+    let dir = tempdir().unwrap();
+    let old = dir.path().join("snapshot.db");
+    fixture(
+        &old,
+        "CREATE TABLE proxy_request_logs(app_type TEXT,request_id TEXT,created_at INTEGER,
+             input_tokens INTEGER,output_tokens INTEGER,total_cost_usd,avg_latency_ms);
+        INSERT INTO proxy_request_logs VALUES
+          ('codex','real',1,1,2,0.000001,0.0000125),
+          ('codex','precise',2,1,2,0.01234567890123456,11),
+          ('codex','text',3,1,2,'1.2300','1.23456789012345678E+1'),
+          ('codex','tiny',4,1,2,'10.0e-19',NULL),
+          ('codex','large',5,1,2,'+0001.5e2','0e-12'),
+          ('codex','free',6,1,2,0,NULL),
+          ('codex','unknown',7,1,2,NULL,NULL);",
+    );
+    let input = json!({"sources":[{"path":old}]});
+    let mut ctx = Context::for_test(dir.path().join("state"));
+    for round in 0..2 {
+        let preview = handle(&mut ctx, &request(input.clone(), Phase::Preview, None)).unwrap();
+        let commit = request(input.clone(), Phase::Apply, Some(preview.clone()));
+        let result = handle(&mut ctx, &commit).unwrap();
+        assert_eq!(result["receipt"], preview["receipt"]);
+        assert_eq!(result["inserted"], if round == 0 { 7 } else { 0 });
+        assert_eq!(result["duplicates"], if round == 0 { 0 } else { 7 });
+        assert_eq!(result["after"]["requests"], 7);
+        assert_eq!(result["after"]["unknown_requests"], 1);
+        assert_eq!(result["after"]["recorded_usd"], "151.242346678901234561");
+    }
+    let db = Connection::open(dir.path().join("state/ledger.db")).unwrap();
+    let history = query::history(&db, &Filter::default(), false).unwrap();
+    let rows = &history["records"];
+    assert_eq!(rows[1]["cost_usd"], "0");
+    assert_eq!(rows[2]["cost_usd"], "150");
+    assert_eq!(rows[2]["avg_latency_ms"], "0");
+    assert_eq!(rows[3]["cost_usd"], "0.000000000000000001");
+    assert_eq!(rows[4]["cost_usd"], "1.2300");
+    assert_eq!(rows[4]["avg_latency_ms"], "12.3456789012345678");
+    assert_eq!(rows[5]["cost_usd"], "0.01234567890123456");
+    assert_eq!(rows[6]["cost_usd"], "0.000001");
+    assert_eq!(rows[6]["avg_latency_ms"], "0.0000125");
+}
+
+#[test]
+fn invalid_costs_and_timings_cannot_be_rounded_into_a_legacy_import() {
+    let dir = tempdir().unwrap();
+    let old = dir.path().join("snapshot.db");
+    fixture(
+        &old,
+        "CREATE TABLE proxy_request_logs(app_type TEXT,request_id TEXT,created_at INTEGER,
+             input_tokens INTEGER,output_tokens INTEGER,total_cost_usd,avg_latency_ms);
+         INSERT INTO proxy_request_logs VALUES ('agy','x',1,1,2,1,1);",
+    );
+    let state = dir.path().join("state");
+    let mut ctx = Context::for_test(state.clone());
+    let preview = request(json!({"sources":[{"path":old}]}), Phase::Preview, None);
+    for value in [
+        "'1e-19'",
+        "1e-19",
+        "'1.000000000000000001e-1'",
+        "'1e2147483647'",
+        "'1e-2147483648'",
+        "'1e99999999999999999999'",
+        "'1.2.3e2'",
+        "'e1'",
+        "'-1e-6'",
+        "'NaN'",
+        "1e999",
+        "x'3132'",
+    ] {
+        fixture(
+            &old,
+            &format!("UPDATE proxy_request_logs SET total_cost_usd={value}"),
+        );
+        assert!(handle(&mut ctx, &preview).is_err(), "{value}");
+    }
+    fixture(
+        &old,
+        "UPDATE proxy_request_logs SET total_cost_usd=1, avg_latency_ms='1e-19'",
+    );
+    assert!(handle(&mut ctx, &preview).is_err());
+    assert!(!state.exists());
+}
+
+#[test]
 fn import_preview_maps_both_supplement_ids_without_disclosing_the_response() {
     let dir = tempdir().unwrap();
     let client = dir.path().join("client.db");
