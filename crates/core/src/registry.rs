@@ -139,6 +139,7 @@ pub struct Registry {
     target_owners: BTreeMap<(&'static str, &'static str), &'static str>,
     serialized: BTreeSet<&'static str>,
     direct: BTreeSet<&'static str>,
+    scoped: BTreeSet<&'static str>,
     stateful: BTreeSet<&'static str>,
     builtin_only: BTreeMap<&'static str, &'static str>,
     groups: Vec<Group>,
@@ -272,6 +273,7 @@ impl Registry {
             stateful,
             builtin_only: policy.builtin_only.clone(),
             direct: policy.direct.clone(),
+            scoped: policy.scoped.clone(),
             suites: policy.suites,
             groups: policy.groups.clone(),
             generation: 0,
@@ -367,11 +369,16 @@ impl Registry {
     }
     fn compatible(&self, m: &Manifest) -> Outcome<()> {
         verify(m)?;
-        if m.capabilities
-            .iter()
-            .any(|c| self.host_only(&c.id) && c.visibility != Visibility::Private)
-        {
-            return Err(bad("Host-managed migration operations must be private"));
+        if m.capabilities.iter().any(|c| {
+            self.host_only(&c.id)
+                && c.visibility
+                    != if self.scoped.contains(c.id.as_str()) {
+                        Visibility::Local
+                    } else {
+                        Visibility::Private
+                    }
+        }) {
+            return Err(bad("Invalid visibility for a host-managed operation"));
         }
         for p in self.plugins.values() {
             for cap in &m.capabilities {
@@ -600,7 +607,7 @@ impl Registry {
         Ok(())
     }
     pub(crate) fn host_only(&self, id: &str) -> bool {
-        self.direct.contains(id) || self.serialized.contains(id)
+        self.direct.contains(id) || self.serialized.contains(id) || self.scoped.contains(id)
     }
     pub(crate) fn migration_required(&self, id: &str) -> bool {
         self.stateful.contains(id)

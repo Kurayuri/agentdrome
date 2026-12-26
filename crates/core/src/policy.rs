@@ -42,6 +42,7 @@ pub struct Grants {
     pub(crate) target_owners: Vec<(&'static str, &'static str, &'static str)>,
     pub(crate) serialized: std::collections::BTreeSet<&'static str>,
     pub(crate) direct: std::collections::BTreeSet<&'static str>,
+    pub(crate) scoped: std::collections::BTreeSet<&'static str>,
     pub(crate) suites: &'static [crate::registry::Suite],
     pub(crate) groups: Vec<Group>,
     pub(crate) reviews: Vec<(&'static str, &'static str)>,
@@ -77,6 +78,12 @@ impl Grants {
     /// implementation. Ordinary plugin callbacks and bindings cannot.
     pub fn direct(mut self, id: &'static str) -> Self {
         self.direct.insert(id);
+        self
+    }
+    /// Local operator calls and separately authorized local interfaces
+    /// only. Neither a dashboard nor another plugin can inherit this access.
+    pub fn scoped(mut self, operations: &[&'static str]) -> Self {
+        self.scoped.extend(operations.iter().copied());
         self
     }
     pub fn suites(mut self, catalog: &'static [crate::registry::Suite]) -> Self {
