@@ -2,6 +2,8 @@
 
 `usage.collect` 维护可重建的扫描索引，`sync` 持有已确认游标、暂存和补传，`telemetry` 负责已落账的计量历史。三个实现可以独立升级。按应用发现已启用、支持默认实例且能唯一选择的来源。定时扫描只处理可用来源，补传还会向已启用的队列插件查询已有目的地。
 
+预览 `telemetry.sync` 时，`usage_collector` 显示本轮选中的采集器 ID。只查配额或旧宿主未提供解析信息时该字段为空。Claude Code、Gemini CLI、OpenCode、Pi 和 Grok Build 使用另行安装的 `extra-usage`，详见[其他会话来源与旧账核对](../telemetry/README.md)。
+
 ## 无客户端的第三个应用
 
 在新的测试数据目录执行。`AD` 指向宿主可执行文件，`examples` 在发行目录或源码根目录。安装前检查示例文件，`--trust` 会允许它以当前用户身份运行。
