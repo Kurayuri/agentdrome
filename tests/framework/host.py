@@ -50,7 +50,7 @@ class HostTests(unittest.TestCase):
         info = host.json("plugin", "list")
         expected = {"accounts", "providers", "codex", "antigravity", "pricing", "litellm", "callers", "kicker", "lmfpd", "reader",
                     "usage", "telemetry", "sync", "gateway", "proxy", "importer", "quota", "balance", "analysis",
-                    "mcp", "resources", "presets", "models", "routing-fixed", "display", "account-manual"}
+                    "mcp", "resources", "projects", "presets", "models", "routing-fixed", "display", "account-manual"}
         self.assertEqual({item["manifest"]["id"] for item in info}, expected)
         self.assertTrue(all(p["builtin"] and p["status"] == "ready" for p in info))
         probe_file = host.root / "probe"
