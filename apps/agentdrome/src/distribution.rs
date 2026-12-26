@@ -120,6 +120,18 @@ pub const MANAGED: &[&str] = &[
     "runtime.transcripts",
 ];
 
+const ACCOUNTS: &[&str] = &[
+    "account.list",
+    "account.get",
+    "account.save",
+    "account.remove",
+    "account.resolve",
+    "account.import",
+    "account.topology",
+    "account.assign",
+    "assignment.history",
+];
+
 const CALLERS: &[&str] = &[
     "caller.list",
     "caller.save",
@@ -138,17 +150,7 @@ pub fn grants(new_home: bool) -> Grants {
         .serialized_service("caller.reserve")
         .serialized_service("caller.finish")
         .own("telemetry", &[LEDGER, LEDGER_OPTIONAL].concat())
-        .global_group(&[
-            "account.list",
-            "account.get",
-            "account.save",
-            "account.remove",
-            "account.resolve",
-            "account.import",
-            "account.topology",
-            "account.assign",
-            "assignment.history",
-        ])
+        .protected_global_group("accounts", ACCOUNTS)
         .global_group(PROVIDERS)
         .group(MANAGED)
         .serialized_service("runtime.launch")

@@ -252,8 +252,11 @@ enum PluginCommand {
     },
     /// Migrate one data store, verify all rows and switch its capabilities together
     Replace {
-        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing","providers","sync","managed"])]
+        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing","providers","sync","managed","accounts"])]
         group: String,
+        /// Acknowledge that every API account will need a new local key after this transfer
+        #[arg(long)]
+        reauthorize: bool,
         /// Select one application's entire managed profile group
         #[arg(long, value_parser=["codex","agy"], required_if_eq("group","managed"))]
         app: Option<String>,
@@ -452,6 +455,7 @@ impl Cli {
                         }
                         PluginCommand::Replace {
                             group,
+                            reauthorize,
                             app,
                             expect,
                             from,
@@ -465,7 +469,7 @@ impl Cli {
                             );
                             client.rpc(
                                 "replace",
-                                json!({"from":from,"to":to,"group":group,"app":app,"expect":expect,"apply":apply,"overwrite":overwrite}),
+                                json!({"from":from,"to":to,"group":group,"app":app,"reauthorize":reauthorize,"expect":expect,"apply":apply,"overwrite":overwrite}),
                             ).await?
                         }
                         other => {

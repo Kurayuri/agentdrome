@@ -7,7 +7,7 @@ mod process;
 mod registry;
 mod storage;
 mod transfer;
-pub use transfer::Transfer;
+pub use transfer::{Transfer, TransferChecks};
 
 use agentdrome_contracts::*;
 use execute::Executor;

@@ -46,6 +46,7 @@ pub struct Grants {
     pub(crate) groups: Vec<Group>,
     pub(crate) reviews: Vec<(&'static str, &'static str)>,
     pub(crate) defaults: Vec<DefaultBinding>,
+    pub(crate) protected_global: Vec<&'static [&'static str]>,
     pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
     parallel: Vec<(&'static str, &'static str, usize)>,
     pub(crate) calls: Vec<(String, String)>,
@@ -104,6 +105,16 @@ impl Grants {
             application: None,
         });
         self
+    }
+    /// A global store cannot change hands via ordinary binding. Keep the
+    /// complete family visible to clients and preserve legacy choices.
+    pub fn protected_global_group(
+        mut self,
+        initial: &'static str,
+        members: &'static [&'static str],
+    ) -> Self {
+        self.protected_global.push(members);
+        self.global_group(members).default_group(initial, members)
     }
     /// Seed independently per application. Upgrades preserve previously
     /// selected implementations, including older wildcard bindings.
