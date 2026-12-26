@@ -1,5 +1,6 @@
 //! Submit one request. Hub assignments and local proxy routes use separate
 //! capabilities. Neither accepts a client-supplied destination or credential.
+mod filters;
 mod meter;
 mod protocol;
 mod response;
@@ -12,6 +13,8 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +38,9 @@ fn main() -> Result<()> {
     )
     .requires("provider.resolve")
     .requires("proxy.resolve")
+    .requires("gateway.filter.request")
+    .requires("gateway.filter.privacy")
+    .requires("gateway.filter.event")
     .permission("network")
     .permission("model-content")
     .capability(
@@ -120,10 +126,14 @@ fn decode(
     sse: bool,
 ) -> Result<(Vec<u8>, Option<Value>)> {
     protocol::check(wire, method, path, sse)?;
+    ensure!(
+        encoded.len() <= REQUEST_LIMIT.div_ceil(3) * 4,
+        "oversize request"
+    );
     let body = STANDARD
         .decode(encoded)
         .context("invalid request encoding")?;
-    ensure!(body.len() <= 4 * 1024 * 1024, "oversize request");
+    ensure!(body.len() <= REQUEST_LIMIT, "oversize request");
     let payload = if method == "POST" {
         let payload: Value = serde_json::from_slice(&body).context("invalid JSON payload")?;
         ensure!(payload.is_object(), "invalid JSON payload");
@@ -182,6 +192,14 @@ fn invalid_request(ctx: &Context) -> Result<Value> {
     Ok(json!({"status":400}))
 }
 
+fn reject_filter(ctx: &Context, failure: filters::Failure) -> Result<Value> {
+    // This is a pre-submission failure. Never expose the plugin's reply.
+    const MESSAGE: &[u8] = br#"{"error":{"message":"Local proxy content processing stopped."}}"#;
+    ctx.emit(json!({"status":failure.status,"sse":false}))?;
+    ctx.emit(json!({"chunk":STANDARD.encode(MESSAGE)}))?;
+    Ok(failure.report())
+}
+
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     if call.capability == "gateway.validate" {
         return validate(call);
@@ -192,12 +210,13 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     // Legacy relays sometimes set the SSE hint on a Responses request. It
     // only affects URL construction on Gemini.
     let sse = req.sse && (req.generation.is_some() || wire == "gemini");
-    let (body, payload) = match decode(&req.method, &req.path, &req.body, wire, sse) {
+    let (mut body, payload) = match decode(&req.method, &req.path, &req.body, wire, sse) {
         Ok(parts) => parts,
         Err(_) if req.generation.is_some() => return invalid_request(ctx),
         Err(error) => return Err(error),
     };
     let mut access = json!({"id":req.provider_id,"revision":req.revision});
+    let mut event_filter = None;
     let local = if let Some(generation) = &req.generation {
         let route = ctx.call(
             "proxy.resolve",
@@ -216,6 +235,18 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                 return invalid_request(ctx);
             }
         }
+        let chain = match filters::Chain::resolve(&route, ctx.resolutions(), wire) {
+            Ok(chain) => chain,
+            Err(failure) => return reject_filter(ctx, failure),
+        };
+        if let Some(model) = route["model"].as_str()
+            && let Err(failure) = chain.transform(&req, wire, model, &mut body, |cap, input| {
+                ctx.call(cap, input)
+            })
+        {
+            return reject_filter(ctx, failure);
+        }
+        event_filter = chain.events(wire);
         access["proxy"] = route;
         true
     } else {
@@ -286,6 +317,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             upstream,
             meter,
             local && req.allow_retry,
+            event_filter,
         ))
 }
 
