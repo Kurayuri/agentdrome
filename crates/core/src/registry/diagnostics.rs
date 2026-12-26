@@ -1,7 +1,7 @@
 //! An explicit local diagnostic reads pinned files and registry metadata.
 //! It never executes a program, changes grants or probes external services.
 use super::{Plugin, Registry};
-use agentdrome_contracts::Invoke;
+use agentdrome_contracts::{BindingScope, Invoke};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -108,7 +108,23 @@ impl Registry {
                 && self.plugins.get(&b.plugin).is_some_and(|p| {
                     p.info.status == "ready" && p.info.manifest.find(first).is_none()
                 });
-            if !optional && self.select(&request).map(Plugin::id).ok() != Some(&b.plugin) {
+            // A verified transfer can pin the group for all applications.
+            // A caller must still specify an app, so inspect the fallback
+            // itself instead of issuing a query with an empty target.
+            let available = if let Some(g) = group
+                && g.scope == BindingScope::Application
+                && b.app.is_empty()
+                && self.migration_required(first)
+            {
+                self.plugins.get(&b.plugin).is_some_and(|p| {
+                    p.info.status == "ready"
+                        && p.info.manifest.apps.is_empty()
+                        && g.incompatibility(&p.info.manifest).is_none()
+                })
+            } else {
+                self.select(&request).map(Plugin::id).ok() == Some(&b.plugin)
+            };
+            if !optional && !available {
                 issues.push(json!({"plugin":b.plugin,"code":"unavailable_binding","capability":first,
                     "app":b.app,"instance":b.instance,"repair":"恢复绑定实现或核对作用范围后重新绑定整组能力"}));
             }

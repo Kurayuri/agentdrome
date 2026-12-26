@@ -44,20 +44,36 @@ fn desktop() -> Result<impl Runtime> {
     })
 }
 
+fn shared_keyring(call: &Call) -> Value {
+    json!({"app":"agy","instance":call.instance,"source":"managed_cli","status":"unknown",
+        "account_id":call.input["account_id"],"warnings":["system_keyring_may_be_shared"],
+        "quota":{"status":"unverified"}})
+}
+
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     ensure!(
         call.app == "agy" && matches!(call.instance.as_str(), "default" | "desktop"),
         "invalid Antigravity target"
     );
+    if call.capability == "runtime.diagnostics" {
+        return hub::diagnostics::check(call);
+    }
+    if call.capability.starts_with("instance.")
+        || call.capability == "runtime.launch" && call.input.get("instance_id").is_some()
+    {
+        return agentdrome_agent_adapter::instances::handle(ctx, call);
+    }
+    if call.capability == "account.check" {
+        return agentdrome_agent_adapter::instances::batch(ctx, call, |scoped, _| {
+            shared_keyring(scoped)
+        });
+    }
     if let Some(profile) = Native::selected(ctx, call)? {
         return Ok(match call.capability.as_str() {
             "account.login" => profile.login("agy"),
             // CLI home isolation does not isolate the system keyring. Do not
             // even run the usage command for an explicitly selected account.
-            "account.status" if call.input["quota"] == true => json!({
-                "app":"agy","instance":call.instance,"source":"managed_cli","status":"unknown","account_id":call.input["account_id"],
-                "warnings":["system_keyring_may_be_shared"], "quota":{"status":"unverified"}
-            }),
+            "account.status" if call.input["quota"] == true => shared_keyring(call),
             "quota.native" => json!({"status":"unverified","metrics":[]}),
             "account.status" => profile.status(call, |home| cli::check_login(Some(home))),
             "runtime.launch" => agentdrome_agent_adapter::transcripts::launch(

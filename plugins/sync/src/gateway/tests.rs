@@ -23,6 +23,31 @@ fn receipt(count: usize) -> Value {
 }
 
 #[test]
+fn discovery_never_initializes_empty_files_or_hides_disputed_apps() -> Result<()> {
+    let dir = tempdir()?;
+    let req = request("node", "extra", "first");
+    for file in ["delivery.db", "gateway.db"] {
+        std::fs::File::create(dir.path().join(file))?;
+    }
+    let mut report = json!({});
+    health(dir.path(), &req, &mut report)?;
+    assert_eq!(report["gateway_pending"], 0);
+    let discover = || crate::queue::destinations(dir.path(), &req);
+    assert_eq!(discover()?, json!({"targets":[],"apps":[]}));
+    for file in ["delivery.db", "gateway.db"] {
+        assert_eq!(dir.path().join(file).metadata()?.len(), 0);
+    }
+    deliver(dir.path(), &req, |op, _| {
+        anyhow::ensure!(op == "telemetry.ingest", "no quote");
+        Ok(json!({"inserted":0,"duplicates":0,"updated":0,"conflicts":1}))
+    })?;
+    assert_eq!(discover()?, json!({"targets":[],"apps":["extra"]}));
+    health(dir.path(), &req, &mut report)?;
+    assert_eq!(report["gateway_pending"], 1);
+    Ok(())
+}
+
+#[test]
 fn reject_non_metering_fields_or_node_calls_before_touching_disk() {
     let dir = tempdir().unwrap();
     let mut bad = request("a", "codex", "r");

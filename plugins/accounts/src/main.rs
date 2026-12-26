@@ -1,3 +1,4 @@
+mod assignment;
 mod manifest;
 mod vault;
 
@@ -6,7 +7,7 @@ use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 fn main() -> Result<()> {
     serve(manifest::manifest(), handle)
@@ -28,6 +29,8 @@ struct Account {
     group: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    expiry: BTreeMap<String, i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +115,12 @@ fn connection(dir: &Path, write: bool) -> Result<Connection> {
     db.execute_batch(
         "PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,public TEXT NOT NULL,secret BLOB);
-      CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);",
+      CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS assignments(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+          actor TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL,
+          node TEXT NOT NULL, event TEXT NOT NULL, previous_expiry INTEGER, expires_at INTEGER
+      );",
     )?;
     Ok(db)
 }
@@ -128,6 +136,12 @@ fn get(db: &Connection, id: &str) -> Result<Account> {
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     let mut db = connection(ctx.data_dir(), call.phase == Phase::Apply)?;
+    if matches!(
+        call.capability.as_str(),
+        "account.topology" | "account.assign" | "assignment.history"
+    ) {
+        return assignment::handle(ctx, &mut db, call);
+    }
     if call.capability == "account.list" {
         let mut stmt = db.prepare("SELECT public FROM accounts ORDER BY rowid")?;
         let mut accounts = Vec::new();
@@ -170,6 +184,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                 params![id, serde_json::to_string(&account)?],
             )?;
             ensure!(changed == 1, "账号已变化，请重新预览");
+            assignment::record(&tx, call, Some(&account), None)?;
             tx.execute("INSERT OR IGNORE INTO retired VALUES(?1)", [id])?;
             tx.commit()?;
             Ok(json!({"removed":id}))
@@ -194,7 +209,11 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                 ensure!(
                     call.role == Role::Hub
                         && account.custody == "hub"
-                        && account.nodes.contains(&call.node),
+                        && assignment::permitted(
+                            &account,
+                            &call.node,
+                            chrono::Utc::now().timestamp()
+                        ),
                     "此节点无权使用该账号"
                 );
             } else {
@@ -276,6 +295,11 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     }
     nodes.sort();
     nodes.dedup();
+    let mut expiry = previous
+        .as_ref()
+        .map(|a| a.expiry.clone())
+        .unwrap_or_default();
+    expiry.retain(|node, _| nodes.contains(node));
     if let Some(old) = &previous {
         ensure!(
             old.app == edit.app && old.kind == edit.kind && old.custody == edit.custody,
@@ -300,7 +324,7 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     if call.phase == Phase::Preview {
         return Ok(
             json!({"previous":previous,"name":edit.name,"app":edit.app,"kind":edit.kind,
-            "custody":edit.custody,"nodes":nodes,"group":group,"tags":tags,"replace_secret":new_key.is_some()}),
+            "custody":edit.custody,"nodes":nodes,"expiry":expiry,"group":group,"tags":tags,"replace_secret":new_key.is_some()}),
         );
     }
     if let Some(old) = &previous {
@@ -319,9 +343,10 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
         kind: edit.kind,
         custody: edit.custody,
         nodes,
+        expiry,
         group,
         tags,
-        revision: previous.map_or(1, |a| a.revision + 1),
+        revision: previous.as_ref().map_or(1, |a| a.revision + 1),
     };
     let blob = if let Some(value) = new_key {
         let existing: Option<(String, Vec<u8>)> = tx
@@ -346,6 +371,7 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     tx.execute("INSERT INTO accounts(id,public,secret) VALUES(?1,?2,?3)
         ON CONFLICT(id) DO UPDATE SET public=excluded.public,secret=COALESCE(excluded.secret,accounts.secret)",
         params![&account.id,serde_json::to_string(&account)?,blob])?;
+    assignment::record(&tx, call, previous.as_ref(), Some(&account))?;
     tx.commit()?;
     Ok(json!(account))
 }
@@ -395,6 +421,7 @@ fn import(db: &mut Connection, call: &Call) -> Result<Value> {
             }
             .into(),
             nodes: Vec::new(),
+            expiry: BTreeMap::new(),
             group: String::new(),
             tags: Vec::new(),
             revision: 1,

@@ -50,7 +50,7 @@ class HostTests(unittest.TestCase):
         info = host.json("plugin", "list")
         expected = {"accounts", "providers", "codex", "antigravity", "pricing", "litellm",
                     "usage", "telemetry", "sync", "gateway", "importer", "quota", "balance", "analysis",
-                    "presets", "models", "display"}
+                    "presets", "models", "display", "account-manual"}
         self.assertEqual({item["manifest"]["id"] for item in info}, expected)
         self.assertTrue(all(p["builtin"] and p["status"] == "ready" for p in info))
         probe_file = host.root / "probe"
@@ -112,6 +112,7 @@ class HostTests(unittest.TestCase):
         group = host.json("plugin", "bind", "provider.activate", "antigravity", "--apply")["result"]
         self.assertEqual({b["capability"] for b in group["bindings"]},
                          {"provider.activate", "provider.deactivate", "provider.selection", "provider.rollback",
+                          "instance.list", "instance.save", "instance.remove",
                           "runtime.launch", "runtime.transcripts"})
         self.assertFalse(group["migrates_data"])
         host.run("plugin", "bind", "telemetry.summary", "telemetry", "--apply", fail=True)

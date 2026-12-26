@@ -19,7 +19,31 @@ pub fn manifest() -> Manifest {
     }});
     Manifest::new("accounts", "账号管理", "本机身份、中心托管和节点授权")
         .requires("provider.references")
+        .requires("provider.list")
         .permission("vault")
+        .capability(
+            Capability::new("account.topology", "托管账号与设备", Read)
+                .visibility(Visibility::Local)
+                .input(json!({"type":"object","x-host-roles":["hub"],"additionalProperties":false,"properties":{}}))
+                .output(json!({"type":"object","required":["accounts","expired","expiring","at"]})),
+        )
+        .capability(
+            Capability::new("account.assign", "批量调整节点授权", Write)
+                .visibility(Visibility::Local)
+                .resource("accounts")
+                .description("仅调整中心的本机授权，新请求立即检查。离线设备不排队执行控制命令。")
+                .input(super::assignment::schema()),
+        )
+        .capability(
+            Capability::new("assignment.history", "节点授权审计", Read)
+                .visibility(Visibility::Local)
+                .input(
+                    json!({"type":"object","x-host-roles":["hub"],"additionalProperties":false,"properties":{
+                "account_id":{"type":"string"},"node":{"type":"string"},
+                "limit":{"type":"integer","minimum":1,"maximum":200},
+                "before":{"type":"integer","minimum":1}}}),
+                ),
+        )
         .capability(
             Capability::new("account.import", "接收待授权账号", Write)
                 .visibility(Visibility::Private),

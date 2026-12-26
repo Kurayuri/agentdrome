@@ -6,6 +6,7 @@ mod legacy;
 mod query;
 mod reprice;
 mod snapshot;
+mod sources;
 
 use agentdrome_plugin_sdk::{
     Call, Capability, Context, Effect, Manifest, Phase, Role, Visibility, serve,
@@ -54,6 +55,7 @@ fn manifest() -> Manifest {
         .input(json!({"type":"object","x-data-versions":[1,2],"properties":{"records":{"type":"array"},"observations":{"type":"array"}}})))
         .capability(legacy::capability())
         .capability(legacy::exclusions_capability())
+        .capability(sources::capability())
         .capability(Capability::new("telemetry.export","导出账本快照",Effect::Read)
             .resource("ledger").visibility(Visibility::Local)
             .input(json!({"type":"object","properties":{"cursor":{"type":["string","null"]},"limit":{"type":"integer"}}})))
@@ -148,6 +150,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         "telemetry.export" => snapshot::export(&tx, call.input.clone())?,
         "telemetry.restore" => snapshot::restore(&tx, call.input.clone())?,
         "telemetry.exclusions" => legacy::exclusions(&tx, call.input.clone())?,
+        "telemetry.sources" => sources::read(&tx, call.input.clone())?,
         "telemetry.import" => {
             let report = legacy::import(&tx, &call.node, call.input.clone(), simulate)?;
             if !simulate {

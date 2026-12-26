@@ -7,8 +7,7 @@ pub fn destinations(dir: &Path, call: &Call) -> Result<Value> {
     let mut targets = vec![];
     let mut apps = BTreeSet::new();
     let path = dir.join("delivery.db");
-    if path.try_exists()? {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if let Some(db) = reader(&path)? {
         let mut stmt=db.prepare("SELECT DISTINCT app FROM lanes WHERE node=?1 UNION SELECT DISTINCT app FROM outbox WHERE node=?1")?;
         for product in stmt.query_map([&call.node], |r| r.get::<_, String>(0))? {
             apps.insert(product?);
@@ -33,12 +32,16 @@ pub fn destinations(dir: &Path, call: &Call) -> Result<Value> {
         }
     }
     let path = dir.join("gateway.db");
-    if call.role == Role::Hub && path.try_exists()? {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut stmt = db.prepare("SELECT DISTINCT app FROM inbox WHERE conflicts=0")?;
-        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            let product = row?;
-            targets.push(json!({"kind":"gateway","app":product,"lane":"usage"}));
+    if call.role == Role::Hub
+        && let Some(db) = reader(&path)?
+    {
+        let mut stmt =
+            db.prepare("SELECT app,min(conflicts)=0 FROM inbox GROUP BY app ORDER BY app")?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
+            let (product, retry) = row?;
+            if retry {
+                targets.push(json!({"kind":"gateway","app":product,"lane":"usage"}));
+            }
             apps.insert(product);
         }
     }

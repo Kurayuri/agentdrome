@@ -19,7 +19,10 @@ impl Registry {
         let manifest = candidate.manifest.clone();
         let hash = candidate.hash.clone();
         self.compatible(&manifest)?;
-        if allow.iter().any(|id| !manifest.requires.contains(id)) {
+        if allow
+            .iter()
+            .any(|id| self.host_only(id) || !manifest.requires.contains(id))
+        {
             return Err(bad("Only explicitly declared dependencies can be granted"));
         }
         let id = manifest.id.clone();
@@ -78,7 +81,7 @@ impl Registry {
         Ok(advertised)
     }
     fn check_binding(&self, b: &Binding) -> Outcome<()> {
-        if self.stateful.contains(b.capability.as_str()) {
+        if self.host_only(&b.capability) || self.migration_required(&b.capability) {
             return Err(bad(
                 "Use plugin replace to migrate the whole capability family",
             ));
@@ -237,7 +240,7 @@ impl Registry {
                     || plugin.info.builtin
                     || grants
                         .iter()
-                        .any(|id| !plugin.info.manifest.requires.contains(id))
+                        .any(|id| self.host_only(id) || !plugin.info.manifest.requires.contains(id))
                 {
                     return Err(bad(
                         "Only declared dependencies of external plugins can be granted",
@@ -264,7 +267,7 @@ impl Registry {
             "plugin.unbind" => {
                 let binding: Binding = serde_json::from_value(req.input.clone())
                     .map_err(|_| bad("Expected an exact binding"))?;
-                if self.stateful.contains(binding.capability.as_str()) {
+                if self.migration_required(&binding.capability) {
                     return Err(bad("Use plugin replace for this capability family"));
                 }
                 let binding = if settings.bindings.contains(&binding) {
@@ -343,6 +346,45 @@ impl Registry {
     }
 }
 impl Registry {
+    // An application-scoped store can be moved as a whole only when one
+    // implementation owns every application, including newly discovered ones.
+    // Split histories must never be silently combined.
+    pub(crate) fn validate_transfer_route(
+        &self,
+        src: &Plugin,
+        dst: &Plugin,
+        id: &str,
+    ) -> Outcome<()> {
+        if let Some(group) = self.group(id) {
+            if group.incompatibility(&src.info.manifest).is_some()
+                || group.incompatibility(&dst.info.manifest).is_some()
+            {
+                return Err(bad(
+                    "Both endpoints must support the complete capability group",
+                ));
+            }
+            if group.scope == Scope::Application {
+                if !src.info.manifest.apps.is_empty()
+                    || !dst.info.manifest.apps.is_empty()
+                    || self.plugins.values().any(|p| {
+                        p.id() != src.id()
+                            && p.info.status == "ready"
+                            && group.incompatibility(&p.info.manifest).is_none()
+                    })
+                {
+                    return Err(bad(
+                        "Application-scoped data requires a unique source for all applications",
+                    ));
+                }
+                return Ok(());
+            }
+        }
+        if self.select(&Invoke::new(id, json!({})))?.id() != src.id() {
+            return Err(bad("Source must own every capability in the group"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn cutover(
         &mut self,
         store: &Store,
@@ -353,10 +395,28 @@ impl Registry {
         let mut settings = self.config.clone();
         settings.disabled.insert(from.into());
         settings.disabled.remove(to);
-        settings
-            .bindings
-            .retain(|b| !group.contains(&b.capability.as_str()));
         for id in group {
+            settings.migrated.insert((*id).to_owned());
+            if self
+                .group(id)
+                .is_some_and(|g| g.scope == Scope::Application)
+            {
+                // Keep explicit application routes visible. Pin the fallback
+                // as well, so even an app discovered after a restart cannot
+                // silently use an old journal if the new owner is disabled.
+                for binding in settings.bindings.iter_mut().filter(|b| b.capability == *id) {
+                    binding.plugin = to.to_owned();
+                }
+                if settings
+                    .bindings
+                    .iter()
+                    .any(|b| b.capability == *id && b.app.is_empty())
+                {
+                    continue;
+                }
+            } else {
+                settings.bindings.retain(|b| b.capability != *id);
+            }
             settings.bindings.push(Binding {
                 capability: (*id).into(),
                 plugin: to.into(),

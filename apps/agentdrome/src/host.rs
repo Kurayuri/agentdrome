@@ -2,7 +2,7 @@
 //! privileged workflows. Neither the kernel nor the UI imports a plugin.
 mod ingest;
 use crate::{
-    distribution::{LEDGER, LEDGER_OPTIONAL, PRICING, grants, plugins},
+    distribution::{grants, plugins, replace},
     relay::Relay,
 };
 use agentdrome_contracts::*;
@@ -149,7 +149,7 @@ impl App {
                     let profile = self.native(&req).await?;
                     return crate::native::launch_plan(app, profile);
                 }
-                "replace" => return self.replace(&req.params).await,
+                "replace" => return replace(&self.core, &req.params).await,
                 _ => {}
             }
         }
@@ -176,8 +176,8 @@ impl App {
             ),
             "invoke" => {
                 let invoke: Invoke = serde_json::from_value(req.params).map_err(|_| invalid())?;
-                if invoke.capability == "account.save"
-                    && invoke.input["custody"] == "hub"
+                if (invoke.capability == "account.save" && invoke.input["custody"] == "hub"
+                    || invoke.capability == "account.assign" && invoke.input["action"] == "grant")
                     && let Some(ids) = invoke.input["nodes"].as_array()
                 {
                     let nodes = self.network.nodes();
@@ -260,36 +260,5 @@ impl Handler for App {
             }
             _ => Err(forbidden()),
         }
-    }
-}
-
-impl App {
-    async fn replace(&self, input: &Value) -> Outcome<Value> {
-        let from = input["from"].as_str().ok_or_else(invalid)?;
-        let to = input["to"].as_str().ok_or_else(invalid)?;
-        let (group, optional, export, restore) =
-            match input["group"].as_str().unwrap_or("telemetry") {
-                "telemetry" => (
-                    LEDGER,
-                    LEDGER_OPTIONAL,
-                    "telemetry.export",
-                    "telemetry.restore",
-                ),
-                "pricing" => (PRICING, &[][..], "pricing.export", "pricing.restore"),
-                _ => return Err(invalid()),
-            };
-        self.core
-            .transfer(agentdrome_core::Transfer {
-                from,
-                to,
-                group,
-                optional,
-                export,
-                restore,
-                expect: input["expect"].as_str(),
-                apply: input["apply"] == true,
-                overwrite: input["overwrite"] == true,
-            })
-            .await
     }
 }

@@ -65,6 +65,17 @@ pub fn launch_plan(_: &str, _: Value) -> Outcome<Value> {
 /// Only decorate user-facing guidance, leaving stored approval plans intact.
 /// A remote console must not learn the target's private filesystem paths.
 pub fn format_commands(result: &mut Value, home: Option<&Path>) {
+    if let Some(rows) = result.get_mut("instances").and_then(Value::as_array_mut) {
+        for instance in rows {
+            if instance.is_object() {
+                format_instance_command(instance, home);
+            }
+        }
+    }
+    format_instance_command(result, home);
+}
+
+fn format_instance_command(result: &mut Value, home: Option<&Path>) {
     for field in ["command", "login"] {
         let Some(args) = result[field]
             .as_str()
@@ -104,12 +115,16 @@ pub async fn launch(
     client: Client,
     app: &str,
     account: Option<String>,
+    instance: Option<uuid::Uuid>,
     args: Vec<OsString>,
 ) -> Result<()> {
     ensure!(matches!(app, "codex" | "agy"), "expected codex or agy");
     let direct = matches!(&client, Client::Direct(_));
     let response = client
-        .rpc("launch", json!({"app":app,"account_id":account}))
+        .rpc(
+            "launch",
+            json!({"app":app,"account_id":account,"instance_id":instance}),
+        )
         .await?;
     drop(client); // release a one-shot host lock before Codex calls its helper
     let LaunchPlan {
@@ -120,6 +135,28 @@ pub async fn launch(
     } = serde_json::from_value(response).context("无效的启动信息，请检查本机服务版本")?;
     ensure!(binary.is_absolute(), "expected absolute executable path");
     let mut command = Command::new(binary);
+    ensure!(
+        spec["instance_id"] == json!(instance),
+        "启动配置不匹配，请核对本机服务与插件版本"
+    );
+    if instance.is_some() {
+        ensure!(
+            account.is_none() && args.is_empty() && spec["mode"] == "account",
+            "使用受管实例时不可另外指定账号或启动参数"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let settings: agentdrome_platform::launch::Settings =
+                serde_json::from_value(spec["settings"].clone()).context("实例配置无效")?;
+            settings.validate(app)?;
+            if let Some(project) = settings.project {
+                command.current_dir(project.path);
+            }
+            command.args(settings.args);
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("该平台未启用受管实例");
+    }
     // Only a standalone Codex default profile can need this path to run its
     // credential helper. A running service already owns its vault settings.
     if !(direct && app == "codex" && spec["mode"] == "default") {
@@ -206,7 +243,8 @@ pub async fn launch(
             }
             _ => unreachable!(),
         }
-        if args.is_empty()
+        if instance.is_none()
+            && args.is_empty()
             && let Some(model) = spec["model"].as_str()
         {
             command.arg("--model").arg(model);

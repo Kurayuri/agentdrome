@@ -100,6 +100,7 @@ pub struct Transfer<'a> {
     pub restore: &'a str,
     pub group: &'a [&'a str],
     pub optional: &'a [&'a str],
+    pub required_grants: &'a [&'a str],
     pub apply: bool,
     pub overwrite: bool,
     pub expect: Option<&'a str>,
@@ -142,9 +143,7 @@ impl Core {
             {
                 return Err(bad("Destination does not implement the same contract"));
             }
-            if registry.select(&Invoke::new(*id, json!({})))?.id() != src.id() {
-                return Err(bad("Source must own every capability in the group"));
-            }
+            registry.validate_transfer_route(src, dst, id)?;
         }
         for endpoint in [src, dst] {
             let export = endpoint.capability(op.export)?;
@@ -187,9 +186,18 @@ impl Core {
             .filter(|c| dst.info.manifest.find(&c.id).is_none())
             .map(|c| &c.id)
             .collect::<Vec<_>>();
+        let absent: Vec<_> = op
+            .required_grants
+            .iter()
+            .copied()
+            .filter(|id| {
+                !dst.info.grants.iter().any(|g| g == id)
+                    || !dst.info.manifest.requires.iter().any(|g| g == id)
+            })
+            .collect();
         let summary = json!({"from":op.from,"to":op.to,"records":source.total,"destination_records":displaced,
             "overwrite_required":displaced>0,"unavailable_after_switch":unavailable,
-            "missing_grants":registry.missing_grants(dst)});
+            "missing_grants":registry.missing_grants(dst),"missing_required_grants":absent});
         let summary = plan::review(
             &op,
             summary,
@@ -201,6 +209,11 @@ impl Core {
         )?;
         if !op.apply {
             return Ok(summary);
+        }
+        if !absent.is_empty() {
+            return Err(bad(
+                "Explicitly grant the required dependencies before transferring state",
+            ));
         }
         if displaced > 0 && !op.overwrite {
             return Err(bad(

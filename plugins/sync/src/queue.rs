@@ -2,8 +2,10 @@ mod backoff;
 mod conflicts;
 mod progress;
 pub use progress::Coverage;
-mod checkpoint;
+mod delivery;
 mod discovery;
+pub use delivery::health_schema;
+mod checkpoint;
 use agentdrome_plugin_sdk::{Call, Phase, Role};
 use anyhow::{Result, ensure};
 pub use checkpoint::{Checkpoint, Collector};
@@ -86,10 +88,38 @@ fn has_binding(db: &Connection) -> Result<bool> {
     )?)
 }
 
+pub(crate) fn initialize(db: &Connection) -> Result<()> {
+    db.execute_batch(SCHEMA)?;
+    db.execute_batch(conflicts::SCHEMA)?;
+    db.execute_batch(backoff::SCHEMA)?;
+    db.execute_batch(progress::SCHEMA)?;
+    if !has_binding(db)? {
+        // A queue created before pairing support has no reliable recipient.
+        db.execute_batch("ALTER TABLE outbox ADD COLUMN hub_id TEXT")?;
+    }
+    Ok(())
+}
+
 struct Head {
     id: i64,
     body: String,
     digest: String,
+}
+
+/// Another process may have created the SQLite file without committing its
+/// schema yet. Treat that short window as an empty queue, but propagate errors
+/// from a non-empty, incompatible or damaged database.
+pub(crate) fn reader(path: &Path) -> Result<Option<Connection>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let initialized: bool =
+        db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema)", [], |r| {
+            r.get(0)
+        })?;
+    Ok(initialized.then_some(db))
 }
 
 impl Queue {
@@ -100,19 +130,11 @@ impl Queue {
             let mut db = Connection::open(path)?;
             db.busy_timeout(Duration::from_secs(5))?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA)?;
-            tx.execute_batch(conflicts::SCHEMA)?;
-            tx.execute_batch(backoff::SCHEMA)?;
-            tx.execute_batch(progress::SCHEMA)?;
-            if !has_binding(&tx)? {
-                // Keep previously unbound messages for inspection. There is no
-                // reliable way to assign their recipient retroactively.
-                tx.execute_batch("ALTER TABLE outbox ADD COLUMN hub_id TEXT")?;
-            }
+            initialize(&tx)?;
             tx.commit()?;
             db
-        } else if path.try_exists()? {
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else if let Some(db) = reader(&path)? {
+            db
         } else {
             let db = Connection::open_in_memory()?;
             db.execute_batch(SCHEMA)?;

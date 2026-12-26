@@ -65,6 +65,9 @@ impl Executor<'_> {
             // only declared and authorized resolutions, never input or secrets.
             let mut resolved = json!({});
             for name in &plugin.info.manifest.requires {
+                if self.registry.host_only(name) {
+                    continue;
+                }
                 let mut req = Invoke::new(name, Value::Null).app(&call.app);
                 req.instance.clone_from(&call.instance);
                 if let Ok(provider) = self.registry.select(&req)
@@ -151,7 +154,8 @@ impl Executor<'_> {
         let name = params["capability"]
             .as_str()
             .ok_or_else(|| bad("Missing dependency name"))?;
-        if !caller.info.manifest.requires.iter().any(|s| s == name) {
+        if self.registry.host_only(name) || !caller.info.manifest.requires.iter().any(|s| s == name)
+        {
             return Err(bad("Undeclared plugin dependency"));
         }
         let mut req = Invoke::new(name, params["input"].clone()).app(&parent.app);

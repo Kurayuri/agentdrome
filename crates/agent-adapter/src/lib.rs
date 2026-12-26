@@ -1,6 +1,8 @@
 //! Contracts shared by native agent plugins. Only Linux has a native runtime
 //! backend. Other builds publish a diagnostic without control capabilities.
 #[cfg(target_os = "linux")]
+pub mod instances;
+#[cfg(target_os = "linux")]
 pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod provider;
@@ -40,10 +42,29 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
         .instance("default").instance("desktop")
         .requires("provider.get")
         .requires("account.get")
+        .requires("account.list")
         .capability(Capability::new("runtime.launch","本机 CLI 启动参数",Effect::Read)
-            .input(selector.clone())
+            .input(json!({"type":"object","additionalProperties":false,"properties":{
+                "account_id":{"type":"string","minLength":1},"instance_id":{"type":"string","minLength":1}}}))
             .visibility(Visibility::Private).resource("runtime")
             .output(json!({"type":"object","required":["mode"]})))
+        .capability(Capability::new("instance.list","受管 CLI 实例",Effect::Read)
+            .visibility(Visibility::Local).resource("runtime").input(empty.clone())
+            .output(json!({"type":"object","required":["instances"]})))
+        .capability(Capability::new("instance.save","保存受管 CLI 实例",Effect::Write)
+            .description("仅用于显式指定此实例的下一次启动。同一账号共用原生配置目录，不更改默认选择或现有任务。")
+            .visibility(Visibility::Local).resource("runtime")
+            .input(instances::edit_schema(app)))
+        .capability(Capability::new("instance.remove","删除受管 CLI 实例",Effect::Write)
+            .visibility(Visibility::Local).resource("runtime")
+            .input(json!({"type":"object","required":["id"],"additionalProperties":false,
+                "properties":{"id":{"type":"string","minLength":1}}})))
+        .capability(Capability::new("account.check","批量检查本机账号",Effect::Read)
+            .visibility(Visibility::Local).resource("account")
+            .description("按账号逐项核对本机登录或密钥登记状态，不刷新令牌或请求配额。")
+            .input(json!({"type":"object","required":["ids"],"additionalProperties":false,
+                "properties":{"ids":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":32,
+                    "items":{"type":"string","minLength":1}}}})))
         .capability(Capability::new("runtime.transcripts","受管 CLI 会话根目录",Effect::Read)
             .visibility(Visibility::Private).resource("runtime").input(empty.clone())
             .output(json!({"type":"object","required":["roots"],"additionalProperties":false,
@@ -52,6 +73,10 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
                     "required":["root","source_ref","instance","bindings"]}},
                   "default_bindings":{"type":"array"},"deferred":{"type":"integer","minimum":0}}})))
         .capability(runtime_status())
+        .capability(Capability::new("runtime.diagnostics","本机原生诊断",Effect::Read)
+            .description("仅检查默认实例的共享配置或本地槽位与运行状态。不启动服务、不查询配额、不刷新登录。")
+            .visibility(Visibility::Local).resource("runtime").input(empty.clone())
+            .output(json!({"type":"object","required":["app","instance","status","warnings"]})))
         .capability(Capability::new("account.status", "原生登录状态", Effect::Read)
             .input(json!({"type":"object","additionalProperties":false,"properties":{
                 "account_id":{"type":"string","minLength":1},"quota":{"const":true}}})).resource("account")

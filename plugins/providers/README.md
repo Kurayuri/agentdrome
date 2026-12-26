@@ -1,6 +1,6 @@
 # 供应商、预设和模型目录
 
-此包提供三个可分别安装的入口。 `providers` 管理全局供应商目录与历史，`presets` 提供本地表单预设，`models` 管理模型发现与别名。后两者不参与实际路由。原生应用插件负责将供应商选择应用到客户端。
+此包提供三个常用入口。`providers` 管理全局供应商目录与历史，`presets` 提供本地表单预设，`models` 管理模型发现与别名。后两者不参与实际路由。原生应用插件负责将供应商选择应用到客户端。另有默认不注册的同契约验证程序 `providers-alt`，可用来演练目录迁移。
 
 在 Web 的「账号」页可查找、排序和编辑供应商。「供应商工具」提供预设、复用、模型、清单和恢复操作。跨节点只能看到对外公开的读能力。供应商编辑、备份、清单传输与模型请求均在持有配置的本机操作。
 
@@ -23,6 +23,27 @@ agentdrome invoke provider.revert --input '{"id":"SOURCE","revision":1}'
 - 导出结果的 `result` 即可作为 `provider.import` 的输入。只允许 1 至 100 个本机维护的配置。清单仅含示例中的五个公开字段，请勿在公开名称、模型 ID 或地址路径内放置敏感信息。凭据、余额设置、账号标识、授权节点、选择与备份不随清单传输。
 - 导入按规范化内容识别重复项，只添加待授权的本机账号和供应商。重试会跳过已有项和已删除的同一导入标识。原生账号需由用户通过客户端登录，API 账号需本机补录密钥。不会自动启用。
 - 修改与删除时在同一数据库事务保留上个版本。`provider.revert` 用历史公开配置生成新版本，保留当前密钥并重新检查账号。原账号已删除时请先创建新配置。历史备份始于此功能启用后，旧库可直接读取。
+
+## 在本机更换目录实现
+
+在同一宿主上更换目录实现时，通过私有的 `provider.snapshot` 和 `provider.restore` 保留现有供应商 ID、顺序、余额选项、修订、节点分配来源、历史版本与删除标记。账号引用只保留标识。快照不包含账号密钥、密钥库、账号授权名单或客户端登录信息。迁移不会替换账号实现、重写应用选择、请求模型或调用余额接口。
+
+以下命令以验证程序为例。先备份两个目录的私有状态。新程序安装后保持停用，在确认可信来源后才能授予运行时的账号导入和授权读取能力。迁移本身只用 `account.list` 检查生效中的本机账号引用。
+
+```sh
+agentdrome plugin install ./agentdrome-providers-alt --trust --allow account.import --allow account.resolve
+agentdrome plugin replace providers providers-alt --group providers
+```
+
+核对预演中的供应商、历史、分配和删除数量，以及缺少的授权或不兼容项。把 `plan_sha256` 存到环境变量 `PROVIDER_PLAN`，再执行确认命令。
+
+```sh
+agentdrome plugin replace providers providers-alt --group providers --expect "$PROVIDER_PLAN" --apply
+agentdrome invoke provider.list
+agentdrome invoke provider.history
+```
+
+非空目标另需 `--overwrite`。恢复发生在停用目标的 SQLite 事务中，先检查账号所有权和各版记录，再逐条回读。宿主完成独立核对后才切换绑定。中断时核实当前绑定，从头预演即可重试。切换后已有新增写入时，交换来源与目标，再预演和确认反向迁移。历史中已删除的账号引用可保留，恢复对应版本仍要通过账号校验。不同中心签发的旧节点分配不会因此获得当前中心的授权。
 
 ## 按应用启用和恢复
 

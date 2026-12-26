@@ -26,7 +26,7 @@ impl Daemon {
             "AGENTDROME_CODEX_BIN",
         ))
     }
-    fn command(bin: &std::path::Path) -> Command {
+    pub(super) fn command(bin: &std::path::Path) -> Command {
         let mut cmd = Command::new(bin);
         if let Some(home) = std::env::var_os("AGENTDROME_CODEX_HOME") {
             cmd.env("CODEX_HOME", home);

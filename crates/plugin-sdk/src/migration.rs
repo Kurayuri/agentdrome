@@ -13,6 +13,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod fragments;
+pub use fragments::{FRAGMENT_FEATURE, fragment, reassemble};
+
 const MAX_ROWS: usize = 100;
 const MAX_PAGE: usize = 3 * 1024 * 1024;
 const MAX_JOURNAL: u64 = 256 * 1024 * 1024;

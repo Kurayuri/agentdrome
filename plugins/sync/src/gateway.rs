@@ -4,12 +4,12 @@ use super::collect::{Invoke, check_ack, price};
 use agentdrome_metrics::{CostKind, Evidence, Usage, text};
 use agentdrome_plugin_sdk::{Call, Phase, Role};
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 const LIMIT: usize = 50;
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS inbox (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         node TEXT NOT NULL, app TEXT NOT NULL, id TEXT NOT NULL,
@@ -22,8 +22,9 @@ const SCHEMA: &str = "
 pub fn health(dir: &Path, req: &Call, status: &mut Value) -> Result<()> {
     let path = dir.join("gateway.db");
     let mut counts = BTreeMap::new();
-    if req.role == Role::Hub && path.try_exists()? {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if req.role == Role::Hub
+        && let Some(db) = crate::queue::reader(&path)?
+    {
         let mut query = db.prepare("SELECT node,count(*) FROM inbox WHERE app=?1 GROUP BY node")?;
         let mut rows = query.query([&req.app])?;
         while let Some(row) = rows.next()? {
@@ -232,8 +233,10 @@ pub fn deliver(
     std::fs::create_dir_all(dir)?;
     let mut db = Connection::open(dir.join("gateway.db"))?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch(SCHEMA)?;
-    let mut items = pending(&db, req, single.as_ref())?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    let mut items = pending(&tx, req, single.as_ref())?;
+    tx.commit()?;
     if items.is_empty() {
         return Ok(json!({"status":"ok","attempted":0,"delivered":0,"pending":0}));
     }

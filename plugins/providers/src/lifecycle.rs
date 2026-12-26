@@ -106,6 +106,10 @@ impl Portable {
     }
 }
 
+pub(super) fn validate_transfer(p: &Provider) -> Result<()> {
+    Portable::from(p).validate()
+}
+
 fn scoped(call: &Call, p: &Provider) -> Result<()> {
     ensure!(
         !p.assigned && (call.app.is_empty() || call.app == p.app),
@@ -215,7 +219,7 @@ pub fn copy(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value
     Ok(json!(next))
 }
 
-fn has_history(db: &Connection) -> Result<bool> {
+pub(super) fn has_history(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history')",
         [],

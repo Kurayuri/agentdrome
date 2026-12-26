@@ -1,12 +1,15 @@
 //! The distribution chooses a plugin set, the default grants and the
 //! capability families that share state. The kernel has no product names.
+mod state;
 mod suites;
 use agentdrome_core::Grants;
 use anyhow::{Context, Result};
+pub use state::replace;
 use std::path::PathBuf;
 
 const BUNDLED: &[&str] = &[
     "accounts",
+    "account-manual",
     "providers",
     "presets",
     "models",
@@ -41,6 +44,7 @@ pub const LEDGER_OPTIONAL: &[&str] = &[
     "telemetry.exclusions",
     "telemetry.reconcile",
     "telemetry.quota_status",
+    "telemetry.sources",
 ];
 
 pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
@@ -62,10 +66,44 @@ pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
         })
         .collect())
 }
+pub const PROVIDERS: &[&str] = &[
+    "provider.list",
+    "provider.get",
+    "provider.save",
+    "provider.remove",
+    "provider.resolve",
+    "provider.balance",
+    "provider.export",
+    "provider.import",
+    "provider.copy",
+    "provider.history",
+    "provider.revert",
+    "provider.discovery",
+    "provider.references",
+    "provider.offers",
+    "provider.receive",
+    "catalog.import",
+];
+
+pub const SYNC: &[&str] = &[
+    "telemetry.sync",
+    "telemetry.health",
+    "telemetry.quota_refresh",
+    "telemetry.ack",
+    "telemetry.blocked",
+    "telemetry.resume",
+    "telemetry.review",
+    "telemetry.retry",
+    "telemetry.conflicts",
+    "telemetry.pending",
+    "telemetry.observe",
+    "telemetry.flush",
+];
+
 pub const PRICING: &[&str] = &["pricing.list", "pricing.save", "pricing.quote"];
 
 pub fn grants(new_home: bool) -> Grants {
-    Grants::default()
+    state::policy(Grants::default())
         .suites(suites::SUITES)
         .own("telemetry", &[LEDGER, LEDGER_OPTIONAL].concat())
         .global_group(&[
@@ -75,48 +113,25 @@ pub fn grants(new_home: bool) -> Grants {
             "account.remove",
             "account.resolve",
             "account.import",
+            "account.topology",
+            "account.assign",
+            "assignment.history",
         ])
-        .global_group(&[
-            "provider.list",
-            "provider.get",
-            "provider.save",
-            "provider.remove",
-            "provider.resolve",
-            "provider.balance",
-            "provider.export",
-            "provider.import",
-            "provider.copy",
-            "provider.history",
-            "provider.revert",
-            "provider.discovery",
-            "provider.references",
-            "provider.offers",
-            "provider.receive",
-            "catalog.import",
-        ])
+        .global_group(PROVIDERS)
         .group(&[
             "provider.activate",
             "provider.deactivate",
             "provider.selection",
             "provider.rollback",
+            "instance.list",
+            "instance.save",
+            "instance.remove",
             "runtime.launch",
             "runtime.transcripts",
         ])
+        .application_group(&["account.suggest"])
         .application_group(&["quota.targets", "quota.query"])
-        .application_group(&[
-            "telemetry.sync",
-            "telemetry.health",
-            "telemetry.quota_refresh",
-            "telemetry.ack",
-            "telemetry.blocked",
-            "telemetry.resume",
-            "telemetry.review",
-            "telemetry.retry",
-            "telemetry.conflicts",
-            "telemetry.pending",
-            "telemetry.observe",
-            "telemetry.flush",
-        ])
+        .application_group(SYNC)
         .global_group(&["display.resolve"])
         .default_group("display", &["display.resolve"])
         .global_group(PRICING)

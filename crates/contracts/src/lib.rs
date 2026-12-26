@@ -246,6 +246,8 @@ pub struct BindingGroup {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires_transfer: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suites: Vec<Value>,
     pub node: Node,
     pub nodes: Vec<Node>,
@@ -259,6 +261,7 @@ impl Snapshot {
     /// Discovery metadata must use the same visibility as the operations
     /// themselves, including references to them in bindings and groups.
     pub fn retain_public(&mut self) {
+        self.requires_transfer.clear();
         self.suites.clear();
         let public = self
             .plugins
@@ -428,6 +431,8 @@ mod tests {
             }]
         })).unwrap();
         assert!(snapshot.groups.is_empty());
+        assert!(snapshot.requires_transfer.is_empty());
+        snapshot.requires_transfer = vec!["internal".into()];
         snapshot.groups = vec![
             BindingGroup {
                 scope: BindingScope::Global,

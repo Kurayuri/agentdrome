@@ -32,8 +32,10 @@ dependencies = [
 name = "agentdrome-accounts"
 version = "0.2.0"
 dependencies = [
+ "agentdrome-metrics",
  "agentdrome-plugin-sdk",
  "anyhow",
+ "chrono",
  "ring",
  "rusqlite",
  "serde",
@@ -82,6 +84,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "reqwest",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
@@ -209,6 +212,7 @@ version = "0.2.0"
 dependencies = [
  "agentdrome-contracts",
  "anyhow",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "sha2",
@@ -243,6 +247,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "url",
  "uuid",
 ]

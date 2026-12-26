@@ -119,3 +119,82 @@ fn bytes_appended_before_a_crash_are_not_accepted_as_committed_rows() {
     }
     assert_eq!(cursor, Value::Null);
 }
+
+#[test]
+fn ordinary_rows_keep_the_original_snapshot_and_need_no_copy() {
+    let rows = vec![
+        json!(1),
+        json!({"object":"原始"}),
+        json!("a".repeat(MAX_PAGE - 2)),
+    ];
+    let framed = fragment(rows.clone()).unwrap();
+    assert_eq!(rows, framed);
+    assert_eq!(snapshot(1, &rows).unwrap(), snapshot(1, &framed).unwrap());
+    assert!(matches!(
+        reassemble(&framed).unwrap(),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert!(fragment(vec![json!({"_agentdrome_fragment_v1":0})]).is_err());
+}
+
+#[test]
+fn fragmented_records_span_pages_but_keep_the_original_order_and_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = vec![
+        json!("first"),
+        json!({"data":"\"\\🍀".repeat(MAX_PAGE / 8 + 1)}),
+        json!({"data":"a".repeat(MAX_PAGE)}),
+        json!("last"),
+    ];
+    let framed = fragment(rows.clone()).unwrap();
+    let mut cursor = Value::Null;
+    let empty = snapshot(1, &[]).unwrap();
+    let mut pages = 0;
+    loop {
+        let page = export(1, &framed, &json!({"cursor":cursor})).unwrap();
+        let ack = restore(dir.path(), 1, &empty, &page, |published| {
+            let result = reassemble(published)?;
+            assert_eq!(result.as_ref(), rows);
+            snapshot(1, &fragment(result.into_owned())?)
+        })
+        .unwrap();
+        pages += 1;
+        if ack["complete"] == true {
+            break;
+        }
+        cursor = page["next"].clone();
+    }
+    assert!(pages > 2);
+}
+
+#[test]
+fn malformed_or_excessive_fragments_fail_before_publication() {
+    let mut rows = fragment(vec![json!("a".repeat(MAX_PAGE))]).unwrap();
+    assert!(reassemble(&rows[1..]).is_err());
+    assert!(reassemble(&rows[..rows.len() - 1]).is_err());
+    rows.swap(0, 1);
+    assert!(reassemble(&rows).is_err());
+    rows.swap(0, 1);
+    for (key, mut change) in [
+        ("bytes", json!(u64::MAX)),
+        ("bytes", json!(1)),
+        ("_agentdrome_fragment_v1", json!(1)),
+        ("digest", json!("b".repeat(64))),
+        ("data", json!("broken")),
+        (
+            "data",
+            json!("A".repeat(rows[0]["data"].as_str().unwrap().len())),
+        ),
+    ] {
+        std::mem::swap(&mut rows[0][key], &mut change);
+        assert!(reassemble(&rows).is_err());
+        std::mem::swap(&mut rows[0][key], &mut change);
+    }
+    let too_many = vec![json!({"_agentdrome_fragment_v1":0}); 513];
+    assert!(
+        reassemble(&too_many)
+            .unwrap_err()
+            .to_string()
+            .contains("too many")
+    );
+}

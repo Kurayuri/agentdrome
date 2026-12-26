@@ -33,6 +33,7 @@ impl Group {
 /// Policies are provided by the application composition root.
 #[derive(Default)]
 pub struct Grants {
+    pub(crate) direct: std::collections::BTreeSet<&'static str>,
     pub(crate) suites: &'static [crate::registry::Suite],
     pub(crate) groups: Vec<Group>,
     pub(crate) reviews: Vec<(&'static str, &'static str)>,
@@ -44,6 +45,12 @@ pub struct Grants {
     pub(crate) owners: Vec<(&'static str, Vec<&'static str>)>,
 }
 impl Grants {
+    /// Only the host may address these private endpoints on a particular
+    /// implementation. Ordinary plugin callbacks and bindings cannot.
+    pub fn direct(mut self, id: &'static str) -> Self {
+        self.direct.insert(id);
+        self
+    }
     pub fn suites(mut self, catalog: &'static [crate::registry::Suite]) -> Self {
         self.suites = catalog;
         self

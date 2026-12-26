@@ -156,9 +156,20 @@ impl App {
         if let Some(id) = req.params["account_id"].as_str() {
             input["account_id"] = json!(id)
         }
+        if let Some(id) = req.params["instance_id"].as_str() {
+            if input.get("account_id").is_some() || uuid::Uuid::parse_str(id).is_err() {
+                return Err(invalid());
+            }
+            input["instance_id"] = json!(id)
+        }
         let mut launch = self
             .local_service(&Invoke::new("runtime.launch", input).app(app))
             .await?;
+        if req.params["instance_id"] != launch["instance_id"]
+            || !req.params["instance_id"].is_null() && launch["mode"] != "account"
+        {
+            return Err(invalid());
+        }
         if launch["mode"] == "provider" {
             let id = launch["provider_id"].as_str().ok_or_else(invalid)?;
             let rev = launch["revision"].as_u64().ok_or_else(invalid)?;

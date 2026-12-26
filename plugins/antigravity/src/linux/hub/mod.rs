@@ -1,4 +1,5 @@
 //! Linux persistent SSH workspace. The app's bundled language server is excluded.
+pub(super) mod diagnostics;
 mod install;
 
 use agentdrome_agent_adapter::runtime::{Runtime, State};

@@ -1,5 +1,6 @@
 mod account;
 mod daemon;
+mod diagnostics;
 mod provider;
 mod quota;
 mod rpc;
@@ -26,6 +27,19 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         call.app == "codex" && matches!(call.instance.as_str(), "default" | "desktop"),
         "invalid Codex target"
     );
+    if call.capability == "runtime.diagnostics" {
+        return diagnostics::check(call);
+    }
+    if call.capability.starts_with("instance.")
+        || call.capability == "runtime.launch" && call.input.get("instance_id").is_some()
+    {
+        return agentdrome_agent_adapter::instances::handle(ctx, call);
+    }
+    if call.capability == "account.check" {
+        return agentdrome_agent_adapter::instances::batch(ctx, call, |scoped, home| {
+            quota::inspect(scoped, Some(home))
+        });
+    }
     if let Some(profile) = agentdrome_agent_adapter::profile::Native::selected(ctx, call)? {
         return Ok(match call.capability.as_str() {
             "account.login" => profile.login("codex"),

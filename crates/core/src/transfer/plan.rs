@@ -107,6 +107,7 @@ mod tests {
             restore: "restore",
             group: &["read"],
             optional: &[],
+            required_grants: &[],
             apply: false,
             overwrite: false,
             expect: None,

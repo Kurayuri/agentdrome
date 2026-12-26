@@ -153,6 +153,9 @@ enum Command {
         app: String,
         #[arg(long)]
         account: Option<String>,
+        /// Launch a saved local CLI instance, with its own project and arguments
+        #[arg(long, conflicts_with_all = ["account", "args"])]
+        instance: Option<uuid::Uuid>,
         #[arg(last = true)]
         args: Vec<OsString>,
     },
@@ -251,7 +254,7 @@ enum PluginCommand {
     },
     /// Migrate one data store, verify all rows and switch its capabilities together
     Replace {
-        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing"])]
+        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing","providers","sync"])]
         group: String,
         /// Require that this operation still matches the reviewed plan_sha256
         #[arg(long)]
@@ -496,8 +499,8 @@ impl Cli {
                     } => {
                         return native::credential(&client, &app, &provider, revision).await;
                     }
-                    Command::Launch { app, account, args } => {
-                        return native::launch(client, &app, account, args).await;
+                    Command::Launch { app, account, instance, args } => {
+                        return native::launch(client, &app, account, instance, args).await;
                     }
                     _ => unreachable!(),
                 }

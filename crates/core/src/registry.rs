@@ -31,6 +31,10 @@ struct Settings {
     previous: BTreeMap<String, release::Version>,
     #[serde(default)]
     initialized: BTreeSet<String>,
+    /// Once an authoritative snapshot has moved, changing the route alone
+    /// would expose a stale copy. Only a new verified transfer may move it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    migrated: BTreeSet<String>,
     disabled: BTreeSet<String>,
     installed: BTreeMap<String, String>,
     bindings: Vec<Binding>,
@@ -130,6 +134,7 @@ impl Plugin {
 pub struct Registry {
     pub(crate) plugins: BTreeMap<String, Plugin>,
     config: Settings,
+    direct: BTreeSet<&'static str>,
     stateful: BTreeSet<&'static str>,
     groups: Vec<Group>,
     suites: &'static [Suite],
@@ -256,6 +261,7 @@ impl Registry {
             plugins: BTreeMap::new(),
             config,
             stateful,
+            direct: policy.direct.clone(),
             suites: policy.suites,
             groups: policy.groups.clone(),
             generation: 0,
@@ -350,6 +356,12 @@ impl Registry {
     }
     fn compatible(&self, m: &Manifest) -> Outcome<()> {
         verify(m)?;
+        if m.capabilities
+            .iter()
+            .any(|c| self.direct.contains(c.id.as_str()) && c.visibility != Visibility::Private)
+        {
+            return Err(bad("Host-managed migration operations must be private"));
+        }
         for p in self.plugins.values() {
             for cap in &m.capabilities {
                 if let Some(old) = p.info.manifest.find(&cap.id)
@@ -394,6 +406,15 @@ impl Registry {
     }
     pub fn snapshot(&self, node: Node, nodes: Vec<Node>) -> Snapshot {
         Snapshot {
+            requires_transfer: self
+                .config
+                .bindings
+                .iter()
+                .filter(|b| self.migration_required(&b.capability))
+                .map(|b| b.capability.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             suites: self.suite_list(),
             node,
             nodes,
@@ -472,6 +493,14 @@ impl Registry {
             .is_ok_and(|v| v.is_some())
     }
     pub fn select(&self, req: &Invoke) -> Outcome<&Plugin> {
+        if self.direct.contains(req.capability.as_str())
+            && !self.stateful.contains(req.capability.as_str())
+        {
+            return Err(Fault::new(
+                "forbidden",
+                "Only a local transfer may address this endpoint",
+            ));
+        }
         let group = self.group(&req.capability);
         let eligible = |p: &Plugin| {
             p.info.status == "ready"
@@ -508,6 +537,18 @@ impl Registry {
         self.config = settings;
         self.generation += 1;
         Ok(())
+    }
+    pub(crate) fn host_only(&self, id: &str) -> bool {
+        self.direct.contains(id)
+    }
+    pub(crate) fn migration_required(&self, id: &str) -> bool {
+        self.stateful.contains(id)
+            || self.config.migrated.contains(id)
+            || self.group(id).is_some_and(|g| {
+                g.members
+                    .iter()
+                    .any(|other| self.config.migrated.contains(*other))
+            })
     }
     pub fn missing_grants(&self, plugin: &Plugin) -> Vec<String> {
         plugin

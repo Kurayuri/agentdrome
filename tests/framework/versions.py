@@ -33,6 +33,21 @@ class ReleaseTests(unittest.TestCase):
     def version(self):
         return self.host.invoke("example.read", {"action": "version"}, app="example")["accepted"]
 
+    def test_migration_endpoints_are_never_bindings_or_plugin_grants(self):
+        h = self.host
+        endpoints = ("pricing.export", "pricing.restore", "provider.snapshot", "provider.restore",
+                     "delivery.export", "delivery.restore", "telemetry.restore")
+        self.assertFalse(any(row.get("capability") in endpoints
+                             for row in h.json("plugin", "doctor")["issues"]))
+        for endpoint in endpoints:
+            h.invoke(endpoint, fail=True)
+            owner = {"provider": "providers", "delivery": "sync"}.get(
+                endpoint.split(".")[0], endpoint.split(".")[0])
+            h.run("plugin", "bind", endpoint, owner, "--apply", fail=True)
+            self.file.write_text(program("1", id="migration-reader", requires=[endpoint]))
+            h.run("plugin", "install", self.file, "--trust", "--allow", endpoint, fail=True)
+        self.assertEqual(self.version(), "1")
+
     def test_pinned_reader_survives_restart_and_damage(self):
         h = self.host
         self.file.write_text(program("2"))
