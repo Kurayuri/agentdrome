@@ -201,12 +201,16 @@ impl Core {
         }
     }
 
-    /// Public invocation never accepts a caller-supplied effect, phase, or plugin.
+    /// Callers cannot set effect, phase, or select an implementation.
     pub async fn invoke(&self, mut req: Invoke, from: Origin) -> Outcome<Reply> {
         if req.instance.is_empty() {
             req.instance = "default".into();
         }
-        if !valid_id(&req.capability)
+        if req
+            .expected_plugin
+            .as_ref()
+            .is_some_and(|p| !valid_id(p) || req.capability.starts_with("plugin."))
+            || !valid_id(&req.capability)
             || !valid_id(&req.instance)
             || (!req.app.is_empty() && !valid_id(&req.app))
             || !req.input.is_object()
@@ -259,6 +263,16 @@ impl Core {
                 return Err(Fault::new(
                     "forbidden",
                     "Capability is unavailable on this interface",
+                ));
+            }
+            if req
+                .expected_plugin
+                .as_deref()
+                .is_some_and(|expected| expected != p.id())
+            {
+                return Err(Fault::new(
+                    "conflict",
+                    "绑定的插件已变化，未发送表单内容。请刷新后重新核对。",
                 ));
             }
             let phase = if cap.effect == Effect::Read {

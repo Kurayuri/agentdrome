@@ -304,6 +304,13 @@ async fn protected_global_repair_preserves_one_owner_or_fails_closed() {
     legacy.config.bindings.clear();
     assert!(!legacy.seed_defaults(&policy).unwrap());
     assert!(legacy.select(&read).is_err());
+    assert!(
+        legacy.diagnostics()["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["code"] == "missing_global_owner" && issue["capability"] == "list")
+    );
     let mut explicit = legacy.clone();
     explicit.manage(&store, &bind("alternate"), true).unwrap();
     assert_eq!(explicit.select(&read).unwrap().id(), "alternate");
@@ -311,6 +318,11 @@ async fn protected_global_repair_preserves_one_owner_or_fails_closed() {
     let info = &mut legacy.plugins.get_mut("initial").unwrap().info;
     info.enabled = false;
     info.status = "disabled".into();
+    let mut incomplete = legacy.clone();
+    incomplete.config.migrated.insert("edit".into());
+    assert!(!incomplete.seed_defaults(&policy).unwrap());
+    assert!(incomplete.select(&read).is_err());
+    assert!(incomplete.manage(&store, &bind("alternate"), true).is_err());
     assert!(legacy.seed_defaults(&policy).unwrap());
     assert_eq!(legacy.select(&read).unwrap().id(), "alternate");
     legacy.plugins = registry.plugins.clone();

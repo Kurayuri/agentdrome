@@ -1,5 +1,6 @@
 mod assignment;
 mod manifest;
+mod migration;
 mod vault;
 
 use agentdrome_plugin_sdk::{Call, Context, Phase, Role, serve};
@@ -9,11 +10,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-fn main() -> Result<()> {
-    serve(manifest::manifest(), handle)
+pub fn run(reauth: bool) -> Result<()> {
+    let mut manifest = manifest::manifest();
+    if reauth {
+        manifest.id = "accounts-reauth".into();
+        manifest.name = "账号管理（重新授权）".into();
+    }
+    serve(manifest, handle)
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Account {
     id: String,
     name: String,
@@ -37,6 +44,7 @@ struct Account {
 struct Edit {
     #[serde(default)]
     id: Option<String>,
+    if_revision: Option<u64>,
     name: String,
     app: String,
     kind: String,
@@ -112,9 +120,14 @@ fn connection(dir: &Path, write: bool) -> Result<Connection> {
     } else {
         Connection::open(path)?
     };
+    db.execute_batch("PRAGMA secure_delete=ON;")?;
+    initialize(&db)?;
+    Ok(db)
+}
+
+fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "PRAGMA secure_delete=ON;
-      CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,public TEXT NOT NULL,secret BLOB);
+        "CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,public TEXT NOT NULL,secret BLOB);
       CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS assignments(
           id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
@@ -122,8 +135,9 @@ fn connection(dir: &Path, write: bool) -> Result<Connection> {
           node TEXT NOT NULL, event TEXT NOT NULL, previous_expiry INTEGER, expires_at INTEGER
       );",
     )?;
-    Ok(db)
+    Ok(())
 }
+
 fn get(db: &Connection, id: &str) -> Result<Account> {
     let data: String = db
         .query_row("SELECT public FROM accounts WHERE id=?1", [id], |r| {
@@ -135,6 +149,12 @@ fn get(db: &Connection, id: &str) -> Result<Account> {
 }
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
+    if matches!(
+        call.capability.as_str(),
+        "account.snapshot" | "account.restore"
+    ) {
+        return migration::handle(ctx.data_dir(), call);
+    }
     let mut db = connection(ctx.data_dir(), call.phase == Phase::Apply)?;
     if matches!(
         call.capability.as_str(),
@@ -240,12 +260,15 @@ fn check_revision(call: &Call, account: &Account, field: &str) -> Result<()> {
     Ok(())
 }
 
+const SAVE_ACCOUNT: &str = "INSERT INTO accounts(id,public,secret) VALUES(?1,?2,?3)
+        ON CONFLICT(id) DO UPDATE SET public=excluded.public,secret=COALESCE(excluded.secret,accounts.secret)";
+
 fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     let mut edit: Edit =
         serde_json::from_value(call.input.clone()).context("账号参数格式不正确")?;
     ensure!(
         !edit.name.trim().is_empty()
-            && edit.name.len() <= 128
+            && edit.name.len() <= 256
             && !edit.name.chars().any(char::is_control),
         "请提供有效账号名称"
     );
@@ -273,6 +296,20 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
         db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
     };
     let previous = edit.id.as_ref().map(|id| get(&tx, id)).transpose()?;
+    // Imported placeholders may carry a longer display name. Reauthorizing
+    // the existing identity should not require a rename.
+    ensure!(
+        edit.name.len() <= 128 || previous.as_ref().is_some_and(|a| a.name == edit.name),
+        "新账号名称不得超过 128 字节"
+    );
+    if let Some(expected) = edit.if_revision {
+        ensure!(
+            previous
+                .as_ref()
+                .is_some_and(|record| record.revision == expected),
+            "账号资料或授权已变化，请刷新后重新核对。"
+        );
+    }
     let (group, tags) = metadata(&mut edit, previous.as_ref())?;
     let mut nodes = edit.nodes.take().unwrap_or_else(|| {
         previous
@@ -346,7 +383,10 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
         expiry,
         group,
         tags,
-        revision: previous.as_ref().map_or(1, |a| a.revision + 1),
+        revision: previous
+            .as_ref()
+            .map_or(Some(1), |a| a.revision.checked_add(1))
+            .context("账号修订号已达上限")?,
     };
     let blob = if let Some(value) = new_key {
         let existing: Option<(String, Vec<u8>)> = tx
@@ -368,9 +408,10 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     } else {
         None
     };
-    tx.execute("INSERT INTO accounts(id,public,secret) VALUES(?1,?2,?3)
-        ON CONFLICT(id) DO UPDATE SET public=excluded.public,secret=COALESCE(excluded.secret,accounts.secret)",
-        params![&account.id,serde_json::to_string(&account)?,blob])?;
+    tx.execute(
+        SAVE_ACCOUNT,
+        params![&account.id, serde_json::to_string(&account)?, blob],
+    )?;
     assignment::record(&tx, call, previous.as_ref(), Some(&account))?;
     tx.commit()?;
     Ok(json!(account))

@@ -75,6 +75,11 @@ impl Registry {
                     && (app.is_empty() || b.app.is_empty() || b.app == app)
             }) {
                 let plugin = if scope == Scope::Global && self.stateful.contains(members[0]) {
+                    // A missing binding after a recorded transfer is data
+                    // loss, not an opportunity to select a former owner.
+                    if members.iter().any(|id| self.config.migrated.contains(*id)) {
+                        continue;
+                    }
                     let Some(owner) = self.initial_global_owner(initial, members) else {
                         // The old registry never selected one owner. Leave
                         // the rest of the host available for local repair.

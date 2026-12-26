@@ -40,16 +40,31 @@ fn invalid() -> Fault {
 
 fn endpoint(plugin: &PluginInfo) -> Outcome<()> {
     let manifest = &plugin.manifest;
+    if ["account.snapshot", "account.restore"]
+        .iter()
+        .any(|id| manifest.find(id).is_none())
+    {
+        return Err(Fault::new(
+            "unavailable",
+            "此账号库未提供可校验的目录快照和恢复接口。保留原绑定，停机备份后按原实现说明升级或导出。",
+        ));
+    }
+    if plugin
+        .grants
+        .iter()
+        .any(|grant| grant != "provider.references")
+    {
+        return Err(Fault::new(
+            "invalid_request",
+            "账号库交接只允许 provider.references 授权。请在本机用 plugin authorize 核对并移除额外授权。",
+        ));
+    }
     let dependencies = ["provider.references", "provider.list"];
     if manifest.permissions != ["vault"]
         || manifest.requires.len() != dependencies.len()
         || !dependencies
             .iter()
             .all(|id| manifest.requires.iter().any(|v| v == id))
-        || plugin
-            .grants
-            .iter()
-            .any(|grant| grant != "provider.references")
         || manifest.capabilities.len() != ACCOUNTS.len() + 2
         || !manifest.capabilities.iter().all(|cap| {
             ACCOUNTS.contains(&cap.id.as_str())
@@ -136,8 +151,45 @@ fn public(row: &Value) -> bool {
     }
 }
 
+// Snapshots and cursors are also transmitted to the new implementation.
+// Keep the metadata channel as narrow as the public record format.
+fn envelope(value: &Value) -> bool {
+    let digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let (Some(snapshot), Some(current), Some(previous), Some(rows), Some(offset), Some(total)) = (
+        value["snapshot"].as_str(),
+        value["digest"].as_str(),
+        value["previous"].as_str(),
+        value["rows"].as_array(),
+        value["offset"].as_u64(),
+        value["total"].as_u64(),
+    ) else {
+        return false;
+    };
+    if !digest(snapshot)
+        || !digest(current)
+        || !(if offset == 0 {
+            previous.is_empty()
+        } else {
+            digest(previous)
+        })
+    {
+        return false;
+    }
+    let Some(end) = offset.checked_add(rows.len() as u64) else {
+        return false;
+    };
+    match value.get("next") {
+        Some(Value::Null) => end == total,
+        Some(Value::String(cursor)) => {
+            end < total && cursor == &format!("{snapshot}:{end}:{current}")
+        }
+        _ => false,
+    }
+}
+
 fn page(value: &Value) -> Outcome<()> {
     if value["schema"] != 1
+        || !envelope(value)
         || !only(
             value,
             &[
@@ -196,6 +248,22 @@ fn readback(source: &Value, target: &Value) -> Outcome<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_text_cannot_be_smuggled_in_a_snapshot_name_or_cursor() {
+        let stamp = "b".repeat(64);
+        let mut first = json!({"snapshot":stamp,"digest":stamp,"previous":"","rows":[{}],
+                               "offset":0,"total":2,"next":format!("{stamp}:1:{stamp}")});
+        assert!(envelope(&first));
+        for field in ["snapshot", "digest", "previous", "next"] {
+            let mut bad = first.clone();
+            bad[field] = json!("unreviewed-text");
+            assert!(!envelope(&bad));
+        }
+        first["total"] = json!(1);
+        first["next"] = Value::Null;
+        assert!(envelope(&first));
+    }
 
     #[test]
     fn credentials_or_active_rows_cannot_cross_the_transfer_boundary() {
