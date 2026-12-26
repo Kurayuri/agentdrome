@@ -1,0 +1,263 @@
+use super::*;
+use crate::directory::Origin;
+use serde_json::json;
+
+fn quote(row: &mut Usage, catalog: &Catalog) -> Result<()> {
+    Book::new(Policy::Manual, catalog.clone(), Settings::default(), None)?.quote(row)
+}
+
+fn usage() -> Usage {
+    serde_json::from_value(json!({"id":"rid","app":"codex","at":1,"model":"test","provider":"source","input":3,"output":2,"cache_read":1,"source":"fixture"})).unwrap()
+}
+
+#[test]
+fn decimal_components_and_existing_cost_are_preserved() {
+    let rates = serde_json::from_value(
+        json!({"test":{"input":"0.000000000001","output":"2.125","cache_read":"0.10"}}),
+    )
+    .unwrap();
+    let mut row = usage();
+    quote(&mut row, &rates).unwrap();
+    assert_eq!(row.cost_usd.as_deref(), Some("0.000004350000000003"));
+    assert_eq!(row.cost_kind, CostKind::Estimate);
+    row.cost_usd = Some("8.250".into());
+    row.cost_kind = CostKind::Recorded;
+    row.quote = None;
+    quote(&mut row, &rates).unwrap();
+    assert_eq!(row.cost_usd.as_deref(), Some("8.250"));
+}
+
+#[test]
+fn missing_rates_are_not_free_and_requested_tier_needs_its_own_price() {
+    let rates = serde_json::from_value(json!({"test":{"input":"1","output":"2"},"test@fast":{"input":"2","output":"4","cache_read":"0"}})).unwrap();
+    let mut row = usage();
+    quote(&mut row, &rates).unwrap();
+    assert_eq!(row.cost_kind, CostKind::Unknown);
+    row.tier = Some("flex".into());
+    row.cache_read = 0;
+    quote(&mut row, &rates).unwrap();
+    assert!(row.cost_usd.is_none());
+    row.tier = Some("fast".into());
+    quote(&mut row, &rates).unwrap();
+    assert_eq!(row.cost_usd.as_deref(), Some("0.000014"));
+}
+
+#[test]
+fn literal_model_suffix_cannot_inherit_a_service_tier_price() {
+    let rates = serde_json::from_value(json!({
+        "test@fast":{"input":"2","output":"4","cache_read":"0"},
+        "test@@fast":{"input":"1","output":"2","cache_read":"0"}
+    }))
+    .unwrap();
+    for (model, tier, expected) in [
+        ("test", Some("fast"), Some("0.000014")),
+        ("test@fast", None, Some("0.000007")),
+        ("test", Some("@fast"), None),
+        ("test@fast", Some("fast"), None),
+    ] {
+        let mut row = usage();
+        row.model = model.to_owned();
+        row.tier = tier.map(str::to_owned);
+        quote(&mut row, &rates).unwrap();
+        assert_eq!(row.cost_usd.as_deref(), expected);
+    }
+}
+
+fn book(policy: Policy, settings: serde_json::Value) -> Book {
+    let models = json!({
+        "open": {
+            "litellm_provider":"openai",
+            "input_cost_per_token":0.000002,"output_cost_per_token":0.000004,
+            "cache_read_input_token_cost":"2.5e-7","cache_creation_input_token_cost":"7.5e-7",
+            "input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.000008,
+            "cache_read_input_token_cost_priority":"5e-7","cache_creation_input_token_cost_priority":"1.5e-6",
+            "input_cost_per_token_above_1k_tokens_priority":"8e-6",
+            "output_cost_per_token_above_1k_tokens_priority":"12e-6",
+            "cache_read_input_token_cost_above_1k_tokens_priority":"1e-6",
+            "cache_creation_input_token_cost_above_1k_tokens_priority":"3e-6",
+            "input_cost_per_token_ultrafast":"10e-6","output_cost_per_token_ultrafast":"20e-6",
+            "input_cost_per_token_flex":"1e-6","output_cost_per_token_flex":"2e-6",
+        },
+        "test": {
+            "litellm_provider":"anthropic",
+            "input_cost_per_token":0.000005,"output_cost_per_token":0.000030,
+            "cache_read_input_token_cost":0,"provider_specific_entry":{"fast":3}
+        }
+    });
+    Book::new(
+        policy,
+        Catalog::new(),
+        serde_json::from_value(settings).unwrap(),
+        Some(Directory::new(models, Origin::Inline).unwrap()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn tier_and_long_context_prices_are_not_multiplied_twice() {
+    let book = book(
+        Policy::Strict,
+        json!({
+            "aliases":{"observed":"open"},
+            "provider_multipliers":{"p":"2"},
+            "tier_multipliers":{"open@priority":"99"}
+        }),
+    );
+    let mut row = usage();
+    row.input = 1000;
+    row.cache_write = 2;
+    row.tier = Some("fast".into());
+    row.tier_source = Some("request".into());
+    row.metadata = Some(
+        serde_json::from_value(json!({"evidence":"selected","provider_ref":"p",
+        "request_tier":"fast","response_tier":"priority","response_model":"observed"}))
+        .unwrap(),
+    );
+    let mut original = row.clone();
+    book.quote(&mut row).unwrap();
+    original.accept_quote(row.clone()).unwrap();
+    assert_eq!(row.cost_usd.as_deref(), Some("0.016062"));
+    let q = row.quote.unwrap();
+    assert_eq!(q.catalog, "litellm:openai");
+    assert_eq!(q.model, "open");
+    assert_eq!(q.tier.as_deref(), Some("priority"));
+    assert_eq!(q.tier_source.as_deref(), Some("response"));
+    assert_eq!(q.tier_multiplier, "1");
+    assert_eq!(q.provider_multiplier, "2");
+    assert_eq!(q.multiplier_source.as_deref(), Some("configured_provider"));
+    assert_eq!(q.rule.as_deref(), Some("alias/priority/above-1000"));
+    let parts = q.components.unwrap();
+    assert_eq!(parts.input, "0.016");
+    assert_eq!(parts.output, "0.000048");
+    assert_eq!(parts.cache_read, "0.000002");
+    assert_eq!(parts.cache_write, "0.000012");
+}
+
+#[test]
+fn explicit_short_prices_use_the_actual_tier_and_preserve_the_request() {
+    let book = book(Policy::Strict, json!({}));
+    for (requested, actual, expected) in [
+        ("fast", None, "0.000028"),
+        ("priority", Some("default"), "0.000014"),
+        ("priority", Some("standard"), "0.000014"),
+        ("ultrafast", None, "0.00007"),
+        ("flex", None, "0.000007"),
+    ] {
+        let mut row = usage();
+        row.pricing_model = Some("open".into());
+        row.cache_read = 0;
+        row.metadata = Some(
+            serde_json::from_value(json!({
+                "request_tier":requested,"response_tier":actual,"response_model":"test"
+            }))
+            .unwrap(),
+        );
+        let mut before = row.clone();
+        book.quote(&mut row).unwrap();
+        assert_eq!(row.cost_usd.as_deref(), Some(expected));
+        before.accept_quote(row).unwrap();
+    }
+}
+
+#[test]
+fn fast_multiplier_is_traceable_and_is_applied_exactly_once() {
+    for (settings, total, multiplier, source) in [
+        (json!({}), "0.000225", "3", "litellm_fast"),
+        (
+            json!({"tier_multipliers":{"test@fast":"1.5"},"provider_multipliers":{"source":"0.8"}}),
+            "0.00009",
+            "1.5",
+            "configured_tier+configured_provider",
+        ),
+    ] {
+        let mut row = usage();
+        row.tier = Some("fast".into());
+        book(Policy::Strict, settings).quote(&mut row).unwrap();
+        let q = row.quote.unwrap();
+        assert_eq!(q.tier_multiplier, multiplier);
+        assert_eq!(q.multiplier_source.as_deref(), Some(source));
+        assert_eq!(row.cost_usd.as_deref(), Some(total));
+    }
+}
+
+#[test]
+fn fallback_is_explicit_and_never_invents_missing_rates() {
+    let strict = book(Policy::Strict, json!({}));
+    let compat = book(Policy::Fallback, json!({}));
+    let mut no_tier = usage();
+    no_tier.tier = Some("priority".into());
+    strict.quote(&mut no_tier).unwrap();
+    assert_eq!(
+        no_tier.quote.as_ref().unwrap().reason.as_deref(),
+        Some("tier_unpriced")
+    );
+    assert!(no_tier.cost_usd.is_none());
+    compat.quote(&mut no_tier).unwrap();
+    assert_eq!(no_tier.cost_usd.as_deref(), Some("0.000075"));
+    assert!(
+        no_tier
+            .quote
+            .unwrap()
+            .rule
+            .unwrap()
+            .ends_with("/base_fallback")
+    );
+    let mut no_cache = usage();
+    no_cache.cache_write = 12;
+    for pricing in [&strict, &compat] {
+        pricing.quote(&mut no_cache).unwrap();
+        assert_eq!(
+            no_cache.quote.as_ref().unwrap().reason.as_deref(),
+            Some("component_unpriced")
+        );
+        assert!(no_cache.cost_usd.is_none());
+    }
+}
+
+#[test]
+fn unmeasured_is_not_free_and_zero_charge_is_not_repriced() {
+    let catalog =
+        serde_json::from_value(json!({"test":{"input":"0","output":"0","cache_read":"0"}}))
+            .unwrap();
+    let mut zero = usage();
+    quote(&mut zero, &catalog).unwrap();
+    assert_eq!(zero.cost_usd.as_deref(), Some("0"));
+    let original = zero.clone();
+    book(Policy::Strict, json!({})).quote(&mut zero).unwrap();
+    assert_eq!(zero, original);
+    let mut unknown = usage();
+    unknown.input = 0;
+    unknown.output = 0;
+    unknown.cache_read = 0;
+    unknown.metadata = Some(serde_json::from_value(json!({"tokens_known":false})).unwrap());
+    quote(&mut unknown, &catalog).unwrap();
+    assert_eq!(
+        unknown.quote.as_ref().unwrap().reason.as_deref(),
+        Some("tokens_unknown")
+    );
+    assert!(unknown.cost_usd.is_none());
+    book(Policy::Strict, json!({})).quote(&mut unknown).unwrap();
+    assert!(unknown.cost_usd.is_none());
+}
+
+#[test]
+fn unsupported_precision_and_context_overflow_are_reported_per_record() {
+    let mut overflow = usage();
+    overflow.input = u64::MAX;
+    let engine = book(
+        Policy::Strict,
+        json!({"provider_multipliers":{"source":"0.000000000000000001"}}),
+    );
+    engine.quote(&mut overflow).unwrap();
+    assert_eq!(
+        overflow.quote.unwrap().reason.as_deref(),
+        Some("context_overflow")
+    );
+    let mut small = usage();
+    engine.quote(&mut small).unwrap();
+    assert_eq!(
+        small.quote.unwrap().reason.as_deref(),
+        Some("amount_unrepresentable")
+    );
+    assert!(small.cost_usd.is_none());
+}

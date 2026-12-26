@@ -32,13 +32,14 @@ class Upstream(BaseHTTPRequestHandler):
         elif codex:
             code, mime = 200, "text/event-stream"
             output = {"type": "response.completed", "response": {
-                "model": "actual-model", "service_tier": "priority",
+                "id": "resp_example", "model": "actual-model", "service_tier": "priority",
                 "usage": {"input_tokens": 123, "input_tokens_details": {"cached_tokens": 23},
                           "output_tokens": 15}}}
             raw = b'data: {"type":"response.output_text.delta","delta":"private-output"}\r\n\r\n'
             if data.get("burst"):
                 raw *= 16_384
-            raw += b"data: " + json.dumps(output).encode() + b"\n\ndata: [DONE]\n\n"
+            if not data.get("cancel"):
+                raw += b"data: " + json.dumps(output).encode() + b"\n\ndata: [DONE]\n\n"
             chunks = [raw] if data.get("burst") else [raw[i:i+17] for i in range(0, len(raw), 17)]
         else:
             code, mime = 200, "application/json"
@@ -244,6 +245,34 @@ class Pair(unittest.TestCase):
         self.assertEqual(hub.invoke("telemetry.summary", {"channel": "gateway"})["requests"], 1)
         self.assertEqual(len(server.observed), 1, "only accounting may retry")
 
+    def test_cancelled_stream_is_recorded_once_without_inventing_token_counts(self):
+        hub, node = self.hub, self.node
+        server = self.upstream()
+        account, provider = self.grant("codex", server)
+        offered = until(lambda: self.assigned(provider), "assigned provider")
+        lease = node.run("credential", "--app", "codex", "--provider", offered["id"],
+                         "--revision", str(offered["revision"])).stdout
+        request = Request(offered["base_url"] + "/responses",
+                          b'{"cancel":true,"hold":true,"model":"requested","service_tier":"fast"}',
+                          {"Authorization": "Bearer " + lease})
+        with build_opener(ProxyHandler({})).open(request, timeout=6) as stream:
+            self.assertIn(b"private-output", stream.readline())
+        records = lambda: hub.invoke("telemetry.history", {"channel": "gateway"})["records"]
+        rows = until(records, "caller cancellation", seconds=8)
+        server.release.set()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(server.observed), 1)
+        row, meta = rows[0], rows[0]["metadata_v2"]
+        self.assertEqual((row["node"], row["success_count"]), (node.id, 0))
+        self.assertEqual(meta["account_ref"], account["id"])
+        self.assertEqual(meta["provider_ref"], provider["id"])
+        self.assertEqual(meta["request_tier"], "fast")
+        self.assertEqual(meta["outcome"], "cancelled")
+        self.assertFalse(meta["tokens_known"])
+        self.assertNotIn("cost_usd", row)
+        self.assertNotIn("private-output", json.dumps(rows))
+        self.assertEqual(records(), rows)
+
     def test_high_volume_stream_is_not_cut_off_or_retried(self):
         hub, node = self.hub, self.node
         server = self.upstream()
@@ -303,11 +332,24 @@ class Pair(unittest.TestCase):
         self.assertTrue(node.json("launch", "agy")["ok"])
         self.assertEqual(server.observed, [("/v1/responses", True, None), ("/v1/responses", True, None),
             ("/v1beta/models/gemini-test:generateContent", True, None)])
-        until(lambda: hub.invoke("telemetry.summary", {"channel": "gateway"})["requests"] == 2,
+        until(lambda: hub.invoke("telemetry.summary", {"channel": "gateway"})["requests"] == 3,
               "gateway observations")
         rows = hub.invoke("telemetry.history", {"channel": "gateway"})["records"]
+        rejected, = [r for r in rows if r["status_code"] == 429]
+        self.assertEqual(rejected["metadata_v2"]["outcome"], "failed")
+        self.assertFalse(rejected["metadata_v2"]["tokens_known"])
+        self.assertNotIn("cost_usd", rejected)
         metrics = {r["app"]: (r["node"], r["input"], r["output"], r["tier"], r["tier_source"])
-                   for r in rows}
+                   for r in rows if r["success_count"] == 1}
+        measured, = [r for r in rows if r["app"] == "codex" and r["success_count"] == 1]
+        meta = measured["metadata_v2"]
+        self.assertEqual((meta["request_tier"], meta["response_tier"]), ("default", "priority"))
+        self.assertEqual((meta["evidence"], meta["account_ref"]), ("verified", account["id"]))
+        self.assertEqual(meta["provider_revision"], str(provider["revision"]))
+        self.assertTrue(meta["request_id"].startswith("response:"))
+        self.assertNotIn("resp_example", json.dumps(rows))
+        self.assertEqual((measured["request_model"], measured["pricing_model"]),
+                         ("demo", "actual-model"))
         self.assertEqual(metrics, {"codex": (node.id, 100, 15, "priority", "response"),
                                    "agy": (node.id, 5, 14, "standard", "response")})
         self.assertEqual(hub.invoke("telemetry.summary")["requests"], 0)

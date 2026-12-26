@@ -145,3 +145,94 @@ fn recover_before_pricing_and_bound_one_flush_to_one_batch() {
     .unwrap();
     assert_eq!(isolated["pending"], 1);
 }
+
+#[test]
+fn missing_counts_are_forwarded_as_unknown_and_new_fields_are_validated() {
+    let mut req = request("node", "codex", "event");
+    let row = &mut req.input["record"];
+    row["status_code"] = json!(429);
+    row["success_count"] = json!(0);
+    row["input"] = json!(0);
+    row["output"] = json!(0);
+    row["tier"] = json!("fast");
+    row["tier_source"] = json!("request");
+    row["metadata_v2"] = json!({
+        "tokens_known":false,"request_tier":"fast","outcome":"failed",
+        "evidence":"verified","account_ref":"account","provider_ref":"p","provider_revision":"4"
+    });
+    let item = measurement(&req).unwrap();
+    assert!(!item.tokens_known());
+    for (key, value) in [
+        ("outcome", json!("success")),
+        ("provider_ref", json!("other")),
+        ("account_ref", json!("private value")),
+        ("response_tier", json!("default")),
+        ("prompt", json!("private")),
+    ] {
+        let mut invalid = req.clone();
+        invalid.input["record"]["metadata_v2"][key] = value;
+        assert!(measurement(&invalid).is_err());
+    }
+    let dir = tempdir().unwrap();
+    let result = deliver(dir.path(), &req, |op, input| {
+        if op == "pricing.quote" {
+            anyhow::bail!("no pricing plugin");
+        }
+        assert_eq!(input["records"][0]["metadata_v2"]["tokens_known"], false);
+        assert!(input["records"][0].get("cost_usd").is_none());
+        let mut ack = receipt(1);
+        ack["data_version"] = json!(2);
+        Ok(ack)
+    })
+    .unwrap();
+    assert_eq!(result["inserted"], 1);
+}
+
+#[test]
+fn require_explicit_v2_receipts_for_observation_and_mixed_batch_replay() {
+    let dir = tempdir().unwrap();
+    let mut req = request("node", "codex", "fresh");
+    req.input["record"]["success_count"] = json!(1);
+    req.input["record"]["metadata_v2"] = json!({
+        "evidence":"verified","account_ref":"a","provider_ref":"p","provider_revision":"1",
+        "outcome":"success","tokens_known":true
+    });
+    let queued = deliver(dir.path(), &req, |op, input| {
+        if op == "pricing.quote" {
+            return Ok(input);
+        }
+        assert_eq!(op, "telemetry.ingest");
+        Ok(receipt(1))
+    })
+    .unwrap();
+    assert_eq!(queued["pending"], 1);
+    assert_eq!(queued["error"], "upgrade_local_ledger");
+    let legacy = request("node", "codex", "older");
+    deliver(dir.path(), &legacy, |_, _| anyhow::bail!("offline")).unwrap();
+    let mut frozen = Value::Null;
+    for version in [json!(1), json!("2"), json!(3), Value::Null, json!(2)] {
+        let replay = deliver(dir.path(), &flush(&req), |op, input| {
+            assert_eq!(op, "telemetry.ingest");
+            assert_eq!(input["records"].as_array().unwrap().len(), 2);
+            if frozen.is_null() {
+                frozen = input.clone();
+            }
+            assert_eq!(input, frozen);
+            let mut ack = receipt(2);
+            ack["data_version"] = version.clone();
+            Ok(ack)
+        })
+        .unwrap();
+        let mut status = json!({});
+        health(dir.path(), &req, &mut status).unwrap();
+        if version == 2 {
+            assert_eq!(replay["delivered"], 2);
+            assert_eq!(status["gateway_pending"], 0);
+            assert!(status.get("gateway_incompatible_nodes").is_none());
+        } else {
+            assert_eq!(replay["delivered"], 0);
+            assert_eq!(status["gateway_pending"], 2);
+            assert_eq!(status["gateway_incompatible_nodes"], json!(["node"]));
+        }
+    }
+}

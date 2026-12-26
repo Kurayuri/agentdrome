@@ -1,4 +1,4 @@
-use crate::queue::{Prepared, Queue};
+use crate::queue::{Checkpoint, Prepared, Queue};
 use agentdrome_metrics::{Observation, Usage};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -15,6 +15,11 @@ pub(super) type Invoke<'a> = dyn FnMut(&str, Value) -> Result<Value> + 'a;
 
 #[derive(Deserialize)]
 struct Page {
+    source_id: Option<String>,
+    coverage: Option<String>,
+    managed_profiles: Option<u64>,
+    generation: Option<String>,
+    cursor_version: Option<u64>,
     cursor: String,
     records: Vec<Usage>,
     has_more: bool,
@@ -23,11 +28,49 @@ struct Page {
     deferred: u64,
 }
 
-fn usages(app: &str, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<Prepared> {
+fn usages(queue: &Queue, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<Prepared> {
+    let old = queue.checkpoint()?;
+    let cursor = cursor.filter(|_| {
+        old.as_ref().map_or(queue.collector.is_none(), |c| {
+            c.compatible(queue.collector.as_ref())
+        })
+    });
+    let page = scan(queue, cursor, call)?;
+    // A collector may lose its cache without changing its binary or cursor
+    // format. Restart at the beginning instead of accepting a foreign offset.
+    if cursor.is_some()
+        && let (Some(prior), Some(new)) = (&old, &page.checkpoint)
+        && (prior.generation != new.generation
+            || prior.source_id != new.source_id
+            || prior.cursor_version != new.cursor_version)
+    {
+        return scan(queue, None, call);
+    }
+    Ok(page)
+}
+
+pub(super) fn scan(queue: &Queue, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<Prepared> {
     let page: Page = serde_json::from_value(call(
         "usage.collect",
         json!({"cursor":cursor,"limit":PAGE_SIZE}),
     )?)?;
+    let checkpoint = Checkpoint::new(
+        queue.collector.clone(),
+        &queue.app,
+        page.source_id.clone(),
+        page.generation.clone(),
+        page.cursor_version,
+    )?;
+    prepare_page(&queue.app, cursor, page, checkpoint, call)
+}
+
+fn prepare_page(
+    app: &str,
+    cursor: Option<&str>,
+    page: Page,
+    checkpoint: Checkpoint,
+    call: &mut Invoke<'_>,
+) -> Result<Prepared> {
     ensure!(
         !page.cursor.is_empty() && page.cursor.len() <= 4096,
         "invalid collector cursor"
@@ -62,8 +105,22 @@ fn usages(app: &str, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<Prep
         price(&mut records, call)?;
     }
     Ok(Prepared {
+        skip_upload: vec![],
+        coverage: page
+            .coverage
+            .filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "complete" | "roots_only" | "partial" | "unavailable" | "default_only"
+                )
+            })
+            .map(|state| crate::queue::Coverage {
+                state,
+                profiles: page.managed_profiles.filter(|n| *n <= i64::MAX as u64),
+            }),
         hub_id: None,
         cursor: Some(page.cursor),
+        checkpoint: Some(checkpoint),
         count: records.len(),
         batch: json!({"records":records}),
         more: page.has_more,
@@ -77,12 +134,7 @@ pub(super) fn price(records: &mut [Usage], call: &mut Invoke<'_>) -> Result<()> 
     let prices: Vec<Usage> = serde_json::from_value(quoted["records"].take())?;
     ensure!(prices.len() == records.len(), "missing price records");
     for (row, price) in records.iter_mut().zip(prices) {
-        price.validate()?;
-        if row.cost_usd.is_none() {
-            row.cost_kind = price.cost_kind;
-            row.cost_usd.clone_from(&price.cost_usd);
-        }
-        ensure!(*row == price, "pricing modified immutable usage fields");
+        row.accept_quote(price)?;
     }
     Ok(())
 }
@@ -95,14 +147,37 @@ fn quota(app: &str, call: &mut Invoke<'_>) -> Result<Prepared> {
         "quota unavailable"
     );
     Ok(Prepared {
+        skip_upload: vec![],
+        coverage: None,
         hub_id: None,
         cursor: None,
+        checkpoint: None,
         count: 1,
         batch: json!({"observations":[sample]}),
         more: false,
         remaining: None,
         deferred: 0,
     })
+}
+
+fn confirm_page(value: &Value, item: &Prepared) -> Result<(u64, Vec<usize>)> {
+    let version = agentdrome_metrics::data_version(&item.batch);
+    ensure!(
+        version == 1 || value["data_version"] == version,
+        "upgrade local ledger"
+    );
+    let count = receipt_conflicts(value, item.count)?;
+    let indices: Vec<usize> = if let Some(positions) = value.get("conflict_indices") {
+        let indices: Vec<usize> = serde_json::from_value(positions.clone())?;
+        ensure!(
+            indices.len() as u64 == count,
+            "incomplete conflict positions"
+        );
+        indices
+    } else {
+        Vec::new()
+    };
+    Ok((count, indices))
 }
 
 fn receipt_conflicts(value: &Value, count: usize) -> Result<u64> {
@@ -127,22 +202,50 @@ pub(super) fn check_ack(value: &Value, count: usize) -> Result<()> {
     Ok(())
 }
 
+pub fn resume(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
+    let Some(item) = queue.state(lane)?.1 else {
+        return Ok(json!({"status":"empty"}));
+    };
+    let reply = call("telemetry.ingest", item.batch.clone())?;
+    let (count, indices) = confirm_page(&reply, &item)?;
+    if count > 0 && indices.is_empty() {
+        queue.failed(lane, "staged_ingest_conflict")?;
+        return Ok(json!({"status":"conflict"}));
+    }
+    queue.settle(lane, &item, &indices)?;
+    Ok(json!({"status":if count==0{"ok"}else{"conflict"},"count":item.count-indices.len()}))
+}
+
 fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
     let start = Instant::now();
     let mut count = 0usize;
     let mut batches = 0;
     let mut conflicts = 0u64;
+    let mut isolated = 0;
     let mut more = false;
     let mut remaining = None;
     let mut deferred = 0;
     let mut error = None;
-    for _ in 0..MAX_PAGES {
+    // A paired usage page can additionally need a pre-ingest lookup.
+    let pages = if lane == "usage" && queue.can_compare && queue.hub_id.is_some() {
+        60
+    } else {
+        MAX_PAGES
+    };
+    for _ in 0..pages {
         let (cursor, prior) = queue.state(lane)?;
         let item = if let Some(item) = prior {
             item
         } else {
+            if lane == "usage" && queue.requires_review()? {
+                error = Some("binding_review_required");
+                break;
+            }
             let result = if lane == "usage" {
-                usages(&queue.app, cursor.as_deref(), call)
+                queue.scanning(true)?;
+                let result = usages(queue, cursor.as_deref(), call);
+                queue.scanning(false)?;
+                result
             } else {
                 quota(&queue.app, call)
             };
@@ -154,11 +257,29 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
                 });
                 break;
             };
+            if lane == "usage" && queue.hub_id.is_some() && queue.can_compare && item.count > 0 {
+                let checked = call("telemetry.compare", item.batch.clone()).and_then(|v| {
+                    let indices: Vec<usize> = serde_json::from_value(v["replayed"].clone())?;
+                    ensure!(
+                        indices.len() as u64
+                            == v["unchanged"].as_u64().context("invalid comparison")?
+                            && indices.windows(2).all(|w| w[0] < w[1])
+                            && indices.last().is_none_or(|i| *i < item.count),
+                        "invalid replay indices"
+                    );
+                    Ok(indices)
+                });
+                let Ok(indices) = checked else {
+                    error = Some("usage_compare_failed");
+                    break;
+                };
+                item.skip_upload = indices;
+            }
             queue.stage(lane, &mut item)?;
             item
         };
         let ack = call("telemetry.ingest", item.batch.clone());
-        let Ok(disputed) = ack.and_then(|reply| receipt_conflicts(&reply, item.count)) else {
+        let Ok((disputed, indices)) = ack.and_then(|reply| confirm_page(&reply, &item)) else {
             error = Some(if lane == "usage" {
                 "usage_ingest_failed"
             } else {
@@ -166,11 +287,11 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
             });
             break;
         };
-        if disputed > 0 {
+        conflicts += disputed;
+        if disputed > 0 && indices.is_empty() {
             // An aggregate receipt does not identify which rows were rejected.
             // Keep the exact batch for reconciliation, without advancing its
             // cursor or publishing an unacknowledged batch to the hub.
-            conflicts = disputed;
             error = Some(if lane == "usage" {
                 "usage_ingest_conflict"
             } else {
@@ -178,9 +299,14 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
             });
             break;
         }
-        queue.commit(lane, &item)?;
+        if indices.is_empty() {
+            queue.commit(lane, &item)?;
+        } else {
+            queue.settle(lane, &item, &indices)?;
+            isolated += indices.len();
+        }
         batches += 1;
-        count += item.count;
+        count += item.count - indices.len();
         more = item.more;
         remaining = item.remaining;
         deferred = item.deferred;
@@ -198,6 +324,10 @@ fn lane(queue: &mut Queue, lane: &str, call: &mut Invoke<'_>) -> Result<Value> {
         result["deferred"] = json!(deferred);
     } else {
         result["observations"] = json!(count);
+    }
+    if isolated > 0 {
+        result["status"] = json!("partial");
+        result["quarantined"] = json!(isolated);
     }
     if let Some(code) = error {
         queue.failed(lane, code)?;
@@ -222,7 +352,7 @@ pub fn sync(
         }
         let status = lane(queue, key, &mut call)?;
         success |= status["status"] == "ok" || status["batches"].as_u64().is_some_and(|n| n > 0);
-        failure |= status["status"] == "failed";
+        failure |= status["status"] == "failed" || status["status"] == "partial";
         result[key] = status;
     }
     result["status"] = json!(if !failure {

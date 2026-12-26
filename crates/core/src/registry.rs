@@ -1,4 +1,8 @@
+mod diagnostics;
 mod management;
+mod release;
+mod suite;
+pub use suite::{Member, Suite};
 #[cfg(test)]
 mod tests;
 use crate::policy::{Group, Scope};
@@ -17,6 +21,16 @@ pub(crate) fn bad(message: impl Into<String>) -> Fault {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Settings {
+    /// Retain the reservation after unregistering an older external package.
+    /// Both implementations would otherwise share the same private directory.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    name_conflicts: BTreeSet<String>,
+    #[serde(default)]
+    suites: suite::State,
+    #[serde(default)]
+    previous: BTreeMap<String, release::Version>,
+    #[serde(default)]
+    initialized: BTreeSet<String>,
     disabled: BTreeSet<String>,
     installed: BTreeMap<String, String>,
     bindings: Vec<Binding>,
@@ -25,6 +39,70 @@ struct Settings {
     #[serde(default)]
     manifests: BTreeMap<String, Manifest>,
 }
+
+impl Settings {
+    fn reserve_names(&mut self, store: &Store, bundled: &[(String, PathBuf)]) -> Outcome<bool> {
+        let mut names = BTreeSet::new();
+        let mut changed = false;
+        for (id, _) in bundled {
+            if !valid_id(id) || !names.insert(id) {
+                return Err(bad("Invalid or duplicate bundled plugin identifier"));
+            }
+            if self.installed.contains_key(id) {
+                changed |= self.name_conflicts.insert(id.clone());
+            } else if self.name_conflicts.contains(id) {
+                // Only a confirmed absence is safe. An unreadable directory or
+                // dangling symlink still belongs to the previous installation.
+                let path = store.home().join("data").join(id);
+                if fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    changed |= self.name_conflicts.remove(id);
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// New optional operations must follow the existing store, even if its
+    /// current plugin cannot serve them. A disabled or missing owner is never
+    /// a reason to direct a call to a different store.
+    fn extend_family(&mut self, initial: &str, members: &[&str]) -> Outcome<bool> {
+        let mut owners = self
+            .bindings
+            .iter()
+            .filter(|b| {
+                b.app.is_empty()
+                    && b.instance.is_empty()
+                    && members.contains(&b.capability.as_str())
+            })
+            .map(|b| b.plugin.as_str());
+        let owner = owners.next().unwrap_or(initial);
+        if owners.any(|other| other != owner) {
+            return Err(bad("Conflicting owners for a stateful capability family"));
+        }
+        let owner = owner.to_owned();
+        let mut added = false;
+        for &id in members {
+            if self
+                .bindings
+                .iter()
+                .any(|b| b.capability == id && b.app.is_empty() && b.instance.is_empty())
+            {
+                continue;
+            }
+            self.bindings.push(Binding {
+                capability: id.to_owned(),
+                plugin: owner.clone(),
+                app: String::new(),
+                instance: String::new(),
+            });
+            added = true;
+        }
+        Ok(added)
+    }
+}
+
 #[derive(Clone)]
 pub struct Plugin {
     pub info: PluginInfo,
@@ -54,6 +132,7 @@ pub struct Registry {
     config: Settings,
     stateful: BTreeSet<&'static str>,
     groups: Vec<Group>,
+    suites: &'static [Suite],
     pub generation: u64,
 }
 fn verify(m: &Manifest) -> Outcome<()> {
@@ -101,6 +180,16 @@ fn digest(exe: &Path) -> Outcome<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 impl Registry {
+    fn name_conflict(&self, id: &str) -> Option<&'static str> {
+        self.config.name_conflicts.contains(id).then(|| {
+            if self.config.installed.contains_key(id) {
+                "bundled_name_conflict"
+            } else {
+                "retained_external_data"
+            }
+        })
+    }
+
     pub async fn load(
         store: &Store,
         bundled: Vec<(String, PathBuf)>,
@@ -111,22 +200,18 @@ impl Registry {
             .map_err(internal_error)?
             .unwrap_or_default();
         let mut stateful = BTreeSet::new();
-        for &(capability, plugin) in &policy.owners {
-            if !stateful.insert(capability) {
-                return Err(bad("Stateful capability declared twice"));
-            }
-            if !config
-                .bindings
-                .iter()
-                .any(|b| b.capability == capability && b.app.is_empty() && b.instance.is_empty())
+        let mut seeded = config.reserve_names(store, &bundled)?;
+        for (initial, members) in &policy.owners {
+            if members.is_empty()
+                || members
+                    .iter()
+                    .any(|&id| !valid_id(id) || !stateful.insert(id))
             {
-                config.bindings.push(Binding {
-                    capability: capability.into(),
-                    plugin: plugin.into(),
-                    app: String::new(),
-                    instance: String::new(),
-                });
+                return Err(bad(
+                    "Stateful capability families must be non-empty and disjoint",
+                ));
             }
+            seeded |= config.extend_family(initial, members)?;
         }
         let mut grouped = stateful.clone();
         for group in &policy.groups {
@@ -139,15 +224,47 @@ impl Registry {
                 return Err(bad("Capability groups must be non-empty and disjoint"));
             }
         }
+        for &(initial, members) in &policy.defaults {
+            if !policy
+                .groups
+                .iter()
+                .any(|g| g.scope == Scope::Global && g.members == members)
+            {
+                return Err(bad("Default binding requires a complete global group"));
+            }
+            if config.name_conflicts.contains(initial)
+                || !config.initialized.insert(members[0].to_owned())
+            {
+                continue;
+            }
+            seeded = true;
+            if !config
+                .bindings
+                .iter()
+                .any(|b| members.contains(&b.capability.as_str()))
+            {
+                config.bindings.extend(members.iter().map(|id| Binding {
+                    capability: (*id).into(),
+                    plugin: initial.into(),
+                    app: String::new(),
+                    instance: String::new(),
+                }));
+            }
+        }
+        suite::validate(policy.suites)?;
         let mut registry = Self {
             plugins: BTreeMap::new(),
             config,
             stateful,
+            suites: policy.suites,
             groups: policy.groups.clone(),
             generation: 0,
         };
         let mut candidates = bundled
             .into_iter()
+            // Keep the installed registration addressable for an explicit
+            // disable, unbind and uninstall. Neither program is discovered.
+            .filter(|(id, _)| !registry.config.installed.contains_key(id))
             .map(|(id, path)| (id, path, None))
             .collect::<Vec<_>>();
         for (id, hash) in &registry.config.installed {
@@ -165,6 +282,13 @@ impl Registry {
                 return Err(bad("Invalid or duplicate plugin identifier"));
             }
             let discovered = async {
+                if let Some(code) = registry.name_conflict(&id) {
+                    return Err(bad(if code == "bundled_name_conflict" {
+                        format!("外部插件 {id} 与当前发行版同名，已隔离两种实现。请在本机检查绑定、停用并卸载外部插件，保留原数据。")
+                    } else {
+                        format!("插件 {id} 保留了同名外部插件的数据。请停服并手动归档 data/{id} 后重启。")
+                    }));
+                }
                 if let Some(ref hash) = hash
                     && digest(&path)? != *hash
                 {
@@ -217,6 +341,11 @@ impl Registry {
             };
             registry.plugins.insert(id, Plugin { info, exe: path });
         }
+        if seeded {
+            store
+                .set("registry", &registry.config)
+                .map_err(internal_error)?;
+        }
         Ok(registry)
     }
     fn compatible(&self, m: &Manifest) -> Outcome<()> {
@@ -265,6 +394,7 @@ impl Registry {
     }
     pub fn snapshot(&self, node: Node, nodes: Vec<Node>) -> Snapshot {
         Snapshot {
+            suites: self.suite_list(),
             node,
             nodes,
             plugins: self.plugins.values().map(|p| self.advertised(p)).collect(),
@@ -336,6 +466,10 @@ impl Registry {
             ));
         }
         Ok(owner)
+    }
+    pub(crate) fn has_binding(&self, req: &Invoke) -> bool {
+        self.owner(req, self.group(&req.capability))
+            .is_ok_and(|v| v.is_some())
     }
     pub fn select(&self, req: &Invoke) -> Outcome<&Plugin> {
         let group = self.group(&req.capability);

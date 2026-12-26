@@ -11,6 +11,30 @@ use tungstenite::{Message, WebSocket, client::client_with_config, protocol::WebS
 
 const TIMEOUT: Duration = Duration::from_secs(7);
 
+#[derive(Debug)]
+pub struct Rejected(pub &'static str);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Codex RPC rejected ({})", self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+fn rejection(error: &Value) -> Rejected {
+    let code = error["data"]["statusCode"]
+        .as_i64()
+        .or_else(|| error["code"].as_i64());
+    Rejected(match code {
+        Some(401 | 403) => "auth_expired",
+        Some(408 | 504) => "timeout",
+        Some(429) => "rate_limited",
+        Some(-32601) => "unsupported",
+        _ => "upstream_error",
+    })
+}
+
 pub struct Client {
     stream: WebSocket<UnixStream>,
     next: u32,
@@ -70,10 +94,17 @@ impl Rpc for Client {
         while Instant::now() < deadline {
             let timeout = deadline.saturating_duration_since(Instant::now());
             self.stream.get_mut().set_read_timeout(Some(timeout))?;
-            let message = self
-                .stream
-                .read()
-                .map_err(|_| anyhow!("Codex RPC {method} disconnected or timed out"))?;
+            let message = self.stream.read().map_err(|error| match error {
+                tungstenite::Error::Io(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    anyhow!(Rejected("timeout"))
+                }
+                _ => anyhow!("Codex RPC {method} disconnected"),
+            })?;
             let Message::Text(text) = message else {
                 continue;
             };
@@ -83,13 +114,13 @@ impl Rpc for Client {
                 continue;
             }
             // Errors and config results can contain credentials. Never forward them verbatim.
-            ensure!(
-                value.get("error").is_none() && value.get("result").is_some(),
-                "Codex rejected {method}"
-            );
+            if let Some(error) = value.get("error") {
+                return Err(rejection(error).into());
+            }
+            ensure!(value.get("result").is_some(), "Codex rejected {method}");
             return Ok(value["result"].take());
         }
-        bail!("Codex RPC {method} timed out")
+        bail!(Rejected("timeout"))
     }
 }
 

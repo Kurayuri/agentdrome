@@ -1,4 +1,5 @@
 mod catalog;
+mod lifecycle;
 mod manifest;
 
 use agentdrome_plugin_sdk::{Call, Context, Phase, Role, serve};
@@ -21,8 +22,15 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                 .into_iter()
                 .filter(|p| current(p, call))
                 .collect::<Vec<_>>();
-            Ok(json!({"providers":providers,"retired":catalog::retired(&db)?}))
+            Ok(
+                json!({"providers":lifecycle::search(providers,input),"retired":catalog::retired(&db)?}),
+            )
         }
+        "provider.export" => lifecycle::export(&db, call),
+        "provider.import" => lifecycle::import(ctx, &mut db, call),
+        "provider.copy" => lifecycle::copy(ctx, &mut db, call),
+        "provider.history" => lifecycle::history(&db, call),
+        "provider.revert" => lifecycle::revert(ctx, &mut db, call),
         "provider.references" => {
             let account = input["account_id"].as_str().context("需要账号 ID")?;
             let count = catalog::list(&db, "")?
@@ -51,9 +59,10 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             if old.is_none() {
                 provider.id = uuid::Uuid::new_v4().to_string()
             }
-            catalog::write(&db, &provider)?;
+            catalog::commit(&mut db, old.as_ref(), &provider, "save")?;
             Ok(json!(provider))
         }
+        "provider.balance" | "provider.discovery" => authorize(ctx, &db, call),
         "provider.offers" => offers(ctx, &db, call),
         "provider.receive" => receive(&mut db, call),
         "provider.get" | "provider.remove" | "provider.resolve" => {
@@ -68,7 +77,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                     return Ok(preview);
                 }
                 ensure!(call.preview.as_ref() == Some(&preview), "供应商已改变");
-                catalog::remove(&mut db, id)?;
+                catalog::remove(&mut db, &p)?;
                 return Ok(json!({"removed":id}));
             }
             let gateway = input["gateway"] == true && call.capability == "provider.resolve";
@@ -123,6 +132,46 @@ fn current(p: &Provider, call: &Call) -> bool {
     !p.assigned || call.role == Role::Node && call.hub_id.is_some() && p.assigned_by == call.hub_id
 }
 
+/// Separate private grants for opt-in billing and model discovery. Neither
+/// can select an endpoint or account independently of the reviewed binding.
+fn authorize(ctx: &mut Context, db: &Connection, call: &Call) -> Result<Value> {
+    let request = &call.input;
+    let id = request["provider_id"].as_str().context("缺少供应商 ID")?;
+    let p = catalog::get(db, id)?;
+    ensure!(
+        p.id == id
+            && !p.assigned
+            && (p.app == call.app || call.app.is_empty())
+            && p.protocol != "native"
+            && request["provider_revision"] == p.revision
+            && request["account_id"] == p.account_id,
+        "供应商绑定已改变"
+    );
+    if call.capability == "provider.balance" {
+        ensure!(
+            call.app == p.app
+                && !p.balance_method.disabled()
+                && request["balance_method"] == json!(p.balance_method),
+            "余额查询尚未启用"
+        );
+    } else {
+        ensure!(call.phase == Phase::Apply, "模型发现需要明确确认");
+    }
+    ensure!(
+        !call.node.is_empty()
+            && call.local_node == call.node
+            && (p.custody == "local" || (p.custody == "hub" && call.role == Role::Hub)),
+        "只能在密钥托管端使用此授权"
+    );
+    let key = ctx.call(
+        "account.resolve",
+        json!({
+            "id":p.account_id,"local_revision":request["account_revision"],"custody":p.custody,"app":p.app
+        }),
+    )?;
+    Ok(json!({"base_url":p.base_url,"protocol":p.protocol,"api_key":key["api_key"]}))
+}
+
 // The center publishes only display metadata for explicitly authorized accounts.
 // The local relay URL is always chosen on the device, never by the peer.
 fn offers(ctx: &mut Context, db: &Connection, call: &Call) -> Result<Value> {
@@ -148,6 +197,8 @@ fn offers(ctx: &mut Context, db: &Connection, call: &Call) -> Result<Value> {
         });
         if permitted {
             p.base_url.clear();
+            // An assignment authorizes inference through the gateway only.
+            p.balance_method = catalog::BalanceMethod::None;
             out.push(p);
         }
     }
@@ -177,6 +228,7 @@ fn receive(db: &mut Connection, call: &Call) -> Result<Value> {
             "invalid provider offer"
         );
         let suffix = if p.protocol == "responses" { "/v1" } else { "" };
+        p.balance_method = catalog::BalanceMethod::None;
         p.base_url = format!("http://127.0.0.1:{port}/gateway/{}{suffix}", p.id);
         p.assigned = true;
         p.assigned_by = Some(hub.to_owned());
@@ -225,6 +277,8 @@ fn import(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value> 
         }
         let mut edit = row.clone();
         edit["account_id"] = json!(&id);
+        // Imported metadata cannot opt a user into credentialed queries.
+        edit["balance_method"] = json!("none");
         let edit: Edit = serde_json::from_value(edit).context("invalid metadata")?;
         let account = json!({"id":id,"name":edit.name,"app":edit.app,"custody":"local","kind":if edit.protocol=="native"{"native"}else{"api_key"}});
         providers.push(edit.prepare(&account, None)?);
@@ -236,6 +290,10 @@ fn import(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value> 
     let tx = db.transaction()?;
     for provider in &providers {
         catalog::write(&tx, provider)?;
+        ensure!(
+            &catalog::get(&tx, &provider.id)? == provider,
+            "供应商回读失败"
+        );
     }
     tx.commit()?;
     Ok(json!({"inserted":providers.len(),"duplicates":duplicates.len(),"duplicates_id":duplicates}))

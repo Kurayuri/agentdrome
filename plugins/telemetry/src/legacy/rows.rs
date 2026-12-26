@@ -6,13 +6,19 @@ use chrono::{FixedOffset, Local, NaiveDate, TimeZone};
 use rusqlite::Row;
 use sha2::{Digest, Sha256};
 
-fn interval(row: &Row<'_>, date: &str, offset: Option<i32>) -> Result<(i64, i64)> {
+pub(super) struct Imported {
+    pub entry: Entry,
+    pub source_node: Option<String>,
+    pub boundary: Option<&'static str>,
+}
+
+fn interval(row: &Row<'_>, date: &str, offset: Option<i32>) -> Result<(i64, i64, &'static str)> {
     if let (Some(start), Some(end)) = (
         row.get::<_, Option<i64>>("day_start_utc")?,
         row.get::<_, Option<i64>>("day_end_utc")?,
     ) && end > start
     {
-        return Ok((start, end));
+        return Ok((start, end, "source_utc"));
     }
     let day = NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
     let midnight = |date: NaiveDate| -> Result<i64> {
@@ -36,6 +42,11 @@ fn interval(row: &Row<'_>, date: &str, offset: Option<i32>) -> Result<(i64, i64)
     Ok((
         midnight(day)?,
         midnight(day.succ_opt().context("invalid rollup date")?)?,
+        if offset.is_some() {
+            "fixed_offset"
+        } else {
+            "local_zone"
+        },
     ))
 }
 
@@ -67,7 +78,7 @@ pub(super) fn usage(
     host: &str,
     table: &str,
     daily: bool,
-    mut accept: impl FnMut(Entry) -> Result<()>,
+    mut accept: impl FnMut(Imported) -> Result<()>,
 ) -> Result<()> {
     // Table names are constants; projections are assembled exclusively from this allowlist.
     // Omit raw provider settings, request contents, errors and session text by construction.
@@ -119,15 +130,20 @@ pub(super) fn usage(
         .prepare(&format!("SELECT {projection} FROM {table}"))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let node = source.node(host, row.get("node_id")?)?;
+        let source_node: Option<String> = if source.rank == 3 {
+            row.get("node_id")?
+        } else {
+            None
+        };
+        let node = source.node(host, source_node.as_deref())?;
         let app: String = row.get("app_type")?;
         let provider = optional(row, "provider_id")?.unwrap_or_else(|| "unknown".to_owned());
         let model = optional(row, "model")?.unwrap_or_else(|| "unknown".to_owned());
         let request_model = optional(row, "request_model")?;
         let pricing_model = optional(row, "pricing_model")?;
-        let (id, at, end, requests, origin) = if daily {
+        let (id, at, end, requests, origin, boundary) = if daily {
             let date: String = row.get("date")?;
-            let (start, end) = interval(row, &date, source.source.utc_offset_minutes)?;
+            let (start, end, boundary) = interval(row, &date, source.source.utc_offset_minutes)?;
             let id = Sha256::digest(serde_json::to_vec(&(
                 &date,
                 &provider,
@@ -141,6 +157,7 @@ pub(super) fn usage(
                 Some(end),
                 row.get("request_count")?,
                 "daily_rollup".to_owned(),
+                Some(boundary),
             )
         } else {
             (
@@ -149,8 +166,13 @@ pub(super) fn usage(
                 None,
                 1,
                 optional(row, "data_source")?.unwrap_or_else(|| "legacy".to_owned()),
+                None,
             )
         };
+        ensure!(
+            !id.starts_with("gateway:"),
+            "legacy request uses the reserved gateway namespace"
+        );
         let cache_read = row.get::<_, Option<u64>>("cache_read_tokens")?.unwrap_or(0);
         let cache_write = row
             .get::<_, Option<u64>>("cache_creation_tokens")?
@@ -196,12 +218,18 @@ pub(super) fn usage(
             request_model,
             pricing_model,
             avg_latency_ms: optional(row, "avg_latency_ms")?,
+            metadata: None,
+            quote: None,
             success_count: row.get("success_count")?,
         };
-        accept(Entry {
-            node,
-            rank: source.rank,
-            metric: Metric::Usage(Box::new(metric)),
+        accept(Imported {
+            source_node,
+            boundary,
+            entry: Entry {
+                node,
+                rank: source.rank,
+                metric: Metric::Usage(Box::new(metric)),
+            },
         })?;
     }
     Ok(())
@@ -210,9 +238,36 @@ pub(super) fn usage(
 pub(super) fn quota(
     source: &Snapshot,
     host: &str,
-    mut accept: impl FnMut(Entry) -> Result<()>,
+    mut accept: impl FnMut(Imported) -> Result<()>,
 ) -> Result<()> {
     let central = source.rank == 3;
+    for (table, required) in [
+        (
+            "quota_observations",
+            &["observation_id", "app_type", "provider_id", "sampled_at"][..],
+        ),
+        (
+            "quota_metrics",
+            &[
+                "observation_id",
+                "metric_key",
+                "metric_label",
+                "utilization_percent",
+                "used",
+                "remaining",
+                "total",
+                "unit",
+                "resets_at",
+            ][..],
+        ),
+    ] {
+        let actual = columns(&source.db, table)?;
+        ensure!(
+            required.iter().all(|name| actual.contains(*name))
+                && actual.contains("node_id") == central,
+            "missing or incompatible quota columns in {table}"
+        );
+    }
     let node = if central { "node_id" } else { "NULL" };
     let scope = if central {
         "AND node_id=?2"
@@ -244,6 +299,7 @@ pub(super) fn quota(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         ensure!(!windows.is_empty(), "incomplete quota observation");
         let sample = Observation {
+            target: None,
             id,
             app: row.get(1)?,
             provider: row.get(2)?,
@@ -251,10 +307,14 @@ pub(super) fn quota(
             status: "ok".to_owned(),
             metrics: windows,
         };
-        accept(Entry {
-            node: source.node(host, original)?,
-            rank: source.rank,
-            metric: Metric::Quota(sample),
+        accept(Imported {
+            entry: Entry {
+                node: source.node(host, original.as_deref())?,
+                rank: source.rank,
+                metric: Metric::Quota(Box::new(sample)),
+            },
+            source_node: original,
+            boundary: None,
         })?;
     }
     Ok(())

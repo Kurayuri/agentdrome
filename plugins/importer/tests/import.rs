@@ -1,7 +1,11 @@
 use agentdrome_agent_adapter::testing::Fixture;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::{cell::RefCell, fs, path::Path};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    path::Path,
+};
 
 fn fixture(root: &Path) -> Fixture<'_> {
     Fixture {
@@ -75,6 +79,21 @@ fn snapshot(path: &Path) {
     }
 }
 
+fn account(record: &Value) -> Value {
+    let native = record["kind"] == "native" || record["protocol"] == "native";
+    json!({"id":record["id"],"app":record["app"],"name":record["name"],"custody":"local",
+        "kind":if native {"native"} else {"api_key"},"revision":1,"status":if native {"login_required"} else {"unavailable"}})
+}
+
+fn provider(record: &Value) -> Value {
+    let mut row = record.clone();
+    row["account_id"] = record["id"].clone();
+    row["custody"] = json!("local");
+    row["assigned"] = json!(false);
+    row["revision"] = json!(1);
+    row
+}
+
 #[test]
 fn imports_only_compatible_public_metadata_and_reports_replays() {
     let root = tempfile::tempdir().unwrap();
@@ -84,7 +103,12 @@ fn imports_only_compatible_public_metadata_and_reports_replays() {
     let original = fs::read(&path).unwrap();
     let inserted = RefCell::new(Vec::<Value>::new());
     let callback = |cap: &str, params: &Value| match cap {
-        "provider.list" => json!({"providers":*inserted.borrow()}),
+        "account.list" => {
+            json!({"accounts":inserted.borrow().iter().map(account).collect::<Vec<_>>()})
+        }
+        "provider.list" => {
+            json!({"providers":inserted.borrow().iter().map(provider).collect::<Vec<_>>()})
+        }
         "catalog.import" => {
             assert!(inserted.borrow().is_empty(), "replayed an existing import");
             let records = params["records"].as_array().unwrap();
@@ -130,6 +154,13 @@ fn imports_only_compatible_public_metadata_and_reports_replays() {
     );
     assert_eq!(result["result"]["inserted"], 4, "{result}");
     assert_eq!(result["result"]["rebind_required"], 4);
+    assert_eq!(result["result"]["verified"], 4);
+    assert_eq!(result["result"]["before"]["accounts"], 0);
+    assert_eq!(result["result"]["after"]["providers"], 4);
+    assert_eq!(
+        result["result"]["after"],
+        result["result"]["expected_after"]
+    );
     assert!(!result.to_string().contains("do-not-copy"));
     let again = host.invoke(cap, "preview", input.clone(), Value::Null, callback);
     assert_eq!(again["result"]["matched"], 0);
@@ -149,6 +180,9 @@ fn refuses_active_database_and_invalidates_changed_snapshot() {
     let input = json!({"path":path,"dry_run":false,"app":"agy"});
     let cap = "migration.providers";
     let read_only = |name: &str, _: &Value| {
+        if name == "account.list" {
+            return json!({"accounts":[]});
+        }
         assert_eq!(name, "provider.list");
         json!({"providers":[]})
     };
@@ -184,7 +218,7 @@ fn retired_ids_prevent_reimport_and_invalidate_stale_previews() {
         "preview",
         input.clone(),
         Value::Null,
-        |_, _| json!({"providers":[]}),
+        |_, _| json!({"accounts":[],"providers":[]}),
     );
     let ids: Vec<_> = initial["result"]["items"]
         .as_array()
@@ -195,6 +229,9 @@ fn retired_ids_prevent_reimport_and_invalidate_stale_previews() {
         .collect();
     assert_eq!(ids.len(), 2);
     let retired = |name: &str, _: &Value| {
+        if name == "account.list" {
+            return json!({"accounts":[]});
+        }
         assert_eq!(name, "provider.list");
         json!({"providers":[],"retired":ids})
     };
@@ -222,7 +259,7 @@ fn retired_ids_prevent_reimport_and_invalidate_stale_previews() {
         "preview",
         input,
         Value::Null,
-        |_, _| json!({"providers":[],"retired":[7]}),
+        |_, _| json!({"accounts":[],"providers":[],"retired":[7]}),
     );
     assert!(malformed["error"].is_object());
 }
@@ -250,17 +287,24 @@ fn accounts_use_only_the_public_projection_and_recheck_before_writing() {
     assert!(!frame.to_string().contains("hidden"));
     let preview = &frame["result"];
     let id = &preview["items"][0]["id"];
-    let apply = |inserted| {
+    let apply = |inserted, visible| {
+        let committed = Cell::new(false);
         host.invoke(cap,"apply",input.clone(),preview.clone(),|name,body| match name {
+        "account.list" if committed.get() && visible=>json!({"accounts":[account(&preview["items"][0])]}),
         "account.import"=>{
+            committed.set(true);
             assert_eq!(*body,json!({"accounts":[{"id":id,"app":"codex","name":"Public","kind":"native"}]}));
             json!({"inserted":inserted})
         }
         _=>read(name,body)
     })
     };
-    assert_eq!(apply(1)["result"]["inserted"], 1);
-    assert!(apply(0)["error"].is_object());
+    assert_eq!(apply(1, true)["result"]["inserted"], 1);
+    assert!(apply(0, true)["error"].is_object());
+    assert!(
+        apply(1, false)["error"].is_object(),
+        "count alone cannot prove a write"
+    );
     for catalog in [
         json!({"accounts":[{"id":id}],"retired":[]}),
         json!({"accounts":[],"retired":[id]}),

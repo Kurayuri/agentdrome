@@ -1,18 +1,19 @@
 //! One-way catalog import. Never modify a source or transfer credentials.
+mod batch;
 mod identity;
 mod mapping;
 mod snapshot;
+mod target;
 
 use agentdrome_plugin_sdk::{
     Call, Capability, Context, Effect, Manifest, Phase, Visibility, serve,
 };
 use anyhow::{Context as _, Result, ensure};
-use identity::Source;
-use mapping::{Fields, Item, Record};
-use serde::Deserialize;
+use batch::Batch;
+use mapping::Record;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::PathBuf};
+use std::collections::HashSet;
+use target::Target;
 
 fn main() -> Result<()> {
     let mut manifest = Manifest::new(
@@ -24,12 +25,15 @@ fn main() -> Result<()> {
     .requires("provider.list")
     .requires("account.import")
     .requires("account.list");
-    let mut input = json!({"type":"object","required":["path"],"additionalProperties":false,"properties":{
+    let mut input = json!({"type":"object","oneOf":[{"required":["path"]},{"required":["sources"]}],"additionalProperties":false,"properties":{
         "path":{"type":"string","minLength":1,"title":"cc-switch.db 独立快照的绝对路径"},
         "app":{"type":"string","enum":["codex","agy"],"title":"仅导入指定应用"},
+        "sources":{"type":"array","title":"多份快照（与单份路径二选一）","minItems":1,"maxItems":32,
+            "items":{"type":"object","required":["path"],"additionalProperties":false,"properties":{
+                "path":{"type":"string","minLength":1},"app":{"type":"string","enum":["codex","agy"]}}}},
         "dry_run":{"type":"boolean","default":true,"title":"仅预演"}
     }});
-    let output = json!({"type":"object","required":["status","dry_run","matched","duplicates","skipped","inserted","rebind_required","items","snapshot_revision"]});
+    let output = json!({"type":"object","required":["status","dry_run","matched","duplicates","skipped","inserted","rebind_required","items","snapshot_revision","sources","before","expected_after","after","verified"]});
     manifest = manifest.capability(
         Capability::new(
             "migration.providers",
@@ -43,6 +47,8 @@ fn main() -> Result<()> {
         .output(output.clone()),
     );
     input["properties"]["source"] = json!({"type":"string","enum":["auth-hub","cockpit-tools"],"default":"auth-hub","title":"来源"});
+    input["properties"]["sources"]["items"]["properties"]["source"] =
+        input["properties"]["source"].clone();
     input["properties"]["path"]["title"] = json!("独立数据库快照或账号摘要索引的绝对路径");
     input["properties"]["app"]["title"] = json!("应用（Cockpit Tools 必选）");
     manifest = manifest.capability(
@@ -54,50 +60,6 @@ fn main() -> Result<()> {
             .output(output),
     );
     serve(manifest, handle)
-}
-
-fn dry_default() -> bool {
-    true
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    path: PathBuf,
-    app: Option<String>,
-    source: Option<Source>,
-    #[serde(default = "dry_default")]
-    dry_run: bool,
-}
-
-fn report(items: &[Item], revision: &str, dry_run: bool, status: &str) -> Value {
-    let count = |state: &str| items.iter().filter(|item| item.status == state).count();
-    let inserted = count("inserted");
-    let matched = count("matched") + inserted;
-    json!({"status":status,"snapshot_revision":revision,"dry_run":dry_run,"matched":matched,
-        "skipped":count("skipped"),"duplicates":count("duplicate"),"inserted":inserted,
-        "rebind_required":matched,"items":items})
-}
-
-fn mark_duplicates(items: &mut [Item], mut seen: HashSet<String>, retired: &HashSet<String>) {
-    seen.extend(retired.iter().cloned());
-    for item in items.iter_mut().filter(|i| i.status == "matched") {
-        if !seen.insert(item.record.id.clone()) {
-            item.status = "duplicate";
-            item.reason = if retired.contains(&item.record.id) {
-                match item.record.fields {
-                    Fields::Account { .. } => {
-                        "此来源的账号已删除，不自动恢复。若需使用，请手动新建账号"
-                    }
-                    Fields::Provider { .. } => {
-                        "此来源的供应商已删除，不自动恢复。若需使用，请手动新建供应商并选择账号"
-                    }
-                }
-            } else {
-                "同一来源标识已存在，保留现有绑定"
-            };
-        }
-    }
 }
 
 fn apply(ctx: &mut Context, accounts: bool, records: &[&Record]) -> Result<HashSet<String>> {
@@ -125,56 +87,23 @@ fn apply(ctx: &mut Context, accounts: bool, records: &[&Record]) -> Result<HashS
 }
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
-    let request: Request = serde_json::from_value(call.input.clone()).context("无效导入参数")?;
-    let target = (!call.app.is_empty()).then_some(call.app.as_str());
-    let filter = request.app.as_deref().or(target);
-    ensure!(
-        matches!(filter, None | Some("codex" | "agy")) && (target.is_none() || target == filter),
-        "应用筛选条件冲突"
-    );
-    let (mut items, list, field) = match call.capability.as_str() {
-        "migration.providers" if request.source.is_none() => (
-            snapshot::read(&request.path, filter)?,
-            "provider.list",
-            "providers",
-        ),
-        "migration.accounts" => (
-            request
-                .source
-                .unwrap_or_default()
-                .read(&request.path, filter)?,
-            "account.list",
-            "accounts",
-        ),
+    let accounts = match call.capability.as_str() {
+        "migration.accounts" => true,
+        "migration.providers" => false,
         _ => anyhow::bail!("unsupported migration"),
     };
-    // Hash only the approved public projection. Credential rotation alone must
-    // never create new items or derive a persistent fingerprint from secrets.
-    let revision = format!("{:x}", Sha256::digest(serde_json::to_vec(&items)?));
-    let catalog = ctx.call(list, json!({}))?;
-    let current = catalog[field].as_array().context("目标目录无效")?;
-    let seen = current
-        .iter()
-        .map(|p| p["id"].as_str().map(String::from).context("目录标识无效"))
-        .collect::<Result<HashSet<_>>>()?;
-    // A retired ID can still be referenced by an old CLI profile. Do not
-    // restore the associated binding by re-importing its original snapshot.
-    let retired: HashSet<String> = catalog
-        .get("retired")
-        .map(|ids| serde_json::from_value(ids.clone()))
-        .transpose()
-        .context("已删除条目列表无效")?
-        .unwrap_or_default();
-    mark_duplicates(&mut items, seen, &retired);
-    let preview = report(
-        &items,
-        &revision,
-        request.dry_run,
-        if request.dry_run {
-            "dry_run"
-        } else {
-            "preview"
-        },
+    let mut batch = Batch::load(accounts, &call.app, call.input.clone())?;
+    let before = Target::read(ctx, accounts)?;
+    before.plan(&mut batch.items)?;
+    let mut preview = batch.report()?;
+    preview["before"] = before.counts();
+    preview["expected_after"] = before.expected(&batch.items);
+    preview["target_revision"] = json!(before.revision()?);
+    preview["verified"] = json!(0);
+    preview["after"] = Value::Null;
+    preview["status"] = json!(if batch.dry_run { "dry_run" } else { "preview" });
+    preview["retry"] = json!(
+        "中断后可用相同快照和筛选条件重新预演。已有目录条目将跳过，待授权账号可继续完成供应商导入。"
     );
     if call.phase == Phase::Preview {
         return Ok(preview);
@@ -183,20 +112,42 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         call.phase == Phase::Apply && call.preview.as_ref() == Some(&preview),
         "快照或目标目录已变化，请重新预览"
     );
-    if request.dry_run {
+    if batch.dry_run {
         return Ok(preview);
     }
-    let records = items
+
+    let records = batch
+        .items
         .iter()
         .filter(|item| item.status == "matched")
         .map(|item| &item.record)
         .collect::<Vec<_>>();
-    if !records.is_empty() {
-        let duplicate_ids = apply(ctx, field == "accounts", &records)?;
-        mark_duplicates(&mut items, duplicate_ids, &retired);
-        for item in items.iter_mut().filter(|i| i.status == "matched") {
-            item.status = "inserted";
+    let after = if records.is_empty() {
+        before
+    } else {
+        let duplicates = apply(ctx, accounts, &records)
+            .context("导入未完成，请用相同来源重新预览并核对待授权账号")?;
+        for item in batch
+            .items
+            .iter_mut()
+            .filter(|item| item.status == "matched")
+        {
+            if duplicates.contains(&item.record.id) {
+                item.status = "duplicate";
+                item.decision = "concurrent_duplicate";
+                item.reason = "确认后该标识已存在，保留现有条目";
+            } else {
+                item.status = "inserted";
+            }
         }
+        Target::read(ctx, accounts).context("已请求写入，回读失败，请用相同来源重新预览核对")?
+    };
+    let mut result = batch.report()?;
+    for key in ["before", "expected_after", "target_revision", "retry"] {
+        result[key] = preview[key].take();
     }
-    Ok(report(&items, &revision, false, "applied"))
+    result["after"] = after.counts();
+    result["verified"] = json!(after.verify(&batch.items)?);
+    result["status"] = json!("applied");
+    Ok(result)
 }

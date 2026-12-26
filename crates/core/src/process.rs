@@ -114,9 +114,11 @@ impl Process {
         }
         Ok(v)
     }
-    pub async fn invoke(&mut self, call: &Call) -> Outcome<()> {
-        self.send(json!({"jsonrpc":"2.0","method":"invoke","params":call,"id":1}))
-            .await
+    pub async fn invoke(&mut self, call: &Call, resolved: Value) -> Outcome<()> {
+        self.send(
+            json!({"jsonrpc":"2.0","method":"invoke","params":call,"resolved":resolved,"id":1}),
+        )
+        .await
     }
     pub async fn finish(mut self, frame: Value) -> Outcome<Value> {
         drop(self.input);

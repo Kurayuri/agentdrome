@@ -21,6 +21,7 @@ pub fn metric(key: String, label: String, percent: Option<f64>, reset_at: Option
 
 pub fn observation(app: &str, provider: &str, status: &str, metrics: Vec<Metric>) -> Result<Value> {
     let event = Observation {
+        target: None,
         id: Uuid::new_v4().to_string(),
         app: app.into(),
         at: Utc::now().timestamp(),

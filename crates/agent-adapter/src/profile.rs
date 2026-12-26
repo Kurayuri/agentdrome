@@ -13,6 +13,10 @@ pub struct Native {
 }
 
 impl Native {
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
     pub fn selected(ctx: &mut Context, call: &Call) -> Result<Option<Self>> {
         let Some(value) = call.input.get("account_id") else {
             return Ok(None);
@@ -25,11 +29,21 @@ impl Native {
         Ok(Some(Self::lookup(ctx, &call.app, id)?))
     }
 
-    fn lookup(ctx: &mut Context, app: &str, id: &str) -> Result<Self> {
+    pub(crate) fn lookup(ctx: &mut Context, app: &str, id: &str) -> Result<Self> {
         ensure!(uuid::Uuid::parse_str(id).is_ok(), "invalid account ID");
         let metadata = ctx.call("account.get", json!({"id":id}))?;
+        Self::from_metadata(ctx, app, id, &metadata)
+    }
+
+    pub(crate) fn from_metadata(
+        ctx: &Context,
+        app: &str,
+        id: &str,
+        metadata: &Value,
+    ) -> Result<Self> {
         ensure!(
-            metadata["app"] == app
+            uuid::Uuid::parse_str(id).is_ok()
+                && metadata["app"] == app
                 && metadata["id"] == id
                 && metadata["kind"] == "native"
                 && metadata["custody"] == "local",

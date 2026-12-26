@@ -1,0 +1,130 @@
+{
+  "usage": {
+    "app": "codex",
+    "at": 60,
+    "cache_read": 2,
+    "cache_write": 0,
+    "cost_kind": "estimate",
+    "cost_usd": "0.000012",
+    "id": "example",
+    "input": 7,
+    "model": "demo",
+    "output": 4,
+    "provider": "_codex_session",
+    "requests": 1,
+    "revision": 7,
+    "source": "codex_session"
+  },
+  "observation": {
+    "app": "codex",
+    "at": 63,
+    "id": "quota:1",
+    "metrics": [
+      {
+        "key": "day",
+        "label": "daily",
+        "percent": 0.375,
+        "remaining": null,
+        "reset_at": 86462,
+        "total": null,
+        "unit": null,
+        "used": null
+      }
+    ],
+    "provider": "official",
+    "status": "ok"
+  },
+  "receipt": {
+    "conflicts": 0,
+    "duplicates": 0,
+    "inserted": 2,
+    "updated": 0
+  },
+  "snapshot": {
+    "digest": "016fca2aed1ce644006b6996ff209ced076e4da83a9b656046c58384569e21d6",
+    "next": null,
+    "offset": 0,
+    "previous": "",
+    "rows": [
+      {
+        "metric": {
+          "quota": {
+            "app": "codex",
+            "at": 63,
+            "id": "quota:1",
+            "metrics": [
+              {
+                "key": "day",
+                "label": "daily",
+                "percent": 0.375,
+                "remaining": null,
+                "reset_at": 86462,
+                "total": null,
+                "unit": null,
+                "used": null
+              }
+            ],
+            "provider": "official",
+            "status": "ok"
+          }
+        },
+        "node": "source",
+        "rank": 0
+      },
+      {
+        "metric": {
+          "usage": {
+            "app": "codex",
+            "at": 60,
+            "cache_read": 2,
+            "cache_write": 0,
+            "cost_kind": "estimate",
+            "cost_usd": "0.000012",
+            "id": "example",
+            "input": 7,
+            "model": "demo",
+            "output": 4,
+            "provider": "_codex_session",
+            "requests": 1,
+            "revision": 7,
+            "source": "codex_session"
+          }
+        },
+        "node": "source",
+        "rank": 0
+      }
+    ],
+    "schema": 1,
+    "snapshot": "8867af586e3c730808f3b6e9ffb33974",
+    "total": 2
+  },
+  "staged": "{\"hub_id\":\"original-hub\",\"cursor\":\"v1:9\",\"batch\":{\"records\":[{\"app\":\"codex\",\"at\":60,\"cache_read\":2,\"cache_write\":0,\"cost_kind\":\"estimate\",\"cost_usd\":\"0.000012\",\"id\":\"example\",\"input\":7,\"model\":\"demo\",\"output\":4,\"provider\":\"_codex_session\",\"requests\":1,\"revision\":7,\"source\":\"codex_session\"}]},\"count\":1,\"more\":false,\"remaining\":0,\"deferred\":0}",
+  "pending": {
+    "batch": {
+      "records": [
+        {
+          "app": "codex",
+          "at": 60,
+          "cache_read": 2,
+          "cache_write": 0,
+          "cost_kind": "estimate",
+          "cost_usd": "0.000012",
+          "id": "example",
+          "input": 7,
+          "model": "demo",
+          "output": 4,
+          "provider": "_codex_session",
+          "requests": 1,
+          "revision": 7,
+          "source": "codex_session"
+        }
+      ]
+    },
+    "digest": "7c6fca55e5b3a27954851f00d75095100bc35d25c393f7a1ff6e3ceda809c315",
+    "id": 1
+  },
+  "ack": {
+    "acknowledged": true,
+    "id": 1
+  }
+}

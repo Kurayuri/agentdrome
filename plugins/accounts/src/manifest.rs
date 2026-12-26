@@ -8,6 +8,9 @@ pub fn manifest() -> Manifest {
     "properties":{
         "id":{"type":"string","description":"编辑时填写现有账号 ID"},
         "name":{"type":"string","minLength":1,"maxLength":128},
+        "group":{"type":"string","maxLength":64,"description":"选填。留空清除分组。"},
+        "tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64},
+            "maxItems":32,"description":"选填。公开标签，使用逗号或换行分隔。"},
         "app":{"type":"string","enum":["codex","agy"]},
         "kind":{"type":"string","enum":["native","api_key"]},
         "custody":{"type":"string","enum":["local","hub"]},
@@ -21,7 +24,15 @@ pub fn manifest() -> Manifest {
             Capability::new("account.import", "接收待授权账号", Write)
                 .visibility(Visibility::Private),
         )
-        .capability(Capability::new("account.list", "账号列表", Read).presentation("table"))
+        .capability(
+            Capability::new("account.list", "账号列表", Read)
+                .presentation("table")
+                .input(
+                    json!({"type":"object","additionalProperties":false,"properties":{
+                "group":{"type":"string","maxLength":64},"tag":{"type":"string","maxLength":64},
+                "query":{"type":"string","maxLength":256}}}),
+                ),
+        )
         .capability(Capability::new("account.get", "账号详情", Read).input(id.clone()))
         .capability(
             Capability::new("account.resolve", "获取本次调用授权", Read)

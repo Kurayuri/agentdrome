@@ -48,7 +48,10 @@ class HostTests(unittest.TestCase):
         host.env["UNRELATED_SECRET"] = "not-inherited"
         host.start()
         info = host.json("plugin", "list")
-        self.assertEqual(len(info), 10)
+        expected = {"accounts", "providers", "codex", "antigravity", "pricing", "litellm",
+                    "usage", "telemetry", "sync", "gateway", "importer", "quota", "balance", "analysis",
+                    "presets", "models", "display"}
+        self.assertEqual({item["manifest"]["id"] for item in info}, expected)
         self.assertTrue(all(p["builtin"] and p["status"] == "ready" for p in info))
         probe_file = host.root / "probe"
         manifest = {"name": "Probe", "id": "probe", "version": "1", "protocol": 1,
@@ -108,7 +111,8 @@ class HostTests(unittest.TestCase):
         self.assertEqual(host.invoke("runtime.status", app="agy")["app"], "agy")
         group = host.json("plugin", "bind", "provider.activate", "antigravity", "--apply")["result"]
         self.assertEqual({b["capability"] for b in group["bindings"]},
-                         {"provider.activate", "provider.deactivate", "runtime.launch", "runtime.transcripts"})
+                         {"provider.activate", "provider.deactivate", "provider.selection", "provider.rollback",
+                          "runtime.launch", "runtime.transcripts"})
         self.assertFalse(group["migrates_data"])
         host.run("plugin", "bind", "telemetry.summary", "telemetry", "--apply", fail=True)
         host.run("plugin", "unbind", "telemetry.import", "telemetry", "--apply", fail=True)
@@ -148,6 +152,10 @@ class HostTests(unittest.TestCase):
 
     def test_partial_groups_never_become_automatic_routes(self):
         host = self.host
+        # Exercise auto-selection with no explicit owner. Fresh homes are
+        # initialized with the complete offline catalog group bound.
+        host.json("plugin", "unbind", "pricing.quote", "litellm", "--apply")
+        host.json("plugin", "disable", "litellm", "--apply")
         pricing = next(p["manifest"] for p in host.json("plugin", "list") if p["manifest"]["id"] == "pricing")
 
         def install(plugin, members, apps=()):
@@ -235,7 +243,7 @@ print(json.dumps(dict(jsonrpc="2.0", id=message["id"], result=result)))
 
     def test_partial_run_is_reported_and_audited(self):
         host = self.host
-        host.run("plugin", "disable", "pricing", "--apply")
+        host.run("plugin", "disable", "litellm", "--apply")
         # No active native CLI exists in the test home. A successful empty
         # usage scan may not disguise an unavailable required quota lane.
         run = host.run("invoke", "telemetry.sync", "--app", "codex", "--apply", fail=True)

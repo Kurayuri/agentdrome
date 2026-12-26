@@ -245,6 +245,8 @@ pub struct BindingGroup {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suites: Vec<Value>,
     pub node: Node,
     pub nodes: Vec<Node>,
     pub plugins: Vec<PluginInfo>,
@@ -257,6 +259,7 @@ impl Snapshot {
     /// Discovery metadata must use the same visibility as the operations
     /// themselves, including references to them in bindings and groups.
     pub fn retain_public(&mut self) {
+        self.suites.clear();
         let public = self
             .plugins
             .iter()
@@ -324,6 +327,10 @@ pub struct Confirm {
 /// are never taken directly from an HTTP body.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Call {
+    /// Owning host identity. Unlike node, this never denotes an upstream peer.
+    /// Empty on hosts without this extension. Never infer authority from that.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_node: String,
     pub capability: String,
     pub node: String,
     /// Pinned peer identity for routing durable outboxes. Only a paired node
@@ -384,6 +391,21 @@ pub struct Audit {
     pub plugin: String,
     pub status: String,
     pub message: String,
+}
+
+/// Stable, ordered transport receipt. The serialized payload is itself a
+/// string in the digest tuple, for compatibility with previously staged data.
+pub fn delivery_digest(
+    node: &str,
+    app: &str,
+    lane: &str,
+    destination: &str,
+    id: i64,
+    payload: &str,
+) -> serde_json::Result<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(node, app, lane, destination, id, payload))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 #[cfg(test)]

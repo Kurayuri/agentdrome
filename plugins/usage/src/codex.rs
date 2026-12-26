@@ -2,12 +2,15 @@
 //! Pair session children with the parent timeline *before* emitting billable events.
 use crate::{
     detail,
-    read::{label, records, seconds},
+    read::{identity, label, records, seconds},
+    settings::Settings,
+    sources::Origins,
 };
-use agentdrome_metrics::Usage;
+use agentdrome_metrics::{Usage, observed};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
@@ -15,20 +18,33 @@ use std::{
 
 type Counts = [u64; 4];
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Reading {
+    counts: Counts,
+    known: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Supplement {
+    id: String,
+    // The same supplemental record replayed in a child page has a different
+    // event key. Compare only its opaque response fingerprint across pages.
+    fingerprint: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Sample {
     at: i64,
-    supplement: Option<String>,
-    total: Option<Counts>,
-    last: Option<Counts>,
-    model: String,
-    tier: Option<String>,
-    effort: Option<String>,
+    supplement: Option<Supplement>,
+    total: Option<Reading>,
+    last: Option<Reading>,
+    settings: Settings,
 }
 
 impl Sample {
     fn replays(&self, parent: &Self) -> bool {
-        self.supplement == parent.supplement
+        self.supplement.as_ref().map(|s| &s.fingerprint)
+            == parent.supplement.as_ref().map(|s| &s.fingerprint)
             && self.total == parent.total
             && self.last == parent.last
             && (self.total.is_some() || self.at == parent.at)
@@ -38,20 +54,37 @@ impl Sample {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     thread: String,
-    page: String,
+    pub page: String,
+    provider_alias: Option<String>,
     parent: Option<String>,
     start: i64,
     continuation: bool,
     samples: Vec<Sample>,
 }
 
-fn counters(value: &Value) -> Option<Counts> {
-    let input = value["input_tokens"].as_u64();
-    let output = value["output_tokens"].as_u64();
-    if input.is_none() && output.is_none() {
+impl Segment {
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn extends(&self, shorter: &Self) -> bool {
+        self.thread == shorter.thread
+            && self.page == shorter.page
+            && self.provider_alias == shorter.provider_alias
+            && self.parent == shorter.parent
+            && self.start == shorter.start
+            && self.continuation == shorter.continuation
+            && self.samples.starts_with(&shorter.samples)
+    }
+}
+
+fn counters(value: &Value) -> Option<Reading> {
+    if value.get("input_tokens").is_none() && value.get("output_tokens").is_none() {
         return None;
     }
-    Some([
+    let input = value["input_tokens"].as_u64();
+    let output = value["output_tokens"].as_u64();
+    let counts = [
         input.unwrap_or(0),
         output.unwrap_or(0),
         value["cached_input_tokens"].as_u64().unwrap_or(0),
@@ -59,7 +92,21 @@ fn counters(value: &Value) -> Option<Counts> {
             .as_u64()
             .or_else(|| value["cache_creation_input_tokens"].as_u64())
             .unwrap_or(0),
-    ])
+    ];
+    // Some clients omit cache categories. An explicit null, negative or
+    // non-integral value is not evidence of zero consumption.
+    let known = input.is_some()
+        && output.is_some()
+        && [
+            "cached_input_tokens",
+            "cache_write_input_tokens",
+            "cache_creation_input_tokens",
+        ]
+        .iter()
+        .all(|k| value.get(k).is_none_or(Value::is_u64))
+        && counts[2] <= counts[0]
+        && counts[3] <= counts[0] - counts[2];
+    Some(Reading { counts, known })
 }
 
 fn difference(total: Counts, before: Counts) -> Counts {
@@ -71,8 +118,7 @@ fn difference(total: Counts, before: Counts) -> Counts {
 
 pub fn parse(path: &Path) -> Result<Segment> {
     let mut segment = Segment::default();
-    let mut model = "unknown".to_owned();
-    let (mut tier, mut effort) = (None, None);
+    let mut settings = Settings::default();
     let mut lanes = HashMap::new();
     let mut previous = None;
     let mut pending = None;
@@ -92,6 +138,8 @@ pub fn parse(path: &Path) -> Result<Segment> {
                     segment.thread = label(&payload["id"])
                         .or_else(|| label(&payload["thread_id"]))
                         .context("missing thread identity")?;
+                    segment.provider_alias =
+                        label(&payload["model_provider"]).filter(|s| s.starts_with("agentdrome_"));
                     let stem = path
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -99,9 +147,10 @@ pub fn parse(path: &Path) -> Result<Segment> {
                         .trim_end_matches(".zst")
                         .trim_end_matches(".jsonl");
                     let page_marker = format!("{}_", segment.thread);
-                    segment.page = stem
-                        .rsplit_once(&page_marker)
-                        .map_or_else(|| segment.thread.clone(), |(_, page)| page.to_string());
+                    segment.page = match stem.rsplit_once(&page_marker) {
+                        Some((_, page)) => identity(page).context("invalid page identity")?.into(),
+                        None => segment.thread.clone(),
+                    };
                     segment.start = seconds(&v["timestamp"])
                         .or_else(|| seconds(&payload["timestamp"]))
                         .unwrap_or(0);
@@ -134,33 +183,36 @@ pub fn parse(path: &Path) -> Result<Segment> {
                         }
                         &payload["thread_settings"]
                     };
-                    if let Some(next) =
-                        label(&context["model"]).or_else(|| label(&context["info"]["model"]))
-                    {
-                        model = next;
-                    }
-                    if context.get("service_tier").is_some() {
-                        tier = label(&context["service_tier"]);
-                    }
-                    effort = label(&context["effort"])
-                        .or_else(|| label(&context["reasoning_effort"]))
-                        .or_else(|| label(&context["reasoning"]["effort"]));
+                    settings.configure(context);
+                    pending = None;
                 }
                 Some("token_usage_record") => {
-                    pending = counters(&payload["usage"])
-                        .filter(|counts| *counts != [0; 4])
-                        .map(|counts| Sample {
+                    pending = None;
+                    if let Some(last) = counters(&payload["usage"])
+                        && (!last.known || last.counts != [0; 4])
+                    {
+                        // Use exactly the legacy suffix before hashing. Opaque
+                        // response IDs need not satisfy the current label rules.
+                        let response = payload["response_id"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| agentdrome_metrics::text(s).is_ok())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("line{line}"));
+                        let legacy =
+                            format!("codex_session:thread-v1:{}:usage:{response}", segment.page);
+                        pending = Some(Sample {
                             at: seconds(&v["timestamp"]).unwrap_or_default(),
-                            supplement: Some(
-                                label(&payload["response_id"])
-                                    .unwrap_or_else(|| format!("line{line}")),
-                            ),
-                            last: Some(counts),
+                            supplement: Some(Supplement {
+                                id: observed::supplement_ref(&legacy)
+                                    .context("invalid supplement identity")?,
+                                fingerprint: format!("{:x}", Sha256::digest(response.as_bytes())),
+                            }),
+                            last: Some(last),
                             total: None,
-                            model: model.clone(),
-                            tier: tier.clone(),
-                            effort: effort.clone(),
+                            settings: settings.clone().response(payload),
                         });
+                    }
                 }
                 Some("event_msg") if payload["type"] == "token_count" => {
                     let info = &payload["info"];
@@ -171,12 +223,22 @@ pub fn parse(path: &Path) -> Result<Segment> {
                     }
                     // Compaction sometimes writes the response units only on the
                     // preceding token_usage_record, followed by an empty last delta.
-                    if let Some(mut response) = pending.take()
-                        && last == Some([0; 4])
-                    {
-                        response.total = total;
-                        segment.samples.push(response);
-                        return Ok(());
+                    let at = seconds(&v["timestamp"]).context("missing usage timestamp")?;
+                    let mut measured = settings.clone();
+                    if let Some(mut response) = pending.take() {
+                        if last.is_some_and(|r| r.known && r.counts == [0; 4]) {
+                            response.total = total;
+                            if response.at == 0 {
+                                response.at = at;
+                            }
+                            segment.samples.push(response);
+                            return Ok(());
+                        }
+                        // Only attach a supplemental response ID to a matching
+                        // adjacent measurement. Never join by session ID alone.
+                        if response.last == last && at.abs_diff(response.at) <= 5 {
+                            measured = response.settings;
+                        }
                     }
                     let signature = (total, last);
                     let lane = label(&payload["rate_limits"]["limit_id"]).unwrap_or_default();
@@ -189,10 +251,8 @@ pub fn parse(path: &Path) -> Result<Segment> {
                     }
                     segment.samples.push(Sample {
                         supplement: None,
-                        at: seconds(&v["timestamp"]).context("missing usage timestamp")?,
-                        model: label(&info["model"]).unwrap_or_else(|| model.clone()),
-                        tier: tier.clone(),
-                        effort: effort.clone(),
+                        at,
+                        settings: measured.response(payload).response(info),
                         total,
                         last,
                     });
@@ -213,6 +273,7 @@ fn resolve<'a>(
     groups: &BTreeMap<&'a str, Vec<&'a Segment>>,
     memo: &mut HashMap<&'a str, Option<Vec<&'a Sample>>>,
     stack: &mut HashSet<&'a str>,
+    origins: &Origins,
     output: &mut Vec<Usage>,
 ) -> Option<Vec<&'a Sample>> {
     if let Some(found) = memo.get(id) {
@@ -225,18 +286,20 @@ fn resolve<'a>(
     let result = (|| {
         let mut rows = Vec::new();
         let mut history: Vec<&Sample> = vec![];
-        let mut prior = None;
+        let mut prior: Option<Reading> = None;
         let mut pages = HashMap::new();
         for segment in group {
-            if let Some(other) = pages.insert(&segment.page, segment) {
-                if other != segment {
+            if let Some(&other) = pages.get(&segment.page) {
+                let longest: &Segment = other;
+                if !longest.extends(segment) {
                     return None;
                 }
                 continue;
             }
+            pages.insert(&segment.page, *segment);
             let mut skip = 0;
             if let Some(parent_id) = &segment.parent {
-                let parent = resolve(parent_id, groups, memo, stack, output)?;
+                let parent = resolve(parent_id, groups, memo, stack, origins, output)?;
                 let timeline: Vec<_> = parent
                     .into_iter()
                     .filter(|s| segment.start == 0 || s.at <= segment.start)
@@ -275,38 +338,52 @@ fn resolve<'a>(
             }
             let mut index = 0;
             for (position, sample) in segment.samples.iter().enumerate() {
-                let mut counts = sample.last.unwrap_or_else(|| {
-                    difference(sample.total.unwrap(), prior.unwrap_or_default())
-                });
+                let reading = if let Some(last) = sample.last {
+                    last
+                } else {
+                    let total = sample.total?;
+                    Reading {
+                        counts: difference(
+                            total.counts,
+                            prior.map(|r| r.counts).unwrap_or_default(),
+                        ),
+                        known: total.known && prior.is_none_or(|r| r.known),
+                    }
+                };
                 if sample.total.is_some() {
                     prior = sample.total;
+                } else if !reading.known {
+                    // The next cumulative-only delta spans an unmeasured
+                    // sample. Keep it unknown until a new baseline arrives.
+                    prior = Some(reading);
                 }
                 history.push(sample);
-                if counts == [0; 4] {
+                if reading.known && reading.counts == [0; 4] {
                     continue;
                 }
-                let suffix = if let Some(response) = &sample.supplement {
-                    format!("usage:{response}")
+                let id = if let Some(response) = &sample.supplement {
+                    response.id.clone()
                 } else {
                     index += 1;
-                    index.to_string()
+                    format!("codex_session:thread-v1:{}:{index}", segment.page)
                 };
                 if position < skip {
                     continue;
                 }
+                let mut counts = if reading.known {
+                    reading.counts
+                } else {
+                    [0; 4]
+                };
                 counts[2] = counts[2].min(counts[0]);
                 counts[3] = counts[3].min(counts[0] - counts[2]);
                 counts[0] -= counts[2] + counts[3];
-                let mut row = detail(
-                    "codex",
-                    format!("codex_session:thread-v1:{}:{suffix}", segment.page),
-                    sample.at,
-                    sample.model.clone(),
-                    counts,
-                );
-                row.tier = sample.tier.clone();
-                row.tier_source = row.tier.as_ref().map(|_| "request".to_owned());
-                row.effort = sample.effort.clone();
+                let mut row = detail("codex", id, sample.at, counts);
+                sample.settings.attach(&mut row);
+                row.metadata.get_or_insert_default().tokens_known = reading.known;
+                if let Some(source) = origins.at(&segment.page, position) {
+                    source.attribute(&mut row, segment.provider_alias.as_deref(), segment.start);
+                }
                 row.validate().ok()?;
                 rows.push(row);
             }
@@ -319,18 +396,25 @@ fn resolve<'a>(
     result
 }
 
-pub fn combine(segments: &[Segment], output: &mut Vec<Usage>) -> usize {
+pub fn combine(segments: &[Segment], origins: &Origins, output: &mut Vec<Usage>) -> usize {
     let mut groups: BTreeMap<&str, Vec<&Segment>> = BTreeMap::new();
     for segment in segments {
         groups.entry(&segment.thread).or_default().push(segment);
     }
     for pages in groups.values_mut() {
-        pages.sort_by_key(|page| (page.start, page.continuation, &page.page));
+        pages.sort_by_key(|page| {
+            (
+                page.start,
+                page.continuation,
+                &page.page,
+                std::cmp::Reverse(page.len()),
+            )
+        });
     }
     let mut memo = HashMap::new();
     let mut stack = HashSet::new();
     groups
         .keys()
-        .filter(|id| resolve(id, &groups, &mut memo, &mut stack, output).is_none())
+        .filter(|id| resolve(id, &groups, &mut memo, &mut stack, origins, output).is_none())
         .count()
 }

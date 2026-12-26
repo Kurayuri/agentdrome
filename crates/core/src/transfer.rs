@@ -1,7 +1,8 @@
 //! Transfer a stateful capability group as one operation. The host understands
 //! the pagination envelope but never interprets the business rows.
+mod plan;
 use crate::{Core, registry::bad};
-use agentdrome_contracts::{Effect, Invoke, Outcome, Phase};
+use agentdrome_contracts::{Effect, Invoke, Outcome, Phase, Visibility};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -101,10 +102,11 @@ pub struct Transfer<'a> {
     pub optional: &'a [&'a str],
     pub apply: bool,
     pub overwrite: bool,
+    pub expect: Option<&'a str>,
 }
 impl Core {
     pub async fn transfer(&self, op: Transfer<'_>) -> Outcome<Value> {
-        let _gate = self.mutation.lock().await;
+        let _gate = self.mutation.write().await;
         // Serialize writers while keeping the original bindings available
         // to readers during export, staging and the independent readback.
         let registry = self.registry.read().await.clone();
@@ -144,10 +146,21 @@ impl Core {
                 return Err(bad("Source must own every capability in the group"));
             }
         }
-        if src.capability(op.export)?.effect != Effect::Read
-            || dst.capability(op.restore)?.effect != Effect::Write
-        {
-            return Err(bad("Expected export and restore capabilities"));
+        for endpoint in [src, dst] {
+            let export = endpoint.capability(op.export)?;
+            let restore = endpoint.capability(op.restore)?;
+            if export.effect != Effect::Read
+                || export.visibility == Visibility::Public
+                || restore.effect != Effect::Write
+                || restore.visibility != Visibility::Private
+            {
+                return Err(bad(
+                    "Expected non-public export and private restore capabilities",
+                ));
+            }
+        }
+        if src.capability(op.export)?.visibility != dst.capability(op.export)?.visibility {
+            return Err(bad("Export visibility must be preserved"));
         }
         let executor = self.executor(&registry);
         let read = |cursor: Value| {
@@ -177,6 +190,15 @@ impl Core {
         let summary = json!({"from":op.from,"to":op.to,"records":source.total,"destination_records":displaced,
             "overwrite_required":displaced>0,"unavailable_after_switch":unavailable,
             "missing_grants":registry.missing_grants(dst)});
+        let summary = plan::review(
+            &op,
+            summary,
+            &source,
+            &before,
+            &first,
+            &existing,
+            &dst.capability(op.restore)?.input_schema["x-data-versions"],
+        )?;
         if !op.apply {
             return Ok(summary);
         }

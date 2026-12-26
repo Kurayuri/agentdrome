@@ -1,7 +1,7 @@
 //! Hub-only inbox for locally observed responses. No session cursor, prompts,
 //! client credentials or upstream payloads enter this database.
 use super::collect::{Invoke, check_ack, price};
-use agentdrome_metrics::{CostKind, Usage, text};
+use agentdrome_metrics::{CostKind, Evidence, Usage, text};
 use agentdrome_plugin_sdk::{Call, Phase, Role};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
@@ -16,7 +16,8 @@ const SCHEMA: &str = "
         measurement TEXT NOT NULL, quoted TEXT, conflicts INTEGER NOT NULL DEFAULT 0,
         UNIQUE(node,app,id)
     );
-    CREATE INDEX IF NOT EXISTS waiting ON inbox(app,node,conflicts,seq);";
+    CREATE INDEX IF NOT EXISTS waiting ON inbox(app,node,conflicts,seq);
+    CREATE TABLE IF NOT EXISTS blocked_v2 (seq INTEGER PRIMARY KEY);";
 
 pub fn health(dir: &Path, req: &Call, status: &mut Value) -> Result<()> {
     let path = dir.join("gateway.db");
@@ -27,6 +28,23 @@ pub fn health(dir: &Path, req: &Call, status: &mut Value) -> Result<()> {
         let mut rows = query.query([&req.app])?;
         while let Some(row) = rows.next()? {
             counts.insert(row.get::<_, String>(0)?, row.get::<_, u64>(1)?);
+        }
+        // Existing inboxes can be inspected before their first v2 write.
+        let marked: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='blocked_v2')",
+            [],
+            |row| row.get(0),
+        )?;
+        if marked {
+            let mut query = db.prepare(
+                "SELECT DISTINCT node FROM inbox JOIN blocked_v2 USING(seq) WHERE app=?1 ORDER BY node",
+            )?;
+            let nodes = query
+                .query_map([&req.app], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !nodes.is_empty() {
+                status["gateway_incompatible_nodes"] = json!(nodes);
+            }
         }
     }
     status["gateway_pending"] = json!(counts.values().sum::<u64>());
@@ -56,6 +74,64 @@ fn measurement(req: &Call) -> Result<Usage> {
             "invalid gateway identifier"
         );
     }
+    if let Some(meta) = &row.metadata {
+        for field in [
+            &meta.source_ref,
+            &meta.instance,
+            &meta.account_ref,
+            &meta.provider_ref,
+            &meta.provider_revision,
+            &meta.config_revision,
+            &meta.request_id,
+            &meta.request_tier,
+            &meta.response_tier,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(
+                field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b)),
+                "invalid gateway reference"
+            );
+        }
+        let success = meta.outcome.as_deref() == Some("success");
+        let expected_tier = meta.response_tier.as_ref().or(meta.request_tier.as_ref());
+        let expected_source = expected_tier.map(|_| {
+            if meta.response_tier.is_some() {
+                "response"
+            } else {
+                "request"
+            }
+        });
+        ensure!(
+            matches!(
+                meta.outcome.as_deref(),
+                Some("success" | "cancelled" | "failed" | "incomplete")
+            ) && row.success_count == Some(u64::from(success))
+                && row.status_code.is_none_or(|s| (100..600).contains(&s))
+                && (!success || row.status_code.is_some_and(|s| (200..300).contains(&s)))
+                && meta.evidence == Evidence::Verified
+                && meta.account_ref.is_some()
+                && meta.provider_ref.as_ref() == Some(&row.provider)
+                && meta.provider_revision.is_some()
+                && meta
+                    .response_model
+                    .as_ref()
+                    .is_none_or(|actual| actual == &row.model)
+                && expected_tier == row.tier.as_ref()
+                && expected_source == row.tier_source.as_deref(),
+            "inconsistent gateway metadata"
+        );
+    } else {
+        // Preserve the old contract for v1 plugins and pending observations.
+        ensure!(
+            row.status_code.is_none_or(|s| (200..300).contains(&s))
+                && row.tier_source.as_deref().is_none_or(|s| s == "response"),
+            "invalid legacy gateway observation"
+        );
+    }
     ensure!(
         row.app == req.app
             && row.source == "gateway"
@@ -66,8 +142,7 @@ fn measurement(req: &Call) -> Result<Usage> {
                 .is_some_and(|s| !s.is_empty())
             && row.end.is_none()
             && row.cost_kind == CostKind::Unknown
-            && row.status_code.is_none_or(|s| (200..300).contains(&s))
-            && row.tier_source.as_deref().is_none_or(|s| s == "response"),
+            && row.quote.is_none(),
         "invalid gateway observation"
     );
     Ok(row)
@@ -165,7 +240,14 @@ pub fn deliver(
     prepare(&mut db, &mut items, &mut invoke)?;
     let records = items.iter().map(|item| &item.usage).collect::<Vec<_>>();
     let mut disputed = false;
-    let ack = invoke("telemetry.ingest", json!({"records":records})).and_then(|reply| {
+    // The quote can itself introduce v2 fields. Verify the final frozen batch,
+    // including mixed v1/v2 retries, before trusting counts from a legacy sink.
+    let batch = json!({"records":records});
+    let version = agentdrome_metrics::data_version(&batch);
+    let mut incompatible = false;
+    let ack = invoke("telemetry.ingest", batch).and_then(|reply| {
+        incompatible = version > 1 && reply["data_version"] != version;
+        ensure!(!incompatible, "upgrade local ledger");
         disputed = reply["conflicts"].as_u64().is_some_and(|count| count > 0);
         check_ack(&reply, items.len())?;
         Ok(reply)
@@ -174,7 +256,14 @@ pub fn deliver(
     let tx = db.transaction()?;
     for item in &items {
         let sql = if accepted {
+            tx.execute("DELETE FROM blocked_v2 WHERE seq=?1", [item.seq])?;
             "DELETE FROM inbox WHERE seq=?1 AND node=?2 AND app=?3"
+        } else if incompatible {
+            tx.execute(
+                "INSERT OR IGNORE INTO blocked_v2(seq) VALUES(?1)",
+                [item.seq],
+            )?;
+            continue;
         } else if disputed {
             "UPDATE inbox SET conflicts=conflicts+1 WHERE seq=?1 AND node=?2 AND app=?3"
         } else {
@@ -190,6 +279,9 @@ pub fn deliver(
     tx.commit()?;
     let mut result = json!({"status":if accepted {"ok"} else {"queued"},
         "attempted":items.len(),"delivered":if accepted {items.len()} else {0},"pending":remaining});
+    if incompatible {
+        result["error"] = json!("upgrade_local_ledger");
+    }
     if single.is_some() {
         for key in ["inserted", "updated", "duplicates", "conflicts"] {
             result[key] = ack

@@ -1,6 +1,6 @@
 //! Only a Gemini API profile needs a settings file. Native account selections
 //! use a CLI flag at launch so an existing user's settings are left untouched.
-use agentdrome_agent_adapter::{profile::Native, provider::Provider};
+use agentdrome_agent_adapter::{profile::Native, provider::Provider, selection, transcripts};
 use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
@@ -59,7 +59,8 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
         return Ok(json!({"mode":"default"}));
     };
     if provider.protocol == "native" {
-        return Ok(Native::for_provider(ctx, &provider)?.launch_with(&provider));
+        let plan = Native::for_provider(ctx, &provider)?.launch_with(&provider);
+        return transcripts::launch(ctx.data_dir(), plan, Some(&provider));
     }
     ensure!(
         provider.protocol == "gemini",
@@ -67,9 +68,8 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
     );
     let home = key_home(ctx.data_dir(), &provider);
     verify(&home, &provider)?;
-    Ok(
-        json!({"mode":"provider","provider_id":provider.id,"revision":provider.revision,"home":home}),
-    )
+    let plan = json!({"mode":"provider","provider_id":provider.id,"revision":provider.revision,"home":home});
+    transcripts::launch(ctx.data_dir(), plan, Some(&provider))
 }
 
 pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
@@ -79,6 +79,7 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
         "Antigravity CLI requires a Gemini or native provider"
     );
     let mut preview = provider.summary("managed_cli", "preview");
+    selection::describe(ctx, &mut preview, Some(&provider))?;
     preview["protocol"] = json!(provider.protocol);
     preview["command"] = json!("agentdrome launch agy");
     if provider.protocol == "native" {
@@ -88,22 +89,40 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
             "首次启动时请在本机登录。普通交互启动使用所选模型，系统钥匙串可能共享，桌面与 SSH Hub 保持原登录。"
         );
     } else {
+        let home = key_home(ctx.data_dir(), &provider);
+        if home
+            .join(".gemini/antigravity-cli/settings.json")
+            .try_exists()?
+        {
+            verify(&home, &provider)?;
+        }
         preview["message"] = json!("仅配置独立 CLI，密钥在启动时注入。桌面和 SSH Hub 保持原登录。");
     }
     if call.phase == Phase::Preview {
         return Ok(preview);
     }
-    ensure!(
-        call.preview.as_ref() == Some(&preview),
-        "provider changed, preview again"
-    );
+    let backup = selection::save(ctx, call, &preview, Some(&provider), None)?;
     if provider.protocol == "native" {
         provider.bind(ctx.data_dir())?;
     } else {
         set(ctx.data_dir(), &provider)?;
     }
     preview["status"] = json!("verified");
+    preview["backup_id"] = json!(backup);
     Ok(preview)
+}
+
+pub fn rollback(ctx: &mut Context, call: &Call) -> Result<Value> {
+    let rollback = selection::Rollback::load(ctx, call)?;
+    ensure!(rollback.details.is_none(), "不支持的备份格式");
+    if let Some(p) = &rollback.previous {
+        if p.protocol == "native" {
+            Native::for_provider(ctx, p)?;
+        } else {
+            verify(&key_home(ctx.data_dir(), p), p)?;
+        }
+    }
+    rollback.finish(ctx, call, None, || Ok(()))
 }
 
 #[cfg(test)]

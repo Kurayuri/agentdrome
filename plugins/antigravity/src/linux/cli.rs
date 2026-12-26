@@ -2,7 +2,7 @@ use agentdrome_agent_adapter::quota::{Metric, metric, observation};
 use agentdrome_platform::command::{configured, run};
 use anyhow::{Context as _, Result, ensure};
 use chrono::DateTime;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -68,29 +68,73 @@ pub fn check_login(home: Option<&Path>) -> Option<bool> {
     }
 }
 
-pub fn collect() -> Result<Value> {
-    let Some(bin) = installed() else {
-        return observation("agy", "unknown", "unavailable", vec![]);
+pub fn quota_status(instance: &str) -> Value {
+    let login = check_login(None);
+    let available = match installed() {
+        None => "unavailable",
+        Some(bin) if !supports(&bin, "usage", "--json") => "unsupported",
+        Some(_) if login == Some(false) => "auth_expired",
+        Some(_) => "ready",
     };
+    let status = match login {
+        Some(true) => "authenticated",
+        Some(false) => "signed_out",
+        None => "unknown",
+    };
+    json!({"app":"agy","instance":instance,"source":"cli","status":status,
+        "warnings":["system_keyring_may_be_shared"],"quota":{"status":available}})
+}
+
+fn measure() -> Result<Vec<Metric>, &'static str> {
+    let bin = installed().ok_or("unavailable")?;
     if !supports(&bin, "usage", "--json") {
-        return observation("agy", "unknown", "unsupported", vec![]);
+        return Err("unsupported");
     }
-    let Ok(output) = run(
-        command(&bin).args(["usage", "--json"]),
-        Duration::from_secs(18),
-    ) else {
-        return observation("agy", "unknown", "unavailable", vec![]);
-    };
-    if !output.status.success() {
-        return observation("agy", "unknown", "unavailable", vec![]);
+    let started = std::time::Instant::now();
+    let deadline = Duration::from_secs(18);
+    let output = run(command(&bin).args(["usage", "--json"]), deadline).map_err(|_| {
+        if started.elapsed() >= deadline {
+            "timeout"
+        } else {
+            "unavailable"
+        }
+    })?;
+    let data: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+        if output.status.success() {
+            "invalid_response"
+        } else {
+            "unavailable"
+        }
+    })?;
+    match data["status"].as_str() {
+        Some("UNAUTHENTICATED" | "AUTH_EXPIRED" | "PERMISSION_DENIED") => {
+            return Err("auth_expired");
+        }
+        Some("RESOURCE_EXHAUSTED" | "RATE_LIMITED") => return Err("rate_limited"),
+        Some("DEADLINE_EXCEEDED") => return Err("timeout"),
+        _ if !output.status.success() => return Err("unavailable"),
+        _ => (),
     }
-    let data =
-        serde_json::from_slice(&output.stdout).context("invalid Antigravity usage response")?;
-    let metrics = parse(&data)?;
+    let metrics = parse(&data).map_err(|_| "invalid_response")?;
     if metrics.is_empty() {
-        return observation("agy", "unknown", "unavailable", vec![]);
+        return Err("unavailable");
     }
-    observation("agy", "native", "ok", metrics)
+    Ok(metrics)
+}
+
+pub fn query() -> Value {
+    match measure() {
+        Ok(metrics) => json!({"status":"ok","metrics":metrics}),
+        Err(reason) => json!({"status":reason,"metrics":[]}),
+    }
+}
+
+pub fn collect() -> Result<Value> {
+    match measure() {
+        Ok(metrics) => observation("agy", "native", "ok", metrics),
+        Err("unsupported") => observation("agy", "unknown", "unsupported", vec![]),
+        Err(_) => observation("agy", "unknown", "unavailable", vec![]),
+    }
 }
 
 fn parse(data: &Value) -> Result<Vec<Metric>> {
@@ -104,13 +148,21 @@ fn parse(data: &Value) -> Result<Vec<Metric>> {
         .context("missing Antigravity quota groups")?;
     let mut metrics = vec![];
     for group in groups {
-        let name = group["name"].as_str().unwrap_or("Antigravity");
+        let name = label(&group["name"]).unwrap_or("Antigravity");
         for bucket in group["buckets"]
             .as_array()
             .context("missing Antigravity quota buckets")?
         {
             let key = bucket["id"].as_str().context("missing quota bucket ID")?;
-            let window = bucket["window"].as_str().unwrap_or(key);
+            ensure!(
+                !key.is_empty()
+                    && key.len() <= 128
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)),
+                "invalid quota bucket ID"
+            );
+            let window = label(&bucket["window"]).unwrap_or(key);
             let reset = bucket["reset_time"]
                 .as_str()
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
@@ -137,6 +189,16 @@ fn parse(data: &Value) -> Result<Vec<Metric>> {
         }
     }
     Ok(metrics)
+}
+
+fn label(value: &Value) -> Option<&str> {
+    let text = value.as_str()?;
+    (!text.trim().is_empty()
+        && text.len() <= 96
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ()_:.+-".contains(c)))
+    .then_some(text)
 }
 
 #[cfg(test)]

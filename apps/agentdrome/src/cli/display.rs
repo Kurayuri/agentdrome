@@ -12,6 +12,13 @@ pub(super) fn renderer(command: &Command) -> Option<Renderer> {
         | Command::Pair {
             command: super::PairCommand::List,
         } => Some(nodes),
+        Command::Fleet => Some(fleet),
+        Command::Quota {
+            command: super::quota::Quota::Targets { .. },
+        } => Some(quota_targets),
+        Command::Quota {
+            command: super::quota::Quota::Status { .. },
+        } => Some(quota_status),
         Command::Status { .. } => Some(status),
         Command::Plugin {
             command: PluginCommand::List,
@@ -54,6 +61,170 @@ fn nodes(data: &Value) -> String {
             field(row, "name")
         )
         .unwrap();
+    }
+    out
+}
+
+fn observed(value: &Value) -> String {
+    value
+        .as_i64()
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "-".into())
+}
+
+fn quota_targets(data: &Value) -> String {
+    let mut out = String::new();
+    for target in rows(&data["result"]["targets"]) {
+        writeln!(
+            out,
+            "{}  {}  {}  {}  {}  login={}  plan={}",
+            field(target, "node"),
+            field(target, "app"),
+            field(target, "custody"),
+            field(target, "capability"),
+            field(target, "status"),
+            field(target, "login_status"),
+            field(target, "plan")
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "  account={} ({})  provider={} ({})",
+            field(target, "account_name"),
+            field(target, "account_ref"),
+            field(target, "provider_name"),
+            field(target, "provider_ref")
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "  --target {}@{}",
+            field(target, "id"),
+            field(target, "revision")
+        )
+        .unwrap();
+    }
+    if out.is_empty() {
+        out.push_str("No quota targets found.\n");
+    }
+    out
+}
+
+fn quota_status(data: &Value) -> String {
+    let result = &data["result"];
+    let mut out = format!(
+        "{} targets, {} pools, {} with successful samples\n",
+        field(result, "total"),
+        field(result, "pools"),
+        field(result, "measured_pools")
+    );
+    for entry in rows(&result["balances"]) {
+        writeln!(
+            out,
+            "  {}: {} {} left across {} pools, reset {}",
+            field(entry, "key"),
+            field(entry, "remaining"),
+            field(entry, "unit"),
+            field(entry, "pools"),
+            observed(&entry["reset_at"])
+        )
+        .unwrap();
+    }
+    for row in rows(&result["items"]) {
+        let target = &row["target_v2"];
+        writeln!(
+            out,
+            "{}  {}  {}  {}  account={}  provider={}  plan={}",
+            field(row, "node"),
+            field(row, "app"),
+            field(target, "id"),
+            field(row, "status"),
+            field(target, "account_ref"),
+            field(row, "provider"),
+            field(target, "plan")
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "  observed {}  last success {}  revision {}",
+            observed(&row["at"]),
+            observed(&row["last_success_at"]),
+            field(target, "revision")
+        )
+        .unwrap();
+        for m in rows(&row["metrics"]) {
+            writeln!(
+                out,
+                "  {}  used={} / {}  percent={}  remaining={}  unit={}  reset={}",
+                field(m, "label"),
+                field(m, "used"),
+                field(m, "total"),
+                field(m, "percent"),
+                field(m, "remaining"),
+                field(m, "unit"),
+                observed(&m["reset_at"])
+            )
+            .unwrap();
+        }
+    }
+    if result["has_more"] == true {
+        out.push_str("More targets available. Use --offset to continue.\n");
+    }
+    out
+}
+
+fn fleet(data: &Value) -> String {
+    let mut out = String::new();
+    for row in rows(&data["nodes"]) {
+        let node = &row["node"];
+        let observation = &row["observation"];
+        writeln!(
+            out,
+            "{}  {}  {}  {}",
+            field(node, "name"),
+            field(node, "role"),
+            field(node, "id"),
+            if node["online"] == true {
+                "online"
+            } else {
+                "offline"
+            }
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "  {}{}  observed {}",
+            field(row, "mode"),
+            if observation["partial"] == true {
+                " (partial)"
+            } else {
+                ""
+            },
+            observed(&observation["at"])
+        )
+        .unwrap();
+        for item in rows(&observation["entries"]) {
+            writeln!(
+                out,
+                "  {}/{}  {} [{}]  {}{}",
+                field(item, "app"),
+                field(item, "instance"),
+                field(item, "kind"),
+                field(item, "subject"),
+                field(item, "status"),
+                if item["warning"] == true {
+                    "  (check account.status)"
+                } else {
+                    ""
+                }
+            )
+            .unwrap();
+        }
     }
     out
 }
@@ -171,15 +342,7 @@ fn audit(data: &Value) -> String {
         "LOCAL TIME", "STATE", "ACTION", "TARGET"
     );
     for entry in rows(&data["entries"]) {
-        let timestamp = entry["at"]
-            .as_i64()
-            .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
-            .map(|utc| {
-                utc.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M:%S")
-                    .to_string()
-            })
-            .unwrap_or_else(|| field(entry, "at"));
+        let timestamp = observed(&entry["at"]);
         let target = format!("{}/{}", field(entry, "app"), field(entry, "instance"));
         writeln!(
             out,

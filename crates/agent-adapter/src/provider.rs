@@ -8,13 +8,13 @@ use url::Url;
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Binding {
-    provider_id: String,
-    revision: u64,
+pub(crate) struct Binding {
+    pub(crate) provider_id: String,
+    pub(crate) revision: u64,
 }
 
 impl Binding {
-    fn read(dir: &Path) -> Result<Option<Self>> {
+    pub(crate) fn read(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join("active.json");
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -45,7 +45,7 @@ pub struct Provider {
 }
 
 impl Provider {
-    fn lookup(ctx: &mut Context, app: &str, id: &str) -> Result<Self> {
+    pub(crate) fn lookup(ctx: &mut Context, app: &str, id: &str) -> Result<Self> {
         let metadata = ctx.call("provider.get", json!({"id":id}))?;
         let provider: Self = serde_json::from_value(metadata)?;
         ensure!(
@@ -59,19 +59,26 @@ impl Provider {
         if provider.protocol == "native" {
             ensure!(provider.base_url.is_empty(), "原生账号不能覆盖官方服务地址");
         } else {
-            let url = Url::parse(&provider.base_url)?;
-            let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            ensure!(
-                (url.scheme() == "https" || loopback && url.scheme() == "http")
-                    && url.has_host()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none(),
-                "invalid provider URL"
-            );
+            Self::validate_endpoint(&provider.base_url)?;
         }
         Ok(provider)
+    }
+
+    pub fn validate_endpoint(value: &str) -> Result<()> {
+        let url = Url::parse(value)?;
+        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        ensure!(
+            (url.scheme() == "https" || loopback && url.scheme() == "http")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && value.len() <= 2048
+                && !value.chars().any(char::is_control),
+            "invalid provider URL"
+        );
+        Ok(())
     }
 
     pub fn read(ctx: &mut Context, call: &Call) -> Result<Self> {
@@ -134,6 +141,7 @@ impl Provider {
             "保留账号、密钥和独立目录。桌面和 SSH Hub 登录保持不变。"
         };
         plan["message"] = json!(format!("{action}{preserved}"));
+        crate::selection::describe(ctx, &mut plan, None)?;
         if call.phase == Phase::Preview {
             return Ok(plan);
         }
@@ -142,7 +150,9 @@ impl Provider {
             "受管 CLI 选择已改变，请重新预览"
         );
         if binding.is_some() {
+            let backup = crate::selection::save(ctx, call, &plan, None, None)?;
             Self::unbind(ctx.data_dir())?;
+            plan["backup_id"] = json!(backup);
         }
         plan["status"] = json!("verified");
         plan["changed"] = json!(binding.is_some());

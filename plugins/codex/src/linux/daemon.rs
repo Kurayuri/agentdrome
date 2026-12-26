@@ -35,12 +35,45 @@ impl Daemon {
     }
 
     fn probe(&self) -> Result<Probe> {
+        self.probe_in(None)
+    }
+
+    fn probe_in(&self, home: Option<&std::path::Path>) -> Result<Probe> {
         let bin = self.0.as_ref().context("Codex CLI is not installed")?;
+        let mut cmd = Self::command(bin);
+        if let Some(home) = home {
+            cmd.env("CODEX_HOME", home);
+            for name in [
+                "OPENAI_API_KEY",
+                "CODEX_API_KEY",
+                "OPENAI_BASE_URL",
+                "CODEX_ACCESS_TOKEN",
+                "OPENAI_ORG_ID",
+                "OPENAI_PROJECT_ID",
+            ] {
+                cmd.env_remove(name);
+            }
+        }
         let output = run(
-            Self::command(bin).args(["app-server", "daemon", "version"]),
+            cmd.args(["app-server", "daemon", "version"]),
             Duration::from_secs(6),
         )?;
+        ensure!(output.status.success(), "Codex daemon probe failed");
         serde_json::from_slice(&output.stdout).context("invalid Codex daemon status")
+    }
+
+    /// Some client versions ignore the selected home when probing their
+    /// daemon. Never send even an account request to the default socket.
+    pub fn profile(&self, home: &std::path::Path) -> Result<Client> {
+        ensure!(home.canonicalize()? == home, "invalid profile");
+        let probe = self.probe_in(Some(home))?;
+        ensure!(probe.status == "running", "profile daemon not running");
+        let socket = probe
+            .socket_path
+            .context("missing Codex socket")?
+            .canonicalize()?;
+        ensure!(socket.starts_with(home), "daemon is not scoped to profile");
+        Client::connect(&socket)
     }
 
     pub fn connect(&self) -> Result<(Client, Option<String>)> {

@@ -1,4 +1,5 @@
 mod migration;
+mod queries;
 use super::*;
 use tempfile::tempdir;
 
@@ -11,6 +12,7 @@ fn request(op: &str, input: Value, phase: Phase) -> Call {
         input,
         phase,
         preview: None,
+        local_node: "real".into(),
         hub_id: None,
         role: Default::default(),
     }
@@ -183,4 +185,91 @@ fn historical_replays_keep_cost_and_wrong_app_is_rejected() {
     let mut call = request("ingest", json!({"records":[data]}), Phase::Apply);
     call.app = "agy".into();
     assert!(handle(&mut ctx, &call).is_err());
+}
+
+#[test]
+fn v1_snapshot_and_receipt_match_the_original_binary() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../crates/metrics/tests/v1.json")).unwrap();
+    let dir = tempdir().unwrap();
+    let mut ctx = Context::for_test(dir.path());
+    let rows = json!({"records":[fixture["usage"]],"observations":[fixture["observation"]]});
+    assert_eq!(write(&mut ctx, "ingest", rows).unwrap(), fixture["receipt"]);
+    write(&mut ctx, "restore", json!({"page":fixture["snapshot"]})).unwrap();
+    assert_eq!(read(&mut ctx, "export", json!({})), fixture["snapshot"]);
+}
+
+#[test]
+fn v2_snapshot_keeps_one_schema_across_mixed_pages_and_cannot_downgrade() {
+    let dir = tempdir().unwrap();
+    let mut ctx = Context::for_test(dir.path());
+    let mut record = sample("later", 3);
+    record["metadata_v2"] = json!({"request_id":"abc"});
+    write(
+        &mut ctx,
+        "ingest",
+        json!({"records":[sample("first",1),record]}),
+    )
+    .unwrap();
+    let first = read(&mut ctx, "export", json!({"limit":1}));
+    let next = read(
+        &mut ctx,
+        "export",
+        json!({"limit":1,"cursor":first["next"]}),
+    );
+    assert_eq!(first["schema"], 2);
+    assert_eq!(next["schema"], 2);
+    let mut b = Context::for_test(dir.path().join("other"));
+    for page in [&first, &next] {
+        write(&mut b, "restore", json!({"page":page})).unwrap();
+    }
+    assert_eq!(
+        read(&mut b, "export", json!({})),
+        read(&mut ctx, "export", json!({}))
+    );
+    let mut wrong = first;
+    wrong["schema"] = json!(1);
+    assert!(write(&mut b, "restore", json!({"page":wrong})).is_err());
+}
+
+#[test]
+fn a_first_reader_sees_only_committed_schema_and_never_repairs_the_live_file() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("ledger.db");
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; CREATE TABLE metadata(id INTEGER PRIMARY KEY,stamp TEXT);")
+        .unwrap();
+    let reader = open(&path, false, true).unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT count(*) FROM reported", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    writer.execute_batch("COMMIT").unwrap();
+    let preview = open(&path, true, false).unwrap();
+    assert_eq!(
+        preview
+            .query_row("SELECT count(*) FROM reported", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='reported'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+        0
+    );
+    ledger::init(&writer).unwrap();
+    assert!(
+        open(&path, false, true)
+            .unwrap()
+            .is_readonly(rusqlite::DatabaseName::Main)
+            .unwrap()
+    );
 }

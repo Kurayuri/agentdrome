@@ -7,4 +7,7 @@ rust-version.workspace = true
 [dependencies]
 agentdrome-contracts.workspace = true
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true

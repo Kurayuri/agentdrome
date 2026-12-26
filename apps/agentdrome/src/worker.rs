@@ -7,31 +7,38 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
 
-// Discover scheduled targets again on every tick. Rebinding a plugin does
-// not require a restart and an uninstalled adapter stops receiving new jobs.
-#[derive(Clone, Copy)]
+use crate::local::Schedule;
+use agentdrome_contracts::valid_id;
+use std::collections::{BTreeSet, HashMap};
+use tokio::{sync::watch, task::JoinHandle};
+
+// The source manifests supply fresh work. The queue owner, independently,
+// supplies retries. A plugin disappearing must never erase a delivery target.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Job {
-    Collect(bool),
-    Deliver(&'static str),
+    Collect { usage: bool, quota: bool },
+    Deliver(String),
+    Resume(String),
     Flush,
 }
 
 impl Job {
-    fn capability(self) -> &'static str {
+    async fn run(&self, app: &App, product: &str) -> Outcome<()> {
         match self {
-            Self::Collect(_) => "telemetry.sync",
-            Self::Deliver(_) => "telemetry.pending",
-            Self::Flush => "telemetry.flush",
-        }
-    }
-    async fn run(self, app: &App, product: &str) -> Outcome<()> {
-        match self {
-            Self::Collect(quota) => {
-                let req = Invoke::new("telemetry.sync", json!({"quota":quota})).app(product);
-                let reply = app.local_service(&req).await?;
+            Self::Collect { usage, quota } => {
+                let req = Invoke::new("telemetry.sync", json!({"usage":usage,"quota":quota}))
+                    .app(product);
+                let reply = app.core.scheduled(&req, "sync").await?;
                 if reply["status"] != "ok" {
                     eprintln!("collection {product}: {}", reply["status"]);
                 }
+                Ok(())
+            }
+            Self::Resume(lane) => {
+                app.local_service(
+                    &Invoke::new("telemetry.resume", json!({"lane":lane})).app(product),
+                )
+                .await?;
                 Ok(())
             }
             Self::Deliver(lane) => drain(app, product, lane).await,
@@ -40,35 +47,117 @@ impl Job {
     }
 }
 
-fn schedule(app: Arc<App>, job: Job, seconds: u64) {
-    tokio::spawn(async move {
-        let mut timer = interval(Duration::from_secs(seconds));
-        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut running = std::collections::HashMap::<String, tokio::task::JoinHandle<()>>::new();
-        loop {
-            timer.tick().await;
-            running.retain(|_, handle| !handle.is_finished());
-            for product in app.core.applications(job.capability()).await {
-                if running.contains_key(&product) {
-                    continue;
-                }
-                let app = app.clone();
-                running.insert(
-                    product.clone(),
-                    tokio::spawn(async move {
-                        if let Err(e) = job.run(&app, &product).await
-                            && !matches!(e.code.as_str(), "offline" | "unavailable")
-                        {
-                            eprintln!("{} {product}: {}", job.capability(), e.code);
-                        }
-                    }),
-                );
+type Running = HashMap<(String, Job), JoinHandle<()>>;
+
+fn launch(app: &Arc<App>, running: &mut Running, product: &str, job: Job) {
+    if !valid_id(product) {
+        return;
+    }
+    let key = (product.to_owned(), job.clone());
+    if running.contains_key(&key) {
+        return;
+    }
+    let app = app.clone();
+    let product = product.to_owned();
+    running.insert(
+        key,
+        tokio::spawn(async move {
+            if let Err(e) = job.run(&app, &product).await
+                && !matches!(e.code.as_str(), "offline" | "unavailable")
+            {
+                eprintln!("background {product}: {}", e.code);
             }
-        }
-    });
+        }),
+    );
 }
 
-pub fn start(app: Arc<App>, port: u16) {
+pub(crate) async fn sources(app: &App) -> (BTreeSet<String>, BTreeSet<String>) {
+    tokio::join!(
+        app.core.applications("usage.collect"),
+        app.core.applications("quota.collect")
+    )
+}
+
+pub(crate) async fn advertise(app: &App, snapshot: &mut agentdrome_contracts::Snapshot) {
+    let (mut products, quota) = sources(app).await;
+    products.extend(quota);
+    products.extend(app.core.applications("quota.targets").await);
+    if let Ok(value) = destinations(app).await {
+        products.extend(
+            value["apps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|a| valid_id(a))
+                .map(str::to_owned),
+        );
+    }
+    for plugin in &mut snapshot.plugins {
+        if plugin.manifest.apps.is_empty() && plugin.manifest.find("telemetry.sync").is_some() {
+            plugin.manifest.apps = products.iter().cloned().collect();
+        }
+    }
+}
+
+async fn collect(app: Arc<App>, mut config: watch::Receiver<Schedule>) {
+    let mut running = Running::new();
+    loop {
+        let settings = *config.borrow_and_update();
+        let mut timer = interval(Duration::from_secs(settings.seconds.max(10)));
+        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                changed=config.changed()=>{if changed.is_err(){return} break;},
+                _=timer.tick(), if settings.usage || settings.quota=>{
+                    running.retain(|_,t|!t.is_finished());
+                    let (usage,quota)=sources(&app).await;
+                    for product in usage.union(&quota) {
+                        if config.has_changed().unwrap_or(true) {break;}
+                        let usage=settings.usage && usage.contains(product);
+                        let quota=settings.quota && quota.contains(product);
+                        if usage {launch(&app,&mut running,product, Job::Collect{usage:true,quota:false});}
+                        if quota {launch(&app,&mut running,product, Job::Collect{usage:false,quota:true});}
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) async fn destinations(app: &App) -> Outcome<Value> {
+    app.local_service(&Invoke::new("telemetry.destinations", json!({})))
+        .await
+}
+
+async fn replay(app: Arc<App>) {
+    let mut timer = interval(Duration::from_secs(4));
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut running = Running::new();
+    loop {
+        timer.tick().await;
+        running.retain(|_, task| !task.is_finished());
+        let Ok(items) = destinations(&app).await else {
+            continue;
+        };
+        for item in items["targets"].as_array().into_iter().flatten() {
+            let (Some(product), Some(lane)) = (item["app"].as_str(), item["lane"].as_str()) else {
+                continue;
+            };
+            let job = match item["kind"].as_str() {
+                Some("gateway") if app.core.node.role == Role::Hub => Job::Flush,
+                Some("staged") => Job::Resume(lane.to_string()),
+                Some("outbox") if app.core.node.role == Role::Node => {
+                    Job::Deliver(lane.to_string())
+                }
+                _ => continue,
+            };
+            launch(&app, &mut running, product, job);
+        }
+    }
+}
+
+pub fn start(app: Arc<App>, port: u16, schedule: watch::Receiver<Schedule>) {
     let core = app.core.clone();
     tokio::spawn(async move {
         let mut timer = interval(Duration::from_secs(10));
@@ -77,25 +166,11 @@ pub fn start(app: Arc<App>, port: u16) {
             core.expire_previews().await;
         }
     });
-    if let Some(seconds) = std::env::var("AGENTDROME_SYNC_SECONDS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|s| *s > 0)
-    {
-        let quota = std::env::var("AGENTDROME_SYNC_QUOTA").is_ok_and(|v| v == "1");
-        schedule(app.clone(), Job::Collect(quota), seconds.max(10));
+    tokio::spawn(collect(app.clone(), schedule));
+    tokio::spawn(replay(app.clone()));
+    if app.core.node.role == Role::Node {
+        refresh_catalog(app, port);
     }
-    if app.core.node.role == Role::Hub {
-        schedule(app, Job::Flush, 10);
-        return;
-    }
-    if app.core.node.role != Role::Node {
-        return;
-    }
-    for lane in ["usage", "quota"] {
-        schedule(app.clone(), Job::Deliver(lane), 4);
-    }
-    refresh_catalog(app, port);
 }
 
 fn refresh_catalog(app: Arc<App>, port: u16) {
@@ -177,12 +252,64 @@ async fn drain(app: &App, product: &str, lane: &str) -> Outcome<()> {
             break;
         }
         let (id, expected) = batch(&pending, lane)?;
-        let request = Request::new("ingest", json!({"app":product,"input":pending["batch"]}));
-        let ack = app.network.call(hub, request, None).await?;
+        let v2 = pending["data_version"] == 2;
+        let blocked = |code: &str| {
+            let report = Invoke::new(
+                "telemetry.blocked",
+                json!({"lane":lane,"id":id,"digest":pending["digest"],"code":code}),
+            )
+            .app(product);
+            async move { app.local_service(&report).await }
+        };
+        if v2 {
+            match app
+                .network
+                .call(
+                    hub,
+                    Request::new("ingest.supported", json!({"app":product})),
+                    None,
+                )
+                .await
+            {
+                Ok(info) if info["v2"] == true => {}
+                Err(f) if f.code != "forbidden" && f.code != "unavailable" => return Err(f),
+                _ => {
+                    blocked("upgrade_hub").await?;
+                    break;
+                }
+            }
+        }
+        let request = if v2 {
+            Request::new(
+                "ingest.v2",
+                json!({"app":product,"lane":lane,"input":pending["batch"],"id":id,"digest":pending["digest"]}),
+            )
+        } else {
+            Request::new("ingest", json!({"app":product,"input":pending["batch"]}))
+        };
+        let ack = match app.network.call(hub, request, None).await {
+            Err(e) if e.code == "upgrade_hub" => {
+                blocked("upgrade_hub").await?;
+                break;
+            }
+            reply => reply?,
+        };
         let accepted = ["inserted", "duplicates", "updated"]
             .iter()
             .try_fold(0u64, |sum, k| sum.checked_add(ack[*k].as_u64()?));
-        if accepted != Some(expected) || ack["conflicts"] != 0 {
+        if accepted != Some(expected)
+            || ack["conflicts"] != 0
+            || (v2
+                && (ack["data_version"] != 2
+                    || ack["id"] != id
+                    || ack["digest"] != pending["digest"]))
+        {
+            blocked(if ack["conflicts"].as_u64().is_some_and(|n| n > 0) {
+                "hub_conflict"
+            } else {
+                "unconfirmed"
+            })
+            .await?;
             return Err(Fault::new(
                 "unconfirmed",
                 "Batch not acknowledged by the hub",

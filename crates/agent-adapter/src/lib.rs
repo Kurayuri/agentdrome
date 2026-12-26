@@ -9,6 +9,8 @@ pub mod quota;
 #[cfg(target_os = "linux")]
 pub mod runtime;
 #[cfg(target_os = "linux")]
+pub mod selection;
+#[cfg(target_os = "linux")]
 pub mod transcripts;
 #[cfg(any(not(target_os = "linux"), test))]
 pub mod unavailable;
@@ -39,15 +41,20 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
         .requires("provider.get")
         .requires("account.get")
         .capability(Capability::new("runtime.launch","本机 CLI 启动参数",Effect::Read)
-            .input(selector.clone()).visibility(Visibility::Private).resource("runtime")
+            .input(selector.clone())
+            .visibility(Visibility::Private).resource("runtime")
             .output(json!({"type":"object","required":["mode"]})))
         .capability(Capability::new("runtime.transcripts","受管 CLI 会话根目录",Effect::Read)
             .visibility(Visibility::Private).resource("runtime").input(empty.clone())
             .output(json!({"type":"object","required":["roots"],"additionalProperties":false,
-                "properties":{"roots":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}}}})))
+                "properties":{"roots":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+                  "schema":{"const":2},"sources":{"type":"array","items":{"type":"object",
+                    "required":["root","source_ref","instance","bindings"]}},
+                  "default_bindings":{"type":"array"},"deferred":{"type":"integer","minimum":0}}})))
         .capability(runtime_status())
         .capability(Capability::new("account.status", "原生登录状态", Effect::Read)
-            .input(selector.clone()).resource("account")
+            .input(json!({"type":"object","additionalProperties":false,"properties":{
+                "account_id":{"type":"string","minLength":1},"quota":{"const":true}}})).resource("account")
             .output(json!({"type":"object","required":["app","instance","status","source","warnings"]})))
         .capability(Capability::new("account.login", "官方登录指引", Effect::Read)
             .input(selector.clone()).resource("account")
@@ -62,6 +69,20 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
             .input(empty.clone()).resource("provider")
             .description("仅清除 default 实例的受管启动选择。下一次启动使用原生默认配置，保留账号、密钥与客户端设置。")
             .output(json!({"type":"object","required":["app","scope","status","message"]})))
+        .capability(Capability::new("provider.selection", "受管配置备份", Effect::Read)
+            .input(empty.clone()).resource("provider").visibility(Visibility::Local)
+            .output(json!({"type":"object","required":["app","active","backups"]})))
+        .capability(Capability::new("provider.rollback", "恢复受管配置", Effect::Write)
+            .input(json!({"type":"object","additionalProperties":false,"required":["id"],
+                "properties":{"id":{"type":"string","minLength":1}}}))
+            .resource("provider").visibility(Visibility::Local)
+            .output(json!({"type":"object","required":["app","scope","status","backup_id"]})))
+        .capability(Capability::new("quota.native", "查询指定原生订阅", Effect::Refresh)
+            .visibility(Visibility::Private).resource("quota")
+            .input(json!({"type":"object","additionalProperties":false,"required":["scope"],
+                "properties":{"scope":{"type":"string","enum":["current","managed"]},
+                    "account_id":{"type":"string","minLength":1},"pool_ref":{"type":"string","minLength":1}}}))
+            .output(json!({"type":"object","required":["status","metrics"]})))
         .capability(Capability::new("quota.collect", "刷新原生订阅配额", Effect::Refresh)
             .input(empty.clone()).resource("quota")
             .description("向官方客户端查询当前原生账号的配额，可能访问网络，不发送模型请求")

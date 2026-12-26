@@ -1,9 +1,11 @@
 mod cli;
 mod client;
 mod distribution;
+mod fleet;
 mod gateway;
 mod host;
 mod http;
+mod local;
 mod native;
 mod relay;
 mod worker;

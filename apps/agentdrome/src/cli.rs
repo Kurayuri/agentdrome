@@ -1,5 +1,10 @@
 //! A thin client. All plug-in actions take the same JSON input as the GUI.
 mod display;
+mod local;
+mod quota;
+#[cfg(target_os = "linux")]
+mod service;
+mod suite;
 
 use crate::{
     client::{Client, is_running},
@@ -30,7 +35,7 @@ pub struct Cli {
     /// Private state directory, separate from native agent data
     #[arg(long, global = true, env = "AGENTDROME_HOME")]
     home: Option<PathBuf>,
-    /// Target a paired node for status, capabilities, audit, plugin list, invoke or confirm
+    /// Target a paired node for status, capabilities, audit, quota, plugin list, invoke or confirm
     #[arg(long, global = true, default_value = "")]
     node: String,
     /// Print compact machine-readable JSON
@@ -80,8 +85,36 @@ enum Command {
     },
     /// Print a private, session-specific console URL
     Ui,
+    /// Configure scheduled indexing and quota refresh on this host
+    Collection {
+        #[command(subcommand)]
+        command: local::Collection,
+    },
+    /// List or revoke browser sessions remembered on this host
+    Session {
+        #[command(subcommand)]
+        command: local::Session,
+    },
+    /// Manage the Linux user service for this home. Changes require --apply
+    #[cfg(target_os = "linux")]
+    Service {
+        #[command(subcommand)]
+        command: service::Service,
+    },
     /// List node identities and availability
     Nodes,
+    /// Read runtime and login status across paired nodes. Offline history is labeled
+    Fleet,
+    /// Discover quota targets, inspect history or explicitly refresh a binding
+    Quota {
+        #[command(subcommand)]
+        command: quota::Quota,
+    },
+    /// Inspect and configure this distribution's trusted plugin suites
+    Suite {
+        #[command(subcommand)]
+        command: suite::SuiteCommand,
+    },
     /// Discover plugin capabilities and input schemas
     Capabilities,
     /// Inspect running agents without model requests or quota refresh
@@ -157,6 +190,29 @@ enum PairCommand {
 #[derive(Subcommand)]
 enum PluginCommand {
     List,
+    /// Diagnose local implementations, conflicts, dependencies and pinned files
+    Doctor,
+    /// Run a trusted program's manifest probe without registering it
+    Inspect {
+        path: PathBuf,
+        #[arg(long)]
+        trust: bool,
+    },
+    /// Update an ungrouped read-only plugin with the same API and permissions
+    Upgrade {
+        id: String,
+        path: PathBuf,
+        #[arg(long)]
+        trust: bool,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Return to the previously verified read-only program
+    Rollback {
+        id: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Trust and install an executable. Initial state is disabled
     Install {
         path: PathBuf,
@@ -193,8 +249,13 @@ enum PluginCommand {
         #[arg(long)]
         apply: bool,
     },
-    /// Transfer a complete telemetry ledger and switch its capabilities together
+    /// Migrate one data store, verify all rows and switch its capabilities together
     Replace {
+        #[arg(long,default_value="telemetry",value_parser=["telemetry","pricing"])]
+        group: String,
+        /// Require that this operation still matches the reviewed plan_sha256
+        #[arg(long)]
+        expect: Option<String>,
         from: String,
         to: String,
         #[arg(long)]
@@ -247,6 +308,20 @@ fn input(text: &str) -> Result<Value> {
 
 fn plugin_action(command: PluginCommand) -> Result<(Invoke, bool)> {
     let (cap, input, apply) = match command {
+        PluginCommand::Upgrade {
+            id,
+            path,
+            trust,
+            apply,
+        } => {
+            ensure!(trust, "pass --trust only for an executable you trust");
+            (
+                "plugin.upgrade",
+                json!({"id":id,"path":path.canonicalize()?,"trust":true}),
+                apply,
+            )
+        }
+        PluginCommand::Rollback { id, apply } => ("plugin.rollback", json!({"id":id}), apply),
         PluginCommand::Enable { id, apply } => ("plugin.enable", json!({"id":id}), apply),
         PluginCommand::Disable { id, apply } => ("plugin.disable", json!({"id":id}), apply),
         PluginCommand::Bind(args) => args.action("plugin.bind"),
@@ -285,8 +360,16 @@ impl Cli {
             None => home_dir()?,
         };
         let view = display::renderer(&self.command);
+        let quota_lookup = matches!(
+            &self.command,
+            Command::Quota {
+                command: quota::Quota::Query { .. } | quota::Quota::Refresh { .. }
+            }
+        );
         let node = &self.node;
         let value = match self.command {
+            #[cfg(target_os = "linux")]
+            Command::Service { command } => command.run(&dir)?,
             Command::Serve {
                 role,
                 name,
@@ -346,7 +429,12 @@ impl Cli {
             cmd => {
                 let client = Client::open(&dir).await?;
                 match cmd {
+                    Command::Collection { command } => command.run(&client).await?,
+                    Command::Session { command } => command.run(&client).await?,
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
+                    Command::Fleet => client.rpc("fleet", json!({})).await?,
+                    Command::Quota { command } => command.run(&client, node).await?,
+                    Command::Suite{command}=>command.run(&client).await?,
                     Command::Capabilities => client.rpc("snapshot", json!({"node":node})).await?,
                     Command::Status { app } => client.status(node, app).await?,
                     Command::Audit => client.rpc("audit", json!({"node":node})).await?,
@@ -370,6 +458,11 @@ impl Cli {
                         PluginCommand::List => {
                             client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
                         }
+                        PluginCommand::Doctor => client.rpc("doctor",json!({})).await?,
+                        PluginCommand::Inspect{path,trust}=>{
+                            ensure!(trust, "pass --trust only for an executable you trust");
+                            client.rpc("inspect",json!({"path":path.canonicalize()?})).await?
+                        }
                         PluginCommand::Install { path, trust, allow } => {
                             ensure!(trust, "pass --trust only for an executable you trust");
                             client
@@ -380,6 +473,7 @@ impl Cli {
                                 .await?
                         }
                         PluginCommand::Replace {
+                            group,expect,
                             from,
                             to,
                             apply,
@@ -387,7 +481,7 @@ impl Cli {
                         } => client
                             .rpc(
                                 "replace",
-                                json!({"from":from,"to":to,"apply":apply,"overwrite":overwrite}),
+                                json!({"from":from,"to":to,"group":group,"expect":expect,"apply":apply,"overwrite":overwrite}),
                             )
                             .await?,
                         other => {
@@ -421,10 +515,11 @@ impl Cli {
         }
         ensure!(
             !(value["status"] == "ok"
-                && matches!(
-                    value["result"]["status"].as_str(),
-                    Some("failed" | "partial")
-                )),
+                && ((quota_lookup && quota::incomplete(&value["result"]))
+                    || matches!(
+                        value["result"]["status"].as_str(),
+                        Some("failed" | "partial")
+                    ))),
             "The operation did not complete fully. Inspect its result before retrying."
         );
         Ok(())
@@ -437,6 +532,7 @@ impl Command {
             self,
             Self::Capabilities
                 | Self::Status { .. }
+                | Self::Quota { .. }
                 | Self::Audit
                 | Self::Invoke { .. }
                 | Self::Confirm { .. }
@@ -461,6 +557,14 @@ mod tests {
             ("plugin list", true),
             ("invoke demo.read", true),
             ("status", true),
+            ("fleet", false),
+            ("quota targets --app codex", true),
+            (
+                "quota status --source home --app codex --account-ref account",
+                true,
+            ),
+            ("collection status", false),
+            ("session list", false),
             ("confirm operation", true),
         ] {
             let cli = Cli::try_parse_from(

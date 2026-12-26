@@ -1,6 +1,9 @@
 //! Synchronous SDK for one-shot JSON-RPC plugins. stdout is reserved for the wire.
+pub mod migration;
 use agentdrome_contracts::MAX_FRAME;
-pub use agentdrome_contracts::{Call, Capability, Effect, Manifest, Phase, Role, Visibility};
+pub use agentdrome_contracts::{
+    Call, Capability, Effect, Manifest, Phase, Role, Visibility, delivery_digest,
+};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -13,8 +16,14 @@ pub struct Context {
     home: PathBuf,
     host: PathBuf,
     sequence: u64,
+    resolved: Option<Value>,
 }
 impl Context {
+    /// Missing on protocol-v1 hosts predating dependency discovery. Entries
+    /// report routing only; the host still authorizes every call independently.
+    pub fn resolutions(&self) -> Option<&Value> {
+        self.resolved.as_ref()
+    }
     pub fn data_dir(&self) -> &Path {
         &self.data
     }
@@ -30,11 +39,47 @@ impl Context {
     }
     /// Ask the host to resolve a declared dependency at the current target.
     pub fn call(&mut self, capability: &str, input: Value) -> Result<Value> {
+        self.callback("host.call", json!({"capability":capability,"input":input}))
+    }
+    /// Independent refreshes of the same declared dependency, in input order.
+    /// Each result is a value or a stable error code. Never retries on failure.
+    pub fn refresh_many(
+        &mut self,
+        capability: &str,
+        inputs: &[Value],
+        seconds: u64,
+    ) -> Result<Vec<std::result::Result<Value, String>>> {
+        let width = self
+            .resolutions()
+            .and_then(|r| r[capability]["parallel"].as_u64())
+            .unwrap_or(0);
+        ensure!(
+            !inputs.is_empty() && inputs.len() as u64 <= width,
+            "parallel refresh not supported"
+        );
+        let result = self.callback(
+            "host.call_many",
+            json!({"capability":capability,"inputs":inputs,"timeout_s":seconds}),
+        )?;
+        let rows = result.as_array().context("missing batch result")?;
+        ensure!(rows.len() == inputs.len(), "incorrect refresh result count");
+        rows.iter()
+            .map(|r| {
+                if let Some(code) = r["error_code"].as_str() {
+                    Ok(Err(code.to_string()))
+                } else {
+                    Ok(Ok(r
+                        .get("value")
+                        .context("missing refresh result")?
+                        .clone()))
+                }
+            })
+            .collect()
+    }
+    fn callback(&mut self, method: &str, params: Value) -> Result<Value> {
         self.sequence += 1;
         let id = format!("child-{}", self.sequence);
-        write_frame(
-            &json!({"jsonrpc":"2.0","id":id,"method":"host.call","params":{"capability":capability,"input":input}}),
-        )?;
+        write_frame(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
         let reply = read_frame()?;
         ensure!(
             reply["jsonrpc"] == "2.0" && reply["id"] == id,
@@ -59,6 +104,7 @@ impl Context {
             data,
             host: PathBuf::from("agentdrome"),
             sequence: 0,
+            resolved: None,
         }
     }
     fn from_env() -> Result<Self> {
@@ -72,6 +118,7 @@ impl Context {
             data: get("AGENTDROME_PLUGIN_DATA")?,
             host: get("AGENTDROME_HOST")?,
             sequence: 0,
+            resolved: None,
         })
     }
 }
@@ -120,7 +167,9 @@ pub fn serve(
                     (cap.effect == Effect::Read) == (call.phase == Phase::Query),
                     "invalid phase"
                 );
-                handler(&mut Context::from_env()?, &call)
+                let mut ctx = Context::from_env()?;
+                ctx.resolved = req.get("resolved").cloned();
+                handler(&mut ctx, &call)
             }
             _ => bail!("unsupported method"),
         }

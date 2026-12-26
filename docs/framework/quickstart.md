@@ -7,7 +7,7 @@ Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与�
 使用发行包时，将压缩包及同名 `.sha256` 文件放在自己的私有目录，核对后解压。保留里面的可执行文件和 web 目录。
 
 ```bash
-bundle=agentdrome-0.1.1-x86_64-unknown-linux-gnu
+bundle=agentdrome-0.2.0-x86_64-unknown-linux-gnu
 sha256sum --check "$bundle.tar.gz.sha256" && tar xzf "$bundle.tar.gz"
 cd "$bundle"
 sha256sum --check --quiet SHA256SUMS

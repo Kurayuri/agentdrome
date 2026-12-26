@@ -29,8 +29,16 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     if let Some(profile) = agentdrome_agent_adapter::profile::Native::selected(ctx, call)? {
         return Ok(match call.capability.as_str() {
             "account.login" => profile.login("codex"),
+            "account.status" if call.input["quota"] == true => {
+                quota::inspect(call, Some(profile.home()))
+            }
             "account.status" => profile.status(call, account::check_profile),
-            "runtime.launch" => profile.launch(),
+            "quota.native" => quota::query(call, Some(profile.home()))?,
+            "runtime.launch" => agentdrome_agent_adapter::transcripts::launch(
+                ctx.data_dir(),
+                profile.launch(),
+                None,
+            )?,
             _ => bail!("unsupported Codex account operation"),
         });
     }
@@ -39,11 +47,15 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             agentdrome_agent_adapter::transcripts::list(ctx.data_dir(), "codex")
         }
         "runtime.launch" => provider::launch(ctx),
+        "account.status" if call.input["quota"] == true => Ok(quota::inspect(call, None)),
         "account.status" => account::status(&call.instance),
+        "quota.native" => quota::query(call, None),
         "account.login" => {
             Ok(json!({"status":"action_required","command":"codex login","app":"codex"}))
         }
         "provider.activate" => provider::activate(ctx, call),
+        "provider.selection" => agentdrome_agent_adapter::selection::history(ctx, call),
+        "provider.rollback" => provider::rollback(ctx, call),
         "provider.deactivate" => {
             agentdrome_agent_adapter::provider::Provider::deactivate(ctx, call)
         }

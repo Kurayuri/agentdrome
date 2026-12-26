@@ -201,6 +201,7 @@ mod tests {
         };
         let mut call = Call {
             node: "test".into(),
+            local_node: "local".into(),
             hub_id: None,
             app: "mock".into(),
             instance: "default".into(),

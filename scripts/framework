@@ -105,7 +105,7 @@ def integration(binary, web, browser, examples=ROOT / "examples"):
         TELEMETRY_BIN=str(binary.with_name("agentdrome-telemetry")))
     if browser:
         run(NPM, "run", "test:browser", cwd=WEB, AGENTDROME_TEST_BIN=str(binary),
-            AGENTDROME_TEST_WEB=str(web))
+            AGENTDROME_TEST_WEB=str(web), AGENTDROME_TEST_EXAMPLES=str(examples))
 
 
 def test(project, browser):
@@ -127,11 +127,12 @@ def digest(file):
 
 def bundle_guides(folder):
     """Keep the package independent of the checkout and exclude development state."""
-    files = [ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
+    files = [ROOT / "plugins/pricing/data/NOTICE", ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
     for section in ["docs/framework", "docs/adr"]:
         files.extend((ROOT / section).glob("*.md"))
     files.extend(ROOT / "examples" / name for name in [
-        "sample-quota/plugin.py", "alternate-telemetry/plugin.py",
+        "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
+        "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
         "alternate-telemetry/README.md", "alternate-telemetry/test_roundtrip.py",
     ])
     for file in files:
@@ -192,13 +193,13 @@ def source(project):
         folder = Path(temporary) / f"agentdrome-{version(project)}-source"
         folder.mkdir()
         bundle_guides(folder)
-        files = [ROOT / f for f in ("Cargo.lock", "Cargo.toml", "scripts/framework")]
+        files = [ROOT / f for f in ("Cargo.lock", "Cargo.toml", "scripts/framework", "plugins/pricing/data/seed.json")]
         for pkg in project["packages"]:
             manifest = Path(pkg["manifest_path"])
             files.append(manifest)
             for section in ("src", "tests"):
                 files.extend(p for p in (manifest.parent / section).rglob("*")
-                             if p.suffix in {".rs", ".sql", ".py"})
+                             if p.suffix in {".rs", ".sql", ".py", ".json"})
         files.extend((ROOT / "tests/framework").glob("*.py"))
         files.extend(WEB / name for name in (
             ".gitignore", "package.json", "package-lock.json", "index.html",

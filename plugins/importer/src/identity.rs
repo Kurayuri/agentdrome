@@ -6,10 +6,10 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::params;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{fs::File, io::BufReader, path::Path};
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     #[default]
@@ -77,6 +77,11 @@ impl Source {
                 fields: Fields::Account { kind: "native" },
             },
             status,
+            decision: if status == "matched" {
+                "create"
+            } else {
+                "incompatible"
+            },
             reason,
         })
     }

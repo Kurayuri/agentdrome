@@ -11,6 +11,7 @@ fn target(app: &str, role: Role) -> Call {
         input: json!({}),
         phase: Phase::Apply,
         preview: None,
+        local_node: "node".into(),
         hub_id: Some("hub-1".to_string()),
         role,
     }
@@ -444,4 +445,143 @@ fn only_hub_observations_enter_the_measured_channel() {
     req.role = Role::Hub;
     req.input["record"]["source"] = json!("codex_session");
     assert!(gateway::deliver(dir.path(), &req, |_, _| panic!()).is_err());
+}
+
+#[test]
+fn frozen_v1_staging_retry_and_outbox_proof_are_byte_exact() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../crates/metrics/tests/v1.json")).unwrap();
+    let d = tempdir().unwrap();
+    let mut c = target("codex", Role::Node);
+    c.node = "source".into();
+    c.hub_id = Some("original-hub".into());
+    let mut q = Queue::open(d.path(), &c).unwrap();
+    let db = rusqlite::Connection::open(d.path().join("delivery.db")).unwrap();
+    db.execute(
+        "INSERT INTO lanes(node,app,lane,staged) VALUES ('source','codex','usage',?1)",
+        [fixture["staged"].as_str().unwrap()],
+    )
+    .unwrap();
+    let (_, item) = q.state("usage").unwrap();
+    q.commit("usage", &item.unwrap()).unwrap();
+    let pending = q.pending("usage").unwrap();
+    assert_eq!(pending, fixture["pending"]);
+    assert_eq!(
+        q.ack("usage", 1, pending["digest"].as_str().unwrap(), true)
+            .unwrap(),
+        fixture["ack"]
+    );
+}
+
+#[test]
+fn quarantine_replays_only_identified_conflicts_and_keeps_the_original_hub() {
+    let dir = tempdir().unwrap();
+    let mut c = target("sample", Role::Node);
+    let mut q = Queue::open(dir.path(), &c).unwrap();
+    let result=collect::sync(&mut q,true,false,|name,input|{
+        Ok(match name {
+            "usage.collect"=>{
+                let mut out=page("sample",1,false);
+                out["records"].as_array_mut().unwrap().push(page("sample",2,false)["records"][0].clone());
+                out
+            }
+            "pricing.quote"=>input,
+            "telemetry.ingest"=>json!({"inserted":1,"duplicates":0,"updated":0,"conflicts":1,"conflict_indices":[1]}),
+            _=>panic!()
+        })
+    }).unwrap();
+    assert_eq!(result["status"], "partial");
+    assert_eq!(result["usage"]["records"], 1);
+    assert_eq!(q.health().unwrap()["quarantined"], 1);
+    assert_eq!(q.state("usage").unwrap().0.as_deref(), Some("batch-1"));
+    let first = q.pending("usage").unwrap();
+    assert_eq!(first["batch"]["records"].as_array().unwrap().len(), 1);
+    assert_eq!(first["batch"]["records"][0]["id"], "s:1");
+    q.ack(
+        "usage",
+        first["id"].as_i64().unwrap(),
+        first["digest"].as_str().unwrap(),
+        true,
+    )
+    .unwrap();
+    drop(q);
+    c.hub_id = Some("new-hub".into());
+    let mut q = Queue::open(dir.path(), &c).unwrap();
+    assert_eq!(q.conflicts(0).unwrap()["conflicts"][0]["event"], "s:2");
+    c.phase = Phase::Preview;
+    c.preview = Some(q.retry(1, &c, &mut |_, _| panic!()).unwrap());
+    c.phase = Phase::Apply;
+    assert!(q.retry(1, &c, &mut |_, _| anyhow::bail!("no ack")).is_err());
+    assert_eq!(q.health().unwrap()["quarantined"], 1);
+    q.retry(1, &c, &mut |name, input| {
+        assert_eq!(name, "telemetry.ingest");
+        assert_eq!(input["records"][0]["id"], "s:2");
+        Ok(ack())
+    })
+    .unwrap();
+    assert_eq!(q.health().unwrap()["quarantined"], 0);
+    assert_eq!(q.health().unwrap()["paused"], 1);
+    assert!(q.pending("usage").unwrap()["id"].is_null());
+    let orig = Queue::open(dir.path(), &target("sample", Role::Node)).unwrap();
+    assert_eq!(
+        orig.pending("usage").unwrap()["batch"]["records"][0]["id"],
+        "s:2"
+    );
+}
+
+#[test]
+fn ambiguous_or_invalid_ack_never_moves_the_cursor() {
+    for indices in [json!([]), json!([1]), json!([0, 0])] {
+        let dir = tempdir().unwrap();
+        let mut q = Queue::open(dir.path(), &target("sample", Role::Node)).unwrap();
+        let _ = collect::sync(&mut q, true, false, |name, input| {
+            Ok(match name {
+                "usage.collect" => page("sample", 1, false),
+                "pricing.quote" => input,
+                "telemetry.ingest" => {
+                    json!({"inserted":0,"duplicates":0,"updated":0,"conflicts":1,"conflict_indices":indices})
+                }
+                _ => panic!(),
+            })
+        });
+        let (cursor, staged) = q.state("usage").unwrap();
+        assert!(cursor.is_none() && staged.is_some());
+        assert_eq!(q.health().unwrap()["quarantined"], 0);
+        assert_eq!(q.count().unwrap(), 0);
+    }
+}
+
+#[test]
+fn generation_change_rewinds_before_committing_and_does_not_advance_on_old_receiver() {
+    let dir = tempdir().unwrap();
+    let mut q = Queue::open(dir.path(), &target("sample", Role::Node)).unwrap();
+    let mut visits = vec![];
+    for generation in ["first", "next"] {
+        let _ = collect::sync(&mut q, true, false, |name, input| {
+            Ok(match name {
+                "usage.collect" => {
+                    visits.push(input["cursor"].clone());
+                    let mut out = page("sample", 1, false);
+                    out["source_id"] = json!("source-a");
+                    out["cursor_version"] = json!(1);
+                    out["generation"] = json!(generation);
+                    out["records"][0]["metadata_v2"] = json!({"request_id":"fixture"});
+                    out
+                }
+                "pricing.quote" => input,
+                "telemetry.ingest" if generation == "first" => {
+                    let mut receipt = ack();
+                    receipt["data_version"] = json!(2);
+                    receipt
+                }
+                "telemetry.ingest" => ack(),
+                _ => panic!(),
+            })
+        })
+        .unwrap();
+    }
+    assert_eq!(visits, vec![Value::Null, json!("batch-1"), Value::Null]);
+    assert_eq!(q.checkpoint().unwrap().unwrap().generation, "first");
+    assert_eq!(q.health().unwrap()["staged"], 1);
+    assert_eq!(q.count().unwrap(), 1);
 }

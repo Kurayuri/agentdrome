@@ -1,13 +1,23 @@
 //! Portable, ordered snapshot pages. A source generation change invalidates
 //! outstanding cursors. The target remains queryable until the final commit.
-use super::ledger::{Entry, stamp};
+use super::ledger::{Entry, Metric, stamp};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const SCHEMA: u16 = 1;
+fn schema(db: &Connection) -> Result<u16> {
+    // Inspect the entire snapshot, not just the first page. v1 databases
+    // opened read-only do not need a schema migration to export.
+    Ok(db.query_row(
+        r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM entries WHERE
+        instr(body, '"metadata_v2":') OR instr(body, '"quote_v2":') OR instr(body, '"target_v2":')
+        ) THEN 2 ELSE 1 END"#,
+        [],
+        |r| r.get(0),
+    )?)
+}
 
 #[derive(Deserialize)]
 struct Request {
@@ -62,7 +72,7 @@ impl Page {
     }
     fn check(&self) -> Result<()> {
         ensure!(
-            self.schema == SCHEMA
+            matches!(self.schema, 1 | 2)
                 && self.snapshot.len() == 32
                 && self.snapshot.bytes().all(|b| b.is_ascii_hexdigit()),
             "unsupported or invalid snapshot"
@@ -93,6 +103,13 @@ impl Page {
         );
         for row in &self.rows {
             row.validate()?;
+            if self.schema == 1 {
+                let v1 = match &row.metric {
+                    Metric::Usage(u) => u.metadata.is_none() && u.quote.is_none(),
+                    Metric::Quota(q) => q.target.is_none(),
+                };
+                ensure!(v1, "v2 extensions inside v1 snapshot");
+            }
         }
         Ok(())
     }
@@ -139,7 +156,7 @@ pub fn export(db: &Connection, input: Value) -> Result<Value> {
         rows.push(serde_json::from_str(&body)?);
     }
     let mut page = Page {
-        schema: SCHEMA,
+        schema: schema(db)?,
         snapshot,
         total,
         offset,
@@ -184,9 +201,24 @@ pub fn restore(db: &Connection, input: Value) -> Result<Value> {
     {
         return Ok(reply);
     }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS restore_format(id INTEGER PRIMARY KEY,version INTEGER NOT NULL)")?;
     if page.offset == 0 {
+        db.execute(
+            "INSERT OR REPLACE INTO restore_format VALUES(1,?1)",
+            [page.schema],
+        )?;
         db.execute("DELETE FROM staged", [])?;
     } else {
+        let version = db
+            .query_row("SELECT version FROM restore_format WHERE id=1", [], |r| {
+                r.get::<_, u16>(0)
+            })
+            .optional()?
+            .unwrap_or(1);
+        ensure!(
+            version == page.schema,
+            "restore schema changed between pages"
+        );
         let (snapshot, total, n, digest, original) =
             active.context("restore must start at page zero")?;
         ensure!(
@@ -228,6 +260,10 @@ pub fn restore(db: &Connection, input: Value) -> Result<Value> {
                 entry.write(db)?;
             }
         }
+        ensure!(
+            schema(db)? == page.schema,
+            "snapshot schema does not match records"
+        );
         db.execute("UPDATE metadata SET stamp=?1", [&page.snapshot])?;
         db.execute("DELETE FROM staged", [])?;
     }

@@ -22,6 +22,12 @@ struct Account {
     nodes: Vec<String>,
     revision: u64,
     status: String,
+    // Omit empty metadata so existing public rows keep their exact serialized
+    // form for the conditional delete used by account.remove.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    group: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,9 +39,62 @@ struct Edit {
     kind: String,
     custody: String,
     #[serde(default)]
-    nodes: Vec<String>,
+    nodes: Option<Vec<String>>,
+    group: Option<String>,
+    tags: Option<Vec<String>>,
     #[serde(default)]
     api_key: Option<String>,
+}
+
+impl Account {
+    fn matches(&self, input: &Value) -> bool {
+        input["group"].as_str().is_none_or(|g| self.group == g)
+            && input["tag"]
+                .as_str()
+                .is_none_or(|t| self.tags.iter().any(|tag| tag == t))
+            && input["query"].as_str().is_none_or(|q| {
+                let q = q.trim().to_lowercase();
+                [&self.name, &self.group, &self.id, &self.app]
+                    .into_iter()
+                    .chain(self.tags.iter())
+                    .any(|value| value.to_lowercase().contains(&q))
+            })
+    }
+}
+
+fn label(value: &str) -> Result<String> {
+    let value = value.trim();
+    ensure!(
+        value.chars().count() <= 64 && !value.chars().any(char::is_control),
+        "每个分组和标签最多 64 个字符"
+    );
+    Ok(value.into())
+}
+
+fn metadata(edit: &mut Edit, old: Option<&Account>) -> Result<(String, Vec<String>)> {
+    let group = label(
+        edit.group
+            .as_deref()
+            .or_else(|| old.map(|a| a.group.as_str()))
+            .unwrap_or(""),
+    )?;
+    let mut tags = Vec::new();
+    let input = edit
+        .tags
+        .take()
+        .unwrap_or_else(|| old.map(|a| a.tags.clone()).unwrap_or_default());
+    ensure!(input.len() <= 32, "每个账号最多 32 个标签");
+    for tag in input {
+        let tag = label(&tag)?;
+        ensure!(
+            !tag.is_empty() && !tag.contains([',', '，']),
+            "请填写独立的标签"
+        );
+        if !tags.contains(&tag) {
+            tags.push(tag)
+        }
+    }
+    Ok((group, tags))
 }
 
 fn connection(dir: &Path, write: bool) -> Result<Connection> {
@@ -74,7 +133,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         let mut accounts = Vec::new();
         for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let a: Account = serde_json::from_str(&row?)?;
-            if call.app.is_empty() || a.app == call.app {
+            if (call.app.is_empty() || a.app == call.app) && a.matches(&call.input) {
                 accounts.push(a)
             }
         }
@@ -119,7 +178,19 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             ensure!(account.kind == "api_key", "原生账号必须在本机登录");
             ensure!(account.status == "ready", "账号未就绪，请先在本机补录密钥");
             let gateway = call.input["gateway"] == true;
-            if gateway {
+            if let Some(expected) = call.input.get("local_revision") {
+                ensure!(
+                    !gateway
+                        && !call.node.is_empty()
+                        && call.local_node == call.node
+                        && call.input["app"] == account.app
+                        && call.input["custody"] == account.custody
+                        && expected.as_u64() == Some(account.revision)
+                        && (account.custody == "local"
+                            || (call.role == Role::Hub && account.custody == "hub")),
+                    "账号绑定已改变或本机查询未获授权"
+                );
+            } else if gateway {
                 ensure!(
                     call.role == Role::Hub
                         && account.custody == "hub"
@@ -129,10 +200,11 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             } else {
                 ensure!(account.custody == "local", "中心托管的密钥只能经网关使用")
             }
-            let blob: Vec<u8> =
-                db.query_row("SELECT secret FROM accounts WHERE id=?1", [id], |r| {
-                    r.get(0)
-                })?;
+            let blob: Vec<u8> = db.query_row(
+                "SELECT secret FROM accounts WHERE id=?1 AND public=?2",
+                params![id, serde_json::to_string(&account)?],
+                |r| r.get(0),
+            )?;
             let vault = vault::Vault::load(ctx.data_dir(), false)?;
             Ok(json!({"api_key":vault.open(id,&blob)?.as_str()}))
         }
@@ -176,6 +248,19 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
         matches!(edit.custody.as_str(), "hub" | "local"),
         "托管位置无效"
     );
+    let tx = if call.phase == Phase::Preview {
+        db.transaction()?
+    } else {
+        db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
+    };
+    let previous = edit.id.as_ref().map(|id| get(&tx, id)).transpose()?;
+    let (group, tags) = metadata(&mut edit, previous.as_ref())?;
+    let mut nodes = edit.nodes.take().unwrap_or_else(|| {
+        previous
+            .as_ref()
+            .map(|a| a.nodes.clone())
+            .unwrap_or_default()
+    });
     if edit.custody == "hub" {
         ensure!(call.role == Role::Hub, "请在中心管理托管账号");
         ensure!(
@@ -183,20 +268,14 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
             "此订阅未提供可用的跨机委托，请在节点上通过官方登录授权"
         );
         ensure!(
-            edit.nodes.iter().all(|s| uuid::Uuid::parse_str(s).is_ok()),
+            nodes.iter().all(|s| uuid::Uuid::parse_str(s).is_ok()),
             "节点标识无效"
         );
     } else {
-        ensure!(edit.nodes.is_empty(), "本机账号不可分配至其他节点");
+        ensure!(nodes.is_empty(), "本机账号不可分配至其他节点");
     }
-    edit.nodes.sort();
-    edit.nodes.dedup();
-    let tx = if call.phase == Phase::Preview {
-        db.transaction()?
-    } else {
-        db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
-    };
-    let previous = edit.id.as_ref().map(|id| get(&tx, id)).transpose()?;
+    nodes.sort();
+    nodes.dedup();
     if let Some(old) = &previous {
         ensure!(
             old.app == edit.app && old.kind == edit.kind && old.custody == edit.custody,
@@ -221,7 +300,7 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
     if call.phase == Phase::Preview {
         return Ok(
             json!({"previous":previous,"name":edit.name,"app":edit.app,"kind":edit.kind,
-            "custody":edit.custody,"nodes":edit.nodes,"replace_secret":new_key.is_some()}),
+            "custody":edit.custody,"nodes":nodes,"group":group,"tags":tags,"replace_secret":new_key.is_some()}),
         );
     }
     if let Some(old) = &previous {
@@ -239,7 +318,9 @@ fn save(dir: &Path, db: &mut Connection, call: &Call) -> Result<Value> {
         .into(),
         kind: edit.kind,
         custody: edit.custody,
-        nodes: edit.nodes,
+        nodes,
+        group,
+        tags,
         revision: previous.map_or(1, |a| a.revision + 1),
     };
     let blob = if let Some(value) = new_key {
@@ -314,6 +395,8 @@ fn import(db: &mut Connection, call: &Call) -> Result<Value> {
             }
             .into(),
             nodes: Vec::new(),
+            group: String::new(),
+            tags: Vec::new(),
             revision: 1,
         };
         let written = tx.execute(

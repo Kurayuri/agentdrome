@@ -10,12 +10,12 @@ fn scan(base: &Path, app: &str, cursor: Option<&str>, limit: usize) -> Value {
     collect(
         &base.join("cache"),
         app,
-        base,
-        &[],
+        &[Source::default_home(app, base.into())],
         Request {
             cursor: cursor.map(str::to_owned),
             limit: Some(limit),
         },
+        Scanner::Incremental,
     )
     .unwrap()
 }
@@ -152,7 +152,16 @@ fn interrupted_refresh_preserves_only_the_rebuildable_cache() {
         )
         .unwrap();
     }
-    assert!(refresh(&mut db, "codex", base, &[], Duration::ZERO).is_err());
+    assert!(
+        refresh(
+            &mut db,
+            "codex",
+            &[Source::default_home("codex", base.into())],
+            Scanner::Incremental,
+            Duration::ZERO
+        )
+        .is_err()
+    );
     let count = |table: &str| {
         db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
             row.get::<_, u64>(0)
@@ -194,6 +203,15 @@ fn newer_measurements_win_when_duplicated_across_compatible_roots() {
     let ok = scan(dir.path(), "agy", next["cursor"].as_str(), 1);
     assert_eq!(ok["records"], json!([]));
     assert_eq!(ok["deferred"], 0);
+    // The newer file can disappear while an older archive remains visible.
+    fs::remove_file(
+        dir.path()
+            .join("antigravity-cli/brain/thread/.system_generated/logs/transcript_full.jsonl"),
+    )
+    .unwrap();
+    let old_only = scan(dir.path(), "agy", page["cursor"].as_str(), 1);
+    assert_eq!(old_only["records"], json!([]));
+    assert_eq!(scan(dir.path(), "agy", None, 1)["records"], page["records"]);
 }
 
 #[test]
@@ -217,7 +235,7 @@ fn response_usage_only_fills_empty_deltas_and_preserves_ordinals() {
     let batch = scan(d.path(), "codex", None, 50);
     assert_eq!(
         batch["records"][1]["id"],
-        "codex_session:thread-v1:thread:usage:r"
+        supplement_ref("codex_session:thread-v1:thread:usage:r").unwrap()
     );
     assert_eq!(batch["records"][1]["input"], 8);
     assert_eq!(
@@ -272,4 +290,351 @@ fn descendants_replay_only_the_inherited_prefix_and_continuations_keep_baseline(
     assert_eq!(row("codex_session:thread-v1:b:3"), 40);
     assert_eq!(row("codex_session:thread-v1:page:1"), 40);
     assert_eq!(row("codex_session:thread-v1:c:4"), 32);
+}
+
+#[test]
+fn independent_generations_rebuild_ignoring_stale_timestamps() {
+    let d = tempdir().unwrap();
+    let base = d.path();
+    let sessions = base.join("archived_sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("rollout-a.jsonl");
+    let write = |n| {
+        let meta = json!({"type":"session_meta","payload":{"id":"a"}});
+        fs::write(&file, format!("{meta}\n{}", token(50, n))).unwrap();
+    };
+    write(100);
+    let date = file.metadata().unwrap().modified().unwrap();
+    let first = scan(base, "codex", None, 10);
+    let rescan = |cursor: &Value| {
+        collect(
+            &base.join("independent"),
+            "codex",
+            &[Source::default_home("codex", base.into())],
+            Request {
+                cursor: cursor.as_str().map(str::to_owned),
+                limit: Some(10),
+            },
+            Scanner::Rescan,
+        )
+        .unwrap()
+    };
+    let second = rescan(&first["cursor"]);
+    assert_eq!(first["source_id"], "codex_session");
+    assert_eq!(first["cursor_version"], 1);
+    assert_eq!(first["records"], second["records"]);
+    assert_ne!(first["generation"], second["generation"]);
+    assert_eq!(
+        second["cursor"],
+        format!("{}:1", second["generation"].as_str().unwrap())
+    );
+    // The alternate implementation compares the actual contents of every
+    // file, even after replacement with an equal-length, equal-mtime file.
+    write(150);
+    fs::File::open(&file).unwrap().set_modified(date).unwrap();
+    let updated = rescan(&second["cursor"]);
+    assert_eq!(updated["records"][0]["revision"], 2);
+    assert_eq!(updated["records"][0]["input"], 120);
+    assert_eq!(updated["records"][0]["id"], first["records"][0]["id"]);
+    assert_eq!(rescan(&updated["cursor"])["records"], json!([]));
+}
+
+#[test]
+fn parser_upgrade_keeps_v1_cursor_revision_and_original_observation() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let sessions = root.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let meta = json!({"type":"session_meta","payload":{"id":"a"}});
+    fs::write(
+        sessions.join("rollout-a.jsonl"),
+        format!("{meta}\n{}", token(81, 100)),
+    )
+    .unwrap();
+    let first = scan(root, "codex", None, 2);
+    let mut old = first["records"][0].clone();
+    old.as_object_mut().unwrap().remove("metadata_v2");
+    old["revision"] = json!(0);
+    let cache = fs::read_dir(root.join("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let db = Connection::open(cache).unwrap();
+    db.execute(
+        "UPDATE metering SET revision=17, payload=?1",
+        [old.to_string()],
+    )
+    .unwrap();
+    db.execute_batch("DELETE FROM inventory; DELETE FROM files")
+        .unwrap();
+    drop(db);
+    let same = scan(root, "codex", first["cursor"].as_str(), 2);
+    assert_eq!(same["records"], json!([]));
+    let old_page = scan(root, "codex", None, 2);
+    old["revision"] = json!(17);
+    assert_eq!(old_page["records"], json!([old]));
+    assert_eq!(old_page["cursor"], first["cursor"]);
+}
+
+#[test]
+fn archived_codex_request_and_response_metadata_are_distinct() {
+    let dir = tempdir().unwrap();
+    let sessions = dir.path().join("archived_sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let lines = [
+        json!({"type":"session_meta","timestamp":101,"payload":{"id":"s","model_provider":"agentdrome_route"}}),
+        json!({"type":"turn_context","payload":{"model":"asked","service_tier":"priority","reasoning_effort":"xhigh"}}),
+        json!({"type":"token_usage_record","timestamp":103,"payload":{"response_id":"resp_example",
+            "model":"actual","service_tier":"default","usage":{"input_tokens":100,"output_tokens":50}}}),
+        json!({"type":"event_msg","timestamp":104,"payload":{"type":"token_count","info":{
+            "last_token_usage":{"input_tokens":100,"output_tokens":50}}}}),
+    ].map(|v|v.to_string()).join("\n");
+    fs::write(
+        sessions.join("rollout-s.jsonl.zst"),
+        zstd::encode_all(lines.as_bytes(), 1).unwrap(),
+    )
+    .unwrap();
+    let discovery = crate::sources::Discovery::from_reply(
+        "codex",
+        dir.path().into(),
+        json!({
+            "roots":[], "schema":2, "default_bindings":[
+                {"since":100,"account_ref":"selected","provider_ref":"route","provider_revision":3,
+                  "alias":"agentdrome_route","config_revision":"rev-1","evidence":"selected"},
+                {"since":102,"account_ref":"later","provider_ref":"route","provider_revision":4,
+                  "alias":"agentdrome_route","config_revision":"rev-2","evidence":"selected"},
+                {"since":99,"account_ref":"another","provider_ref":"other","provider_revision":1,
+                  "alias":"agentdrome_another","config_revision":"rev-3","evidence":"selected"},
+            ]
+        }),
+    )
+    .unwrap();
+    let page = collect(
+        &dir.path().join("cache"),
+        "codex",
+        &discovery.homes,
+        Request {
+            cursor: None,
+            limit: None,
+        },
+        Scanner::Incremental,
+    )
+    .unwrap();
+    let row = &page["records"][0];
+    let meta = &row["metadata_v2"];
+    assert_eq!(row["id"], "codex_session:thread-v1:s:1");
+    assert_eq!(row["tier"], "default");
+    assert_eq!(row["tier_source"], "response");
+    assert_eq!(row["request_model"], "asked");
+    assert_eq!(row["model"], "actual");
+    assert_eq!(row["pricing_model"], "actual");
+    assert_eq!(row["effort"], "xhigh");
+    assert_eq!(meta["request_tier"], "priority");
+    assert_eq!(meta["response_tier"], "default");
+    assert_eq!(meta["response_model"], "actual");
+    assert_eq!(meta["account_ref"], "selected");
+    assert_eq!(meta["provider_revision"], "3");
+    assert_eq!(
+        meta["request_id"],
+        agentdrome_metrics::observed::response_ref(&json!("resp_example")).unwrap()
+    );
+    assert!(!page.to_string().contains("resp_example"));
+    assert!(!page.to_string().contains("agentdrome_route"));
+}
+
+#[test]
+fn compressed_agy_terminal_events_distinguish_missing_counts_and_drafts() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("brain/attempts/.system_generated/logs");
+    fs::create_dir_all(&folder).unwrap();
+    let body = ["DONE", "FAILED", "CANCELLED", "RUNNING"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, status)| {
+            json!({"type":"PLANNER_RESPONSE","status":status,"step_index":i,
+            "model":"actual","request":{"model":"asked","speed":"fast"},"timestamp":100+i,
+            "service_tier":"flex","content":"private text"})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(
+        folder.join("transcript_full.jsonl.zst"),
+        zstd::encode_all(body.as_bytes(), 1).unwrap(),
+    )
+    .unwrap();
+    let page = scan(dir.path(), "agy", None, 10);
+    let records = page["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    for (row, outcome) in records.iter().zip(["cancelled", "failed", "success"]) {
+        assert_eq!(row["metadata_v2"]["tokens_known"], false);
+        assert_eq!(row["metadata_v2"]["outcome"], outcome);
+        assert_eq!(row["metadata_v2"]["request_tier"], "fast");
+        assert_eq!(row["metadata_v2"]["response_tier"], "flex");
+        assert_eq!(row["request_model"], "asked");
+        assert_eq!(row["pricing_model"], "actual");
+        assert_eq!(row["cost_kind"], "unknown");
+    }
+    assert!(!page.to_string().contains("private text"));
+}
+
+#[test]
+fn copied_codex_page_keeps_later_appends_and_defers_real_forks() {
+    let base = tempdir().unwrap();
+    let home = |name: &str| base.path().join(name);
+    let sources = ["a","b"].map(|name|json!({
+            "root":home(name),"source_ref":name,"instance":"managed_cli",
+            "bindings":[{"since":1,"config_revision":"one","account_ref":name,"evidence":"selected"}]
+        }));
+    let discovery = crate::sources::Discovery::from_reply(
+        "codex",
+        base.path().into(),
+        json!({"roots":[home("a"),home("b")],"schema":2,
+        "sources":sources}),
+    )
+    .unwrap();
+    let write = |name: &str, values: &[u64]| {
+        let dir = home(name).join("sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let mut rows = vec![json!({"type":"session_meta","payload":{"id":"thread"}}).to_string()];
+        for (index, n) in values.iter().enumerate() {
+            rows.push(token(10 + index as i64, *n).to_string());
+        }
+        fs::write(dir.join("rollout-thread.jsonl"), rows.join("\n")).unwrap();
+    };
+    let poll = |cursor: Option<&str>| {
+        collect(
+            &base.path().join("cache"),
+            "codex",
+            &discovery.homes,
+            Request {
+                cursor: cursor.map(str::to_owned),
+                limit: None,
+            },
+            Scanner::Incremental,
+        )
+        .unwrap()
+    };
+    write("a", &[100]);
+    write("b", &[100, 150]);
+    let page = poll(None);
+    assert_eq!(page["deferred"], 0);
+    assert_eq!(page["records"].as_array().unwrap().len(), 2);
+    assert_eq!(page["records"][0]["metadata_v2"]["account_ref"], "b");
+    assert_eq!(page["records"][1]["metadata_v2"]["evidence"], "unknown");
+    write("a", &[100, 150, 200]);
+    let next = poll(page["cursor"].as_str());
+    assert_eq!(next["deferred"], 0);
+    assert_eq!(next["records"].as_array().unwrap().len(), 1);
+    assert_eq!(next["records"][0]["metadata_v2"]["account_ref"], "a");
+    assert_eq!(next["records"][0]["input"], 40);
+    assert_eq!(poll(None)["records"][0], page["records"][0]);
+    write("b", &[100, 500]);
+    let conflict = poll(next["cursor"].as_str());
+    assert_eq!(conflict["deferred"], 1);
+    assert_eq!(conflict["records"], json!([]));
+}
+
+#[test]
+fn codex_invalid_counts_never_become_priced_partial_usage_or_a_bad_baseline() {
+    let d = tempdir().unwrap();
+    let dir = d.path().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let last = |at: i64, data: Value| json!({"type":"event_msg","timestamp":at,"payload":{"type":"token_count","info":{"last_token_usage":data}}});
+    let lines = [
+        json!({"type":"session_meta","payload":{"id":"thread"}}),
+        last(10, json!({"input_tokens":null,"output_tokens":42})),
+        last(
+            11,
+            json!({"input_tokens":100,"output_tokens":1,"cached_input_tokens":-1}),
+        ),
+        last(
+            12,
+            json!({"input_tokens":100,"output_tokens":1,"cache_creation_input_tokens":500}),
+        ),
+        token(13, 500),
+        token(14, 600),
+        last(15, json!({"input_tokens":0,"output_tokens":42})),
+    ]
+    .map(|v| v.to_string())
+    .join("\n");
+    fs::write(dir.join("rollout-thread.jsonl"), lines).unwrap();
+    let page = scan(d.path(), "codex", None, 10);
+    assert_eq!(page["deferred"], 0);
+    let rows = page["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0]["output"], 42);
+    assert_eq!(rows[0]["metadata_v2"]["tokens_known"], true);
+    assert_eq!(rows[1]["input"], 80);
+    for row in &rows[2..] {
+        assert_eq!(row["metadata_v2"]["tokens_known"], false);
+        for field in ["input", "output", "cache_read", "cache_write"] {
+            assert_eq!(row[field], 0);
+        }
+        assert!(row["cost_usd"].is_null());
+    }
+}
+
+#[test]
+fn legacy_compaction_key_is_projected_without_reissuing_an_event() {
+    let d = tempdir().unwrap();
+    let dir = d.path().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let raw = "resp_private";
+    let legacy = format!("codex_session:thread-v1:thread:usage:{raw}");
+    let alias = supplement_ref(&legacy).unwrap();
+    let write = |input: u64| {
+        let lines=[
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            json!({"type":"token_usage_record","timestamp":10,"payload":{"response_id":raw,"usage":{"input_tokens":input,"output_tokens":4}}}),
+            json!({"type":"event_msg","timestamp":10,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"output_tokens":0}}}}),
+        ].map(|v|v.to_string()).join("\n");
+        fs::write(dir.join("rollout-thread.jsonl"), lines).unwrap();
+    };
+    write(5);
+    let first = scan(d.path(), "codex", None, 5);
+    assert_eq!(first["records"][0]["id"], alias);
+    assert!(!first.to_string().contains(raw));
+    let cache = fs::read_dir(d.path().join("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let db = Connection::open(cache).unwrap();
+    let payload: String = db
+        .query_row("SELECT payload FROM files", [], |row| row.get(0))
+        .unwrap();
+    assert!(!payload.contains(raw));
+    let mut v1 = first["records"][0].clone();
+    v1.as_object_mut().unwrap().remove("metadata_v2");
+    v1["id"] = json!(legacy);
+    db.execute(
+        "UPDATE metering SET id=?1,payload=?2,revision=23",
+        params![legacy, v1.to_string()],
+    )
+    .unwrap();
+    db.execute_batch("DELETE FROM inventory; DELETE FROM files")
+        .unwrap();
+    drop(db);
+    let unchanged = scan(d.path(), "codex", first["cursor"].as_str(), 5);
+    assert_eq!(unchanged["records"], json!([]));
+    let replay = scan(d.path(), "codex", None, 5);
+    assert_eq!(replay["records"][0]["revision"], 23);
+    assert_eq!(replay["records"][0]["id"], alias);
+    assert!(!replay.to_string().contains(raw));
+    write(100);
+    let revised = scan(d.path(), "codex", first["cursor"].as_str(), 5);
+    assert_eq!(revised["records"][0]["revision"], 24);
+    assert_eq!(revised["records"][0]["id"], alias);
+    assert!(!revised.to_string().contains(raw));
+    assert_eq!(
+        scan(d.path(), "codex", None, 5)["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

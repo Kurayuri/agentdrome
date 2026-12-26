@@ -1,12 +1,16 @@
 //! The console and the local CLI use separate credentials. Peer traffic uses
 //! its own mutually authenticated listener and cannot call these endpoints.
-use crate::{host::App, relay, worker};
+use crate::{
+    host::App,
+    local::{Controls, Principal, token},
+    relay, worker,
+};
 use agentdrome_contracts::{Fault, Outcome};
 use agentdrome_core::write_private;
 use agentdrome_transport::Request;
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Query, Request as HttpRequest, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -25,7 +29,6 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
-use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -33,9 +36,6 @@ pub struct Endpoint {
     pub port: u16,
     web: String,
     cli: String,
-}
-fn token() -> String {
-    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 impl Endpoint {
     pub fn read(home: &Path) -> Result<Self> {
@@ -101,23 +101,39 @@ fn reply(result: Outcome<Value>) -> Response {
         }
     }
 }
-async fn authorized(State(endpoint): State<Endpoint>, req: HttpRequest, next: Next) -> Response {
-    let path = req.uri().path();
-    let cli = path == "/internal";
-    let expected = if cli { &endpoint.cli } else { &endpoint.web };
+#[derive(Clone)]
+struct Gate {
+    endpoint: Endpoint,
+    controls: Arc<Controls>,
+}
+
+fn authenticate(gate: &Gate, req: &HttpRequest) -> Option<Principal> {
     let supplied = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    if cli && req.headers().contains_key(header::ORIGIN)
-        || !supplied.is_some_and(|s| bool::from(expected.as_bytes().ct_eq(s.as_bytes())))
-    {
+        .and_then(|v| v.strip_prefix("Bearer "))?;
+    let matches = |expected: &str| bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()));
+    if req.uri().path() == "/internal" {
+        return (matches(&gate.endpoint.cli) && !req.headers().contains_key(header::ORIGIN))
+            .then_some(Principal::Cli);
+    }
+    if matches(&gate.endpoint.web) {
+        return Some(Principal::Temporary);
+    }
+    let cookies = req.headers().get(header::COOKIE)?.to_str().ok()?;
+    gate.controls.authenticate(supplied, cookies)
+}
+
+async fn authorized(State(gate): State<Gate>, mut req: HttpRequest, next: Next) -> Response {
+    let Some(principal) = authenticate(&gate, &req) else {
         return reply(Err(Fault::new(
             "unauthorized",
             "Sign in to the local console",
         )));
-    }
+    };
+    req.extensions_mut().insert(principal);
+    req.extensions_mut().insert(gate.controls);
     let mut res = next.run(req).await;
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -134,6 +150,18 @@ async fn snapshot(State(app): State<Arc<App>>, Query(q): Query<Target>) -> Respo
             .await,
     )
 }
+async fn doctor(State(app): State<Arc<App>>, Query(q): Query<Target>) -> Response {
+    if !q.node.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    reply(app.dispatch(Request::new("doctor", json!({})), false).await)
+}
+async fn fleet(State(app): State<Arc<App>>, Query(q): Query<Target>) -> Response {
+    if !q.node.is_empty() {
+        return reply(Err(crate::host::invalid()));
+    }
+    reply(app.dispatch(Request::new("fleet", json!({})), false).await)
+}
 async fn audit(State(app): State<Arc<App>>, Query(q): Query<Target>) -> Response {
     reply(
         app.dispatch(Request::new("audit", json!({"node":q.node})), false)
@@ -146,7 +174,37 @@ async fn invoke(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Respons
 async fn confirm(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response {
     reply(app.dispatch(Request::new("confirm", body), false).await)
 }
-async fn cli(State(app): State<Arc<App>>, Json(req): Json<Request>) -> Response {
+async fn local(
+    State(app): State<Arc<App>>,
+    Extension(principal): Extension<Principal>,
+    Extension(controls): Extension<Arc<Controls>>,
+    Json(body): Json<Value>,
+) -> Response {
+    match controls.web(app.core.store(), principal, body) {
+        Err(error) => reply(Err(error)),
+        Ok(result) => {
+            let mut response = Json(result.body).into_response();
+            if let Some(cookie) = result.cookie {
+                let Ok(header) = HeaderValue::from_str(&cookie) else {
+                    return reply(Err(Fault::new(
+                        "outcome_unknown",
+                        "Check remembered devices",
+                    )));
+                };
+                response.headers_mut().insert(header::SET_COOKIE, header);
+            }
+            response
+        }
+    }
+}
+async fn cli(
+    State(app): State<Arc<App>>,
+    Extension(controls): Extension<Arc<Controls>>,
+    Json(req): Json<Request>,
+) -> Response {
+    if req.method == "local" {
+        return reply(controls.cli(app.core.store(), req.params));
+    }
     reply(app.dispatch(req, true).await)
 }
 
@@ -190,14 +248,22 @@ pub async fn serve(
         cli: token(),
         web: token(),
     };
+    let (controls, schedule) = Controls::open(app.core.store())?;
+    let gate = Gate {
+        endpoint: endpoint.clone(),
+        controls,
+    };
     let peer_addr = app.network.start(peers, app.clone()).await?;
     let api = Router::new()
         .route("/api/v1/snapshot", get(snapshot))
+        .route("/api/v1/fleet", get(fleet))
+        .route("/api/v1/plugins/doctor", get(doctor))
         .route("/api/v1/audit", get(audit))
         .route("/api/v1/invoke", post(invoke))
         .route("/api/v1/confirm", post(confirm))
+        .route("/api/v1/local", post(local))
         .route("/internal", post(cli))
-        .route_layer(middleware::from_fn_with_state(endpoint.clone(), authorized));
+        .route_layer(middleware::from_fn_with_state(gate, authorized));
     let mut router = api
         .route(
             "/gateway/:id/*path",
@@ -221,7 +287,7 @@ pub async fn serve(
     let path = app.core.store().home().join("endpoint.json");
     write_private(&path, &serde_json::to_vec(&endpoint)?)?;
     let _guard = Serving(path);
-    worker::start(app, port);
+    worker::start(app, port, schedule);
     eprintln!(
         "Agentdrome listening on http://127.0.0.1:{port} (use 'agentdrome ui' for the private link)"
     );

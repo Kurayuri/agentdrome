@@ -1,8 +1,10 @@
 //! Only change the default for future threads. The app-server owns config.toml.
+mod recovery;
 use super::{daemon::Daemon, rpc::Rpc};
-use agentdrome_agent_adapter::{profile::Native, provider::Provider};
+use agentdrome_agent_adapter::{profile::Native, provider::Provider, selection, transcripts};
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
+pub use recovery::rollback;
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,7 +20,8 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
     let Some(provider) = Provider::active(ctx, "codex")? else {
         return Ok(json!({"mode":"default"}));
     };
-    Ok(Native::for_provider(ctx, &provider)?.launch_with(&provider))
+    let plan = Native::for_provider(ctx, &provider)?.launch_with(&provider);
+    transcripts::launch(ctx.data_dir(), plan, Some(&provider))
 }
 
 pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
@@ -26,6 +29,7 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
     if provider.protocol == "native" {
         let profile = Native::for_provider(ctx, &provider)?;
         let mut preview = provider.summary("managed_cli", "preview");
+        selection::describe(ctx, &mut preview, Some(&provider))?;
         preview["account_id"] = json!(provider.account_id);
         preview["command"] = json!("agentdrome launch codex");
         preview["login"] = profile.login("codex")["command"].clone();
@@ -35,10 +39,8 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
         if call.phase == Phase::Preview {
             return Ok(preview);
         }
-        ensure!(
-            call.preview.as_ref() == Some(&preview),
-            "provider changed, preview again"
-        );
+        let backup = selection::save(ctx, call, &preview, Some(&provider), None)?;
+        preview["backup_id"] = json!(backup);
         provider.bind(ctx.data_dir())?;
         preview["status"] = json!("verified");
         return Ok(preview);
@@ -52,6 +54,9 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
         ctx.home_dir(),
     )?;
     let mut preview = provider.summary("new_threads", "preview");
+    let patch = recovery::Patch::capture(ctx, &plan)?;
+    selection::describe(ctx, &mut preview, None)?;
+    preview["changes"] = patch.diff();
     preview["model_provider"] = json!(plan.alias);
     preview["config_revision"] = plan.layer["version"].clone();
     preview["command"] = json!("agentdrome launch codex");
@@ -60,13 +65,16 @@ pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
     if matches!(call.phase, Phase::Preview) {
         return Ok(preview);
     }
-    ensure!(
-        call.preview.as_ref() == Some(&preview),
-        "Codex configuration changed, preview again"
-    );
+    let backup = selection::save(ctx, call, &preview, None, Some(json!(patch)))?;
+    preview["backup_id"] = json!(backup);
     plan.apply(&mut client)?;
     Provider::unbind(ctx.data_dir()).context("Codex 已更新，但未能清除受管 CLI 选择")?;
     preview["status"] = json!("verified");
+    // The app-server confirmed the write. Never invite a second write just
+    // because attribution for future, matching transcript aliases is unavailable.
+    if transcripts::route(ctx.data_dir(), &provider, &plan.alias).is_err() {
+        preview["warnings"] = json!(["transcript_binding_unavailable"]);
+    }
     preview.as_object_mut().unwrap().remove("config_revision");
     Ok(preview)
 }
@@ -135,6 +143,15 @@ impl Plan {
         edits.push(edit("model_provider", json!(alias)));
         edits.push(edit("model", json!(provider.model)));
 
+        let layer = Self::writable_layer(client, &edits)?;
+        Ok(Self {
+            alias,
+            edits,
+            layer,
+        })
+    }
+
+    fn writable_layer(client: &mut impl Rpc, edits: &[Value]) -> Result<Value> {
         let snapshot = client.request("config/read", json!({"includeLayers":true}))?;
         let layers = snapshot["layers"]
             .as_array()
@@ -154,7 +171,7 @@ impl Plan {
                     | "legacyManagedConfigTomlFromFile"
                     | "legacyManagedConfigTomlFromMdm",
                 ) => {
-                    for change in &edits {
+                    for change in edits {
                         let current = get(&layer["config"], change["keyPath"].as_str().unwrap());
                         ensure!(
                             current.is_null() || current == &change["value"],
@@ -183,14 +200,14 @@ impl Plan {
         let requirements = client.request("configRequirements/read", json!({}))?;
         let policy = &requirements["requirements"];
         ensure!(
-            policy["model_provider"].is_null() || policy["model_provider"] == alias,
+            policy["model_provider"].is_null() || policy["model_provider"] == edits[1]["value"],
             "administrator fixed the provider"
         );
         ensure!(
             !present(&policy["model_providers"]),
             "provider definitions are managed"
         );
-        if provider.protocol == "responses"
+        if !edits[0]["value"].is_null()
             && let Some(methods) = policy["allowed_login_methods"].as_array()
         {
             ensure!(
@@ -200,15 +217,11 @@ impl Plan {
         }
         if let Some(model) = policy["models"]["new_thread"]["model"].as_str() {
             ensure!(
-                model == provider.model,
+                edits[2]["value"] == model,
                 "administrator fixed the model for new threads"
             );
         }
-        Ok(Self {
-            alias,
-            edits,
-            layer,
-        })
+        Ok(layer)
     }
 
     fn apply(&self, client: &mut impl Rpc) -> Result<()> {
@@ -226,17 +239,29 @@ impl Plan {
             "Codex did not confirm configuration write"
         );
         let result = client
-            .request("config/read", json!({"includeLayers":false}))
+            .request("config/read", json!({"includeLayers":true}))
             .context("Codex wrote configuration but verification failed")?;
         for change in &self.edits {
-            let value = get(&result["config"], change["keyPath"].as_str().unwrap());
+            let config = if change["value"].is_null() {
+                &result["layers"]
+                    .as_array()
+                    .and_then(|layers| {
+                        layers
+                            .iter()
+                            .find(|layer| layer["name"] == self.layer["name"])
+                    })
+                    .context("找不到写入后的用户配置层")?["config"]
+            } else {
+                &result["config"]
+            };
+            let value = get(config, change["keyPath"].as_str().unwrap());
             ensure!(
                 matches(value, &change["value"]),
                 "Codex wrote configuration but effective values differ"
             );
         }
         let actual = &result["config"]["model_providers"][&self.alias];
-        if self.alias != "openai" {
+        if self.alias != "openai" && !self.edits[0]["value"].is_null() {
             ensure!(
                 ![
                     "env_key",

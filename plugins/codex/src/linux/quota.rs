@@ -1,39 +1,150 @@
-use super::{daemon::Daemon, rpc::Rpc};
-use agentdrome_agent_adapter::quota::{Metric, metric, observation};
+use super::{
+    daemon::Daemon,
+    rpc::{Client, Rejected, Rpc},
+};
+use agentdrome_agent_adapter::{
+    account,
+    quota::{Metric, metric, observation},
+};
+use agentdrome_platform::files::read_owned;
+use agentdrome_plugin_sdk::{Call, Phase};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+fn status(e: anyhow::Error) -> &'static str {
+    e.downcast_ref::<Rejected>().map_or("unavailable", |e| e.0)
+}
+
+fn read(rpc: &mut impl Rpc) -> Result<Value, &'static str> {
+    rpc.request("account/read", json!({"refreshToken":false}))
+        .map_err(status)
+}
+
+/// A managed home is a user selection. Require evidence from both its
+/// scoped daemon and its local login before accepting it as an identity.
+fn identity(node: &str, data: &Value, home: Option<&Path>) -> Result<Option<String>, &'static str> {
+    match data["account"]["type"].as_str() {
+        Some("chatgpt" | "chatgptAuthTokens") => (),
+        None if data["requiresOpenaiAuth"] == false => return Err("unsupported"),
+        None if data.get("account").is_some_and(Value::is_null) => return Err("auth_expired"),
+        _ => return Err("unsupported"),
+    }
+    let running = data["workspaceRouting"]["chatgptAccountId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() < 512);
+    if let Some(home) = home {
+        let local = read_owned(&home.join("auth.json"), 512 * 1024)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .ok_or("unverified")?;
+        if running.is_none() || running != local["tokens"]["account_id"].as_str() {
+            return Err("unverified");
+        }
+    }
+    Ok(running.map(|id| {
+        let digest = Sha256::digest(format!("codex\0{node}\0{id}").as_bytes());
+        format!("native:{digest:x}")
+    }))
+}
+
+struct Snapshot {
+    client: Client,
+    account: Value,
+    pool: Option<String>,
+}
+
+fn snapshot(node: &str, home: Option<&Path>) -> Result<Snapshot, &'static str> {
+    let daemon = Daemon::installed();
+    let mut client = match home {
+        Some(home) => daemon.profile(home).map_err(|_| "unverified")?,
+        None => daemon.connect().map_err(status)?.0,
+    };
+    let account = read(&mut client)?;
+    let pool = identity(node, &account, home)?;
+    Ok(Snapshot {
+        client,
+        account,
+        pool,
+    })
+}
+
+pub fn inspect(call: &Call, home: Option<&Path>) -> Value {
+    let result = snapshot(&call.node, home);
+    let (login, availability) = match &result {
+        Ok(_) => ("authenticated", "ready"),
+        Err("auth_expired") => ("signed_out", "auth_expired"),
+        Err(reason) => ("unknown", *reason),
+    };
+    let mut info = account("codex", &call.instance, "daemon", login, "native", vec![]);
+    if home.is_some() {
+        info["account_id"] = call.input["account_id"].clone();
+    }
+    info["quota"] = json!({"status":availability});
+    if let Ok(v) = result {
+        info["quota"]["pool_ref"] = json!(v.pool);
+        if let Some(plan) = v.account["account"]["planType"].as_str()
+            && matches!(
+                plan,
+                "free" | "go" | "plus" | "pro" | "business" | "team" | "enterprise" | "edu"
+            )
+        {
+            info["quota"]["plan"] = json!(plan);
+        }
+    }
+    info
+}
+
+fn measure(
+    node: &str,
+    home: Option<&Path>,
+    expected: Option<&Value>,
+) -> Result<Vec<Metric>, &'static str> {
+    let mut before = snapshot(node, home)?;
+    if expected.is_some_and(|value| value.as_str() != before.pool.as_deref()) {
+        return Err("binding_changed");
+    }
+    let data = before
+        .client
+        .request("account/rateLimits/read", Value::Null)
+        .map_err(status)?;
+    let after = read(&mut before.client)?;
+    if after != before.account || identity(node, &after, home).ok() != Some(before.pool) {
+        return Err("binding_changed");
+    }
+    let metrics = parse(&data).map_err(|_| "invalid_response")?;
+    if metrics.is_empty() {
+        return Err("unavailable");
+    }
+    Ok(metrics)
+}
+
+pub fn query(call: &Call, home: Option<&Path>) -> Result<Value> {
+    let scope = if home.is_some() { "managed" } else { "current" };
+    ensure!(
+        call.phase == Phase::Apply
+            && call.instance == "default"
+            && call.input["scope"] == scope
+            && (home.is_none() || call.input["pool_ref"].is_string()),
+        "invalid subscription target"
+    );
+    Ok(
+        match measure(&call.node, home, Some(&call.input["pool_ref"])) {
+            Ok(metrics) => json!({"status":"ok","metrics":metrics}),
+            Err(reason) => json!({"status":reason,"metrics":[]}),
+        },
+    )
+}
 
 pub fn collect() -> Result<Value> {
-    let Ok((mut client, _)) = Daemon::installed().connect() else {
-        return observation("codex", "unknown", "unavailable", vec![]);
-    };
-    let Ok(before) = client.request("account/read", json!({"refreshToken":false})) else {
-        return observation("codex", "unknown", "unavailable", vec![]);
-    };
-    if !matches!(
-        before["account"]["type"].as_str(),
-        Some("chatgpt" | "chatgptAuthTokens")
-    ) {
-        return observation("codex", "unknown", "unsupported", vec![]);
+    match measure("", None, None) {
+        Ok(metrics) => observation("codex", "native", "ok", metrics),
+        Err("unsupported" | "auth_expired") => {
+            observation("codex", "unknown", "unsupported", vec![])
+        }
+        Err(_) => observation("codex", "unknown", "unavailable", vec![]),
     }
-    let Ok(data) = client.request("account/rateLimits/read", Value::Null) else {
-        return observation("codex", "native", "unavailable", vec![]);
-    };
-    if client
-        .request("account/read", json!({"refreshToken":false}))
-        .ok()
-        .as_ref()
-        != Some(&before)
-    {
-        return observation("codex", "unknown", "unavailable", vec![]);
-    }
-    let metrics = parse(&data)?;
-    let status = if metrics.is_empty() {
-        "unavailable"
-    } else {
-        "ok"
-    };
-    observation("codex", "native", status, metrics)
 }
 
 fn parse(data: &Value) -> Result<Vec<Metric>> {
@@ -57,6 +168,14 @@ fn parse(data: &Value) -> Result<Vec<Metric>> {
 }
 
 fn bucket(metrics: &mut Vec<Metric>, id: &str, limit: &Value) -> Result<()> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 160
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)),
+        "invalid quota limit ID"
+    );
     for slot in ["primary", "secondary"] {
         let entry = &limit[slot];
         if entry.is_null() {

@@ -1,5 +1,6 @@
 //! Local authority for one Agentdrome home. The process lock, mutation gate
 //! and pinned plugin selection are shared by all frontends and transports.
+mod binding;
 mod execute;
 mod policy;
 mod process;
@@ -12,6 +13,7 @@ use agentdrome_contracts::*;
 use execute::Executor;
 pub use execute::Stream;
 pub use policy::Grants;
+pub use registry::{Member, Suite};
 use registry::{Registry, bad};
 use serde_json::Value;
 use std::{
@@ -52,7 +54,7 @@ pub struct Core {
     store: Store,
     registry: RwLock<Registry>,
     pending: Mutex<HashMap<String, Pending>>,
-    mutation: Mutex<()>,
+    mutation: RwLock<()>,
     permits: Semaphore,
     events: broadcast::Sender<Audit>,
     grants: Grants,
@@ -73,7 +75,7 @@ impl Core {
             store,
             registry: RwLock::new(registry),
             pending: Mutex::new(HashMap::new()),
-            mutation: Mutex::new(()),
+            mutation: RwLock::new(()),
             permits: Semaphore::new(32),
             events: broadcast::channel(128).0,
             grants,
@@ -108,6 +110,11 @@ impl Core {
     pub async fn generation(&self) -> u64 {
         self.registry.read().await.generation
     }
+    /// Inspect the selected contract without starting its executable.
+    pub async fn resolved_capability(&self, req: &Invoke) -> Outcome<Capability> {
+        let registry = self.registry.read().await;
+        Ok(registry.select(req)?.capability(&req.capability)?.clone())
+    }
     /// Discover the explicit application targets of one scheduled capability.
     /// A wildcard plugin can still be invoked directly by callers.
     pub async fn applications(&self, capability: &str) -> std::collections::BTreeSet<String> {
@@ -125,8 +132,17 @@ impl Core {
             .cloned()
             .collect()
     }
+    pub async fn diagnose(&self) -> Outcome<Value> {
+        let registry = self.registry.read().await.clone();
+        tokio::task::spawn_blocking(move || registry.diagnostics())
+            .await
+            .map_err(internal_error)
+    }
+    pub async fn inspect(&self, exe: &Path) -> Outcome<Value> {
+        self.registry.read().await.inspect(&self.store, exe).await
+    }
     pub async fn install(&self, exe: &Path, allow: &[String]) -> Outcome<PluginInfo> {
-        let _lock = self.mutation.lock().await;
+        let _lock = self.mutation.write().await;
         let mut registry = self.registry.write().await;
         let result = registry.install(&self.store, exe, allow).await?;
         self.log(
@@ -177,6 +193,7 @@ impl Core {
             instance: req.instance.clone(),
             input: req.input.clone(),
             node: node.to_owned(),
+            local_node: self.node.id.clone(),
             hub_id: self.hub_id.get().cloned(),
             role: self.node.role,
             phase,
@@ -203,16 +220,35 @@ impl Core {
             .try_acquire()
             .map_err(|_| Fault::new("busy", "Host request limit reached"))?;
         let (plugin, generation, preview) = if req.capability.starts_with("plugin.") {
-            if from == Origin::Remote || req.capability == "plugin.authorize" && from != Origin::Cli
+            if from == Origin::Remote
+                || matches!(
+                    req.capability.as_str(),
+                    "plugin.authorize" | "plugin.suite" | "plugin.upgrade" | "plugin.rollback"
+                ) && from != Origin::Cli
             {
                 return Err(Fault::new("forbidden", "Manage plugins on the target host"));
             }
-            let mut registry = self.registry.write().await;
-            (
-                "host".to_string(),
-                registry.generation,
-                registry.manage(&self.store, &req, false)?,
-            )
+            if matches!(
+                req.capability.as_str(),
+                "plugin.upgrade" | "plugin.rollback"
+            ) {
+                let mut draft = self.registry.read().await.clone();
+                (
+                    "host".to_string(),
+                    draft.generation,
+                    draft.release(&self.store, &req, None).await?,
+                )
+            } else if let Some(checker) = self.checker(&req) {
+                let (draft, summary) = self.checked_binding(&req, checker).await?;
+                ("host".to_string(), draft.generation, summary)
+            } else {
+                let mut registry = self.registry.write().await;
+                (
+                    "host".to_string(),
+                    registry.generation,
+                    registry.manage(&self.store, &req, false)?,
+                )
+            }
         } else {
             let registry = self.registry.read().await;
             let p = registry.select(&req)?;
@@ -282,7 +318,7 @@ impl Core {
                 .remove(id)
                 .ok_or_else(|| Fault::new("expired", "Preview expired or already confirmed"))?
         };
-        let _lock = self.mutation.lock().await;
+        let _lock = self.mutation.write().await;
         if op.expires <= Instant::now() {
             return Err(Fault::new("expired", "Preview is no longer valid"));
         }
@@ -321,10 +357,36 @@ impl Core {
     async fn apply(&self, op: &Pending) -> Outcome<Value> {
         let stale = || Fault::new("conflict", "The target or binding changed. Preview again.");
         let req = &op.request;
+        if let Some(checker) = self.checker(req) {
+            if self.generation().await != op.generation {
+                return Err(stale());
+            }
+            let (draft, summary) = self.checked_binding(req, checker).await?;
+            if summary != op.preview {
+                return Err(stale());
+            }
+            if summary["review"]["safe"] != true {
+                return Err(bad(
+                    "Binding preflight failed. Resolve the reported conflicts first.",
+                ));
+            }
+            let mut registry = self.registry.write().await;
+            if registry.generation != op.generation {
+                return Err(stale());
+            }
+            registry.publish_binding(&self.store, draft)?;
+            return Ok(summary);
+        }
         if req.capability.starts_with("plugin.") {
             let mut registry = self.registry.write().await;
             if registry.generation != op.generation {
                 return Err(stale());
+            }
+            if matches!(
+                req.capability.as_str(),
+                "plugin.upgrade" | "plugin.rollback"
+            ) {
+                return registry.release(&self.store, req, Some(&op.preview)).await;
             }
             return registry.manage(&self.store, req, true);
         }
@@ -350,6 +412,24 @@ impl Core {
             }
         })
     }
+    /// The scheduler already serializes each logical lane. Only an explicitly
+    /// trusted bundled implementation can share the gate with another lane.
+    /// State migration, registry changes and user writes require exclusivity.
+    pub async fn scheduled(&self, req: &Invoke, trusted: &str) -> Outcome<Value> {
+        {
+            let _gate = self.mutation.read().await;
+            let registry = self.registry.read().await;
+            let plugin = registry.select(req)?;
+            if plugin.info.builtin
+                && plugin.id() == trusted
+                && plugin.capability(&req.capability)?.effect == Effect::Refresh
+            {
+                let call = self.prepare(req, &self.node.id, Phase::Apply, None);
+                return self.executor(&registry).call(plugin, &call, None).await;
+            }
+        }
+        self.service(req, &self.node.id, None).await
+    }
     /// For trusted in-process adapters only. Do not expose this as a generic
     /// endpoint. Each ingress must have an explicit list of allowed operations.
     pub async fn service(
@@ -357,6 +437,17 @@ impl Core {
         req: &Invoke,
         source: &str,
         stream: Option<Stream>,
+    ) -> Outcome<Value> {
+        self.service_checked(req, source, stream, |_| Ok(())).await
+    }
+    /// Admission is checked against the exact manifest pinned for the call.
+    /// A prior discovery probe cannot guarantee that a binding stayed put.
+    pub async fn service_checked(
+        &self,
+        req: &Invoke,
+        source: &str,
+        stream: Option<Stream>,
+        admit: impl FnOnce(&Capability) -> Outcome<()> + Send,
     ) -> Outcome<Value> {
         // The write gate is always acquired *before* the registry. A read
         // (notably a credential callback) must never queue behind its caller.
@@ -366,6 +457,7 @@ impl Core {
             // read lock during generation. Control operations remain available.
             let snapshot = self.registry.read().await.clone();
             let p = snapshot.select(req)?;
+            admit(p.capability(&req.capability)?)?;
             let call = self.prepare(req, source, Phase::Apply, None);
             return self.executor(&snapshot).call(p, &call, stream).await;
         }
@@ -378,13 +470,14 @@ impl Core {
             .effect
             != Effect::Read;
         let _gate = if writes {
-            Some(self.mutation.lock().await)
+            Some(self.mutation.write().await)
         } else {
             None
         };
         let registry = self.registry.read().await;
         let p = registry.select(req)?;
         let cap = p.capability(&req.capability)?;
+        admit(cap)?;
         if !writes && cap.effect != Effect::Read {
             return Err(Fault::new(
                 "conflict",

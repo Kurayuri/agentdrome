@@ -16,6 +16,7 @@ getcontext().prec = 80
 MAX_FRAME = 8 * 1024 * 1024
 METHODS = {
     "ingest": ("write", "private"),
+    "compare": ("read", "private"),
     "summary": ("read", "public"),
     "history": ("read", "public"),
     "quota": ("read", "public"),
@@ -23,10 +24,24 @@ METHODS = {
     "restore": ("write", "private"),
 }
 FILTER = {
-    **{name: {"type": "string"} for name in ("node", "app", "provider", "model")},
-    **{name: {"type": "integer"} for name in ("from", "to", "limit", "offset")},
+    **{name: {"type": "string"} for name in
+       ("node", "app", "provider", "status", "account_ref", "account_alias")},
+    **{name: {"type": "integer"} for name in ("from", "to")},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+    "offset": {"type": "integer", "minimum": 0},
+    "account_map": {"type": "array", "maxItems": 256, "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["node", "app", "account_ref", "alias"],
+        "properties": {name: {"type": "string"} for name in
+                       ("node", "app", "account_ref", "alias")}}},
 }
-QUERY = {**FILTER, "channel": {"enum": ["sessions", "gateway"], "default": "sessions"}}
+QUERY = {
+    **FILTER,
+    **{name: {"type": "string"} for name in ("model", "tier", "effort", "instance")},
+    "channel": {"type": "string", "enum": ["sessions", "gateway"], "default": "sessions"},
+    "kind": {"type": "string", "enum": ["detail", "daily"]},
+}
+QUOTA = {**FILTER, "target_id": {"type": "string"}}
 MANIFEST = {
     "id": "alternate-telemetry",
     "name": "Python 用量账本",
@@ -37,10 +52,17 @@ MANIFEST = {
         {"id": "telemetry." + name, "title": "Python " + name,
          "effect": effect, "visibility": scope, "resource": "ledger",
          "input_schema": {"type": "object", "properties":
-                          QUERY if name in ("summary", "history") else FILTER if name == "quota" else {}}}
+                          QUERY if name in ("summary", "history") else QUOTA if name == "quota" else {}}}
         for name, (effect, scope) in METHODS.items()
     ],
 }
+
+
+for capability in MANIFEST["capabilities"]:
+    if capability["id"] in ("telemetry.summary", "telemetry.history", "telemetry.quota"):
+        capability["input_schema"]["additionalProperties"] = False
+    if capability["id"] in ("telemetry.ingest", "telemetry.restore"):
+        capability["input_schema"]["x-data-versions"] = [1, 2]
 
 
 def require(valid):
@@ -94,6 +116,72 @@ def count(number):
     require(type(number) is int and 0 <= number < 2**64)
 
 
+EXTENSIONS = {"metadata_v2", "quote_v2", "target_v2"}
+
+
+def data_version(rows):
+    return 2 if any(EXTENSIONS.intersection(metric(row)) for row in rows) else 1
+
+
+def decimal_amount(value):
+    text(value)
+    number = Decimal(value)
+    require(number.is_finite() and number >= 0 and number.normalize().as_tuple().exponent >= -18)
+    return number
+
+
+def validate_extensions(item, kind):
+    if kind == "quota":
+        if "target_v2" in item:
+            target = item["target_v2"]
+            require({"id", "revision"} <= target.keys() <= {
+                "id", "revision", "account_ref", "provider_ref", "pool_ref", "plan"})
+            for value in target.values():
+                text(value)
+            require(bool(item["metrics"]) == (item["status"] == "ok"))
+            for window in item["metrics"]:
+                require(window["percent"] is None or 0 <= window["percent"] <= 100)
+                require(window["reset_at"] is None or window["reset_at"] > 0)
+                require(any(window[k] is not None for k in ("percent", "used", "total", "remaining")))
+        return
+    if "metadata_v2" in item:
+        meta = item["metadata_v2"]
+        require(meta.keys() <= {"source_ref", "instance", "account_ref", "provider_ref",
+                                "provider_revision", "config_revision", "evidence", "request_id",
+                                "request_tier", "response_tier", "response_model", "outcome", "tokens_known"})
+        require(meta.setdefault("evidence", "unknown") in ("unknown", "selected", "verified"))
+        if meta["evidence"] == "unknown":
+            require("account_ref" not in meta and "provider_ref" not in meta)
+        require(type(meta.setdefault("tokens_known", True)) is bool)
+        for field, value in meta.items():
+            if field != "tokens_known":
+                text(value)
+        if not meta["tokens_known"]:
+            require(item.get("cost_usd") is None and not any(
+                item[n] for n in ("input", "output", "cache_read", "cache_write")))
+    if "quote_v2" in item:
+        q = item["quote_v2"]
+        required = {"model", "catalog", "version", "tier_multiplier", "provider_multiplier"}
+        require(required <= q.keys() <= required | {"tier", "tier_source", "multiplier_source",
+                                                   "rule", "components", "rates", "reason"})
+        for field, value in q.items():
+            if field not in ("rates", "components"):
+                text(value)
+        decimal_amount(q["tier_multiplier"])
+        decimal_amount(q["provider_multiplier"])
+        fields = {"input", "output", "cache_read", "cache_write"}
+        if "rates" in q:
+            require(q["rates"].keys() == fields)
+            for value in q["rates"].values():
+                if value is not None:
+                    decimal_amount(value)
+        if item.get("cost_usd") is None:
+            require("reason" in q and "components" not in q)
+        else:
+            require("reason" not in q and q["components"].keys() == fields)
+            require(sum(map(decimal_amount, q["components"].values())) == Decimal(item["cost_usd"]))
+
+
 def normalize(kind, item, rank=0):
     """Recreate the protocol's default and optional fields, never forward extra input."""
     for name in ("app", "id", "provider"):
@@ -101,7 +189,7 @@ def normalize(kind, item, rank=0):
     count(item["at"])
     allowed = {"app", "id", "provider", "at"}
     if kind == "quota":
-        allowed.update(("status", "metrics"))
+        allowed.update(("status", "metrics", "target_v2"))
         text(item["status"])
         require(isinstance(item["metrics"], list) and len(item["metrics"]) <= 128)
         keys = set()
@@ -124,7 +212,7 @@ def normalize(kind, item, rank=0):
         allowed.update(("model", "source", "input", "output", "cache_read", "cache_write",
                         "tier", "tier_source", "effort", "cost_usd", "cost_kind", "requests",
                         "end", "latency_ms", "first_token_ms", "status_code", "revision",
-                        "pricing_model", "request_model", "success_count", "avg_latency_ms"))
+                        "pricing_model", "request_model", "success_count", "avg_latency_ms", "metadata_v2", "quote_v2"))
         for name in ("source", "model"):
             text(item[name])
         if rank == 0:
@@ -156,47 +244,91 @@ def normalize(kind, item, rank=0):
             if item[name] is None:
                 del item[name]
     require(item.keys() <= allowed)
+    validate_extensions(item, kind)
+
+
+def public_id(ident):
+    stem = "codex_session:thread-v1:"
+    page, _, response = ident[len(stem):].partition(":usage:")
+    if ident.startswith(stem) and page and response:
+        return "codex_session:supplement-v2:" + hashlib.sha256(ident.encode()).hexdigest()
+    return ident
+
+
+def canonical_key(row):
+    node, kind, app, ident = key(row)
+    return node, kind, app, public_id(ident) if kind == "usage" else ident
+
+
+def replayed(old, item):
+    before = metric(old)
+    fields = ["input", "output", "cache_read", "cache_write"]
+    if old["rank"] == 0:
+        fields.extend(("at", "model", "source"))
+    known = lambda obj: obj.get("metadata_v2", {}).get("tokens_known", True)
+    return not before.get("end") and known(before) == known(item) and all(
+        before[k] == item[k] for k in fields)
+
+
+def compare(state, node, app, data):
+    require(app)
+    stored = {canonical_key(r): r for r in state["rows"]
+              if r["node"] == node and "usage" in r["metric"] and metric(r)["app"] == app}
+    if "coverage" in data:
+        low, high = data["coverage"]
+        total = sum(1 for row in stored.values() if not gateway(row) and row["rank"] == 0
+                    and low <= metric(row)["at"] <= high)
+        return dict(snapshot=state["snapshot"], native=total)
+    report = dict(snapshot=state["snapshot"], unchanged=0, new=0, conflicts=0, replayed=[],
+                  native_matches=0, higher_revisions=0, price_differences=0)
+    require(len(data["records"]) <= 500)
+    for i, item in enumerate(data["records"]):
+        normalize("usage", item)
+        require(item["app"] == app and item["source"] != "gateway")
+        prior = stored.get((node, "usage", app, public_id(item["id"])))
+        if prior is None:
+            report["new"] += 1
+        elif not replayed(prior, item):
+            report["conflicts"] += 1
+        else:
+            report["unchanged"] += 1
+            report["replayed"].append(i)
+            report["native_matches"] += prior["rank"] == 0
+            report["higher_revisions"] += metric(prior)["revision"] > item["revision"]
+            amount = lambda obj: None if obj.get("cost_usd") is None else Decimal(obj["cost_usd"])
+            report["price_differences"] += amount(metric(prior)) != amount(item)
+    return report
 
 
 def ingest(state, node, app, data, is_hub):
     text(node)
-    stored = {key(r): r for r in state["rows"]}
+    stored = {canonical_key(r): r for r in state["rows"]}
     result = dict.fromkeys(("inserted", "duplicates", "updated", "conflicts"), 0)
+    index = 0
     for field, kind in (("records", "usage"), ("observations", "quota")):
         for item in data.get(field, []):
             normalize(kind, item)
+            if EXTENSIONS.intersection(item):
+                result["data_version"] = 2
             require(not app or app == item["app"])
             require(is_hub or item.get("source") != "gateway")
             row = {"node": node, "rank": 0, "metric": {kind: item}}
-            old = stored.get(key(row))
+            key_ = canonical_key(row)
+            old = stored.get(key_)
             if old is None:
                 result["inserted"] += 1
-            elif old["metric"] == row["metric"]:
+                item["id"] = key_[-1]
+                stored[key_] = row
+            elif old["metric"] == row["metric"] or (kind == "usage" and replayed(old, item)):
                 result["duplicates"] += 1
-                continue
-            elif (kind == "usage" and old["rank"] > 0 and "end" not in metric(old)
-                  and all(item[k] == metric(old)[k] for k in ("input", "output", "cache_read", "cache_write"))):
-                result["duplicates"] += 1
-                continue
-            elif kind == "usage" and old["rank"] == 0:
-                before = metric(old)
-                if item["revision"] < before["revision"]:
-                    result["duplicates"] += 1
-                    continue
-                enriched = {**before, "cost_usd": item.get("cost_usd"), "cost_kind": item["cost_kind"]}
-                if enriched.get("cost_usd") is None:
-                    enriched.pop("cost_usd", None)
-                if before["cost_kind"] != "unknown" and item == enriched:
-                    result["duplicates"] += 1
-                    continue
-                if item["revision"] == before["revision"] and item != enriched:
-                    result["conflicts"] += 1
-                    continue
+            elif kind == "usage" and old["rank"] == 0 and item["revision"] > metric(old)["revision"]:
                 result["updated"] += 1
+                item["id"] = metric(old)["id"]
+                stored[key_] = row
             else:
                 result["conflicts"] += 1
-                continue
-            stored[key(row)] = row
+                result.setdefault("conflict_indices", []).append(index)
+            index += 1
     if result["inserted"] + result["updated"]:
         state.update(rows=sorted(stored.values(), key=key), snapshot=secrets.token_hex(16))
     return result
@@ -218,7 +350,7 @@ def export(state, data):
         if size > 3 * 1024 * 1024:
             break
         rows.append(row)
-    page = dict(schema=1, snapshot=stamp, offset=offset, previous=previous, total=total, rows=rows)
+    page = dict(schema=data_version(state["rows"]), snapshot=stamp, offset=offset, previous=previous, total=total, rows=rows)
     page["digest"] = digest(page)
     page["next"] = next_cursor(page)
     return page
@@ -227,7 +359,7 @@ def export(state, data):
 def restore(state, page):
     at, stamp, total = page["offset"], page["snapshot"], page["total"]
     received = at + len(page["rows"])
-    require(page["schema"] == 1 and len(stamp) == 32 and len(bytes.fromhex(stamp)) == 16)
+    require(page["schema"] in (1, 2) and len(stamp) == 32 and len(bytes.fromhex(stamp)) == 16)
     require(0 <= at <= received <= total and len(page["rows"]) <= 500)
     require((at == 0) == (page["previous"] == "") and (page["rows"] or total == 0))
     require(digest(page) == page["digest"] and next_cursor(page) == page["next"])
@@ -236,8 +368,9 @@ def restore(state, page):
     if stage.get("target") == state["snapshot"] and stage.get("digest") == page["digest"]:
         return result
     if at == 0:
-        stage = dict(rows=[], snapshot=stamp, total=total, target=state["snapshot"])
+        stage = dict(rows=[], schema=page["schema"], snapshot=stamp, total=total, target=state["snapshot"])
     else:
+        require(stage.get("schema", 1) == page["schema"])
         require(stage["snapshot"] == stamp and stage["total"] == total and stage["target"] == state["snapshot"])
         require(stage["digest"] == page["previous"] and len(stage["rows"]) == at)
     for row in page["rows"]:
@@ -249,7 +382,7 @@ def restore(state, page):
     require(digest(page) == page["digest"])
     stage["digest"] = page["digest"]
     if result["complete"]:
-        require(len(stage["rows"]) == total)
+        require(len(stage["rows"]) == total and data_version(stage["rows"]) == page["schema"])
         state.update(rows=stage.pop("rows"), snapshot=stamp)
         stage["target"] = stamp
     state["stage"] = stage
@@ -305,13 +438,54 @@ def totals(items):
     estimated = sum(Decimal(item["cost_usd"]) for item in items if item["cost_kind"] == "estimate")
     result.update(recorded_usd=amount(recorded), estimated_usd=amount(estimated),
                   cost_usd=amount(recorded + estimated),
+                  unknown_token_requests=sum(item["requests"] for item in items
+                                             if not item.get("metadata_v2", {}).get("tokens_known", True)),
                   unknown_requests=sum(item["requests"] for item in items if item["cost_kind"] == "unknown"))
     return result
+
+
+def mapped_accounts(data):
+    mappings = data.get("account_map", [])
+    require(len(mappings) <= 256)
+    aliases = {}
+    for m in mappings:
+        require(m.keys() == {"node", "app", "account_ref", "alias"})
+        for value in m.values():
+            text(value)
+        identity = m["node"], m["app"], m["account_ref"]
+        require(identity not in aliases)
+        aliases[identity] = m["alias"]
+    if "account_alias" in data:
+        require(data["account_alias"] in aliases.values())
+    if "account_ref" in data:
+        text(data["account_ref"])
+        require("node" in data and "app" in data)
+    return aliases
+
+
+def selected(item, op, data, aliases):
+    meta = item.get("target_v2" if op == "quota" else "metadata_v2", {})
+    alias = aliases.get((item["node"], item["app"], meta.get("account_ref")))
+    if alias:
+        item["account_alias"] = alias
+    if "provider" in data and data["provider"] not in (item["provider"], meta.get("provider_ref")):
+        return False
+    fields = {"node": item["node"], "app": item["app"],
+              "account_ref": meta.get("account_ref"), "account_alias": alias}
+    if op == "quota":
+        fields.update(status=item["status"], target_id=meta.get("id"))
+    else:
+        fields.update(model=item["model"], tier=item.get("tier"), effort=item.get("effort"),
+                      kind="daily" if item.get("end") is not None else "detail",
+                      status=meta.get("outcome"), instance=meta.get("instance"))
+    return all(name not in data or data[name] == value for name, value in fields.items())
 
 
 def query(state, op, data):
     channel = data.get("channel", "sessions")
     require(channel in ("sessions", "gateway"))
+    require(data.keys() <= (QUOTA if op == "quota" else QUERY).keys())
+    aliases = mapped_accounts(data)
     if op == "quota":
         rows = (row for row in state["rows"] if "quota" in row["metric"])
     elif channel == "gateway":
@@ -323,25 +497,40 @@ def query(state, op, data):
     require(0 <= low < high)
     for row in rows:
         item = dict(metric(row), node=row["node"])
-        if any(data.get(field) is not None and data[field] != item[field]
-               for field in ("app", "node", "provider")):
-            continue
-        if op != "quota" and data.get("model") is not None and data["model"] != item["model"]:
+        if not selected(item, op, data, aliases):
             continue
         if low <= item["at"] < high and item.get("end", item["at"]) <= high:
             items.append(item)
     if op == "summary":
-        groups = {}
+        groups, mapped = {}, {}
         for item in items:
             groups.setdefault((item["node"], item["app"], item["model"]), []).append(item)
-        return dict(totals(items), groups=[
+            if "account_alias" in item:
+                mapped.setdefault(item["account_alias"], []).append(item)
+        result = dict(totals(items), groups=[
             dict(totals(group), node=k[0], app=k[1], model=k[2]) for k, group in sorted(groups.items())
         ])
+        if mapped:
+            result["mapped_accounts"] = [dict(totals(group), alias=alias)
+                                         for alias, group in sorted(mapped.items())]
+        return result
     offset, limit = data.get("offset", 0), data.get("limit", 100)
     require(offset >= 0 and 1 <= limit <= 500)
-    items.sort(key=lambda x: (-x["at"], x["node"], x["app"], x["id"]))
+    # A stable sort by timestamp then retains the newest observation ID first
+    # for ties. Usage IDs are ordered before applying public ID redaction.
+    items.sort(key=lambda x: x["id"], reverse=op == "quota")
+    items.sort(key=lambda x: (-x["at"], x["node"], x["app"]))
+    if op == "history":
+        for item in items:
+            item["id"] = public_id(item["id"])
     field = "observations" if op == "quota" else "records"
-    return {field: items[offset:offset + limit], "has_more": offset + limit < len(items)}
+    page, size = [], 0
+    for item in items[offset:offset + limit]:
+        size += len(encode(item))
+        if size > 4 * 1024 * 1024:
+            break
+        page.append(item)
+    return {field: page, "has_more": offset + len(page) < len(items)}
 
 
 def save(path, data):
@@ -380,6 +569,8 @@ def execute(location, call, op):
     data = call["input"]
     if call.get("app") and not data.get("app"):
         data["app"] = call["app"]
+    if op == "compare":
+        return compare(state, call["node"], call.get("app"), data)
     if op == "export":
         return export(state, data)
     if op == "restore":
@@ -387,7 +578,10 @@ def execute(location, call, op):
     elif op == "ingest":
         result = ingest(state, call["node"], call.get("app"), data, call.get("role") == "hub")
     else:
-        return query(state, op, data)
+        result = query(state, op, data)
+        if op in ("history", "quota"):
+            result["snapshot"] = state["snapshot"]
+        return result
     if call["phase"] == "apply":
         save(location, state)
     return result

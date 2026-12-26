@@ -52,20 +52,44 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     if let Some(profile) = Native::selected(ctx, call)? {
         return Ok(match call.capability.as_str() {
             "account.login" => profile.login("agy"),
+            // CLI home isolation does not isolate the system keyring. Do not
+            // even run the usage command for an explicitly selected account.
+            "account.status" if call.input["quota"] == true => json!({
+                "app":"agy","instance":call.instance,"source":"managed_cli","status":"unknown","account_id":call.input["account_id"],
+                "warnings":["system_keyring_may_be_shared"], "quota":{"status":"unverified"}
+            }),
+            "quota.native" => json!({"status":"unverified","metrics":[]}),
             "account.status" => profile.status(call, |home| cli::check_login(Some(home))),
-            "runtime.launch" => profile.launch(),
+            "runtime.launch" => agentdrome_agent_adapter::transcripts::launch(
+                ctx.data_dir(),
+                profile.launch(),
+                None,
+            )?,
             _ => bail!("unsupported Antigravity account operation"),
         });
     }
     match call.capability.as_str() {
         "runtime.transcripts" => agentdrome_agent_adapter::transcripts::list(ctx.data_dir(), "agy"),
         "runtime.launch" => profile::launch(ctx),
+        "account.status" if call.input["quota"] == true => Ok(cli::quota_status(&call.instance)),
         "account.status" => account::status(&call.instance),
+        "quota.native" => {
+            ensure!(
+                call.instance == "default"
+                    && call.phase == Phase::Apply
+                    && call.input["scope"] == "current"
+                    && call.input.get("pool_ref").is_none(),
+                "invalid subscription target"
+            );
+            Ok(cli::query())
+        }
         "account.login" => Ok(
             json!({"app":"agy","status":"action_required","command":"agy",
             "warnings":["system_keyring_may_be_shared"]}),
         ),
         "provider.activate" => profile::activate(ctx, call),
+        "provider.selection" => agentdrome_agent_adapter::selection::history(ctx, call),
+        "provider.rollback" => profile::rollback(ctx, call),
         "provider.deactivate" => {
             agentdrome_agent_adapter::provider::Provider::deactivate(ctx, call)
         }

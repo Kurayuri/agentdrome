@@ -1,5 +1,13 @@
+mod backoff;
+mod conflicts;
+mod progress;
+pub use progress::Coverage;
+mod checkpoint;
+mod discovery;
 use agentdrome_plugin_sdk::{Call, Phase, Role};
 use anyhow::{Result, ensure};
+pub use checkpoint::{Checkpoint, Collector};
+pub use discovery::destinations;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,6 +15,13 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS checkpoints (
+    node TEXT NOT NULL, app TEXT NOT NULL, cursor TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(node,app)
+);
+CREATE TABLE IF NOT EXISTS delivery_issues (
+    node TEXT NOT NULL, app TEXT NOT NULL, lane TEXT NOT NULL, id INTEGER NOT NULL,
+    code TEXT NOT NULL, checked INTEGER NOT NULL, PRIMARY KEY(node,app,lane)
+);
 CREATE TABLE IF NOT EXISTS lanes (
     node TEXT NOT NULL, app TEXT NOT NULL, lane TEXT NOT NULL, cursor TEXT,
     staged TEXT, last_success INTEGER, last_error TEXT, checked INTEGER,
@@ -37,13 +52,24 @@ pub struct Prepared {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
     pub deferred: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
+    // Determined before the first ledger write. A retry must deliver a
+    // newly inserted row even when the second receipt calls it a duplicate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_upload: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
 }
 
 pub struct Queue {
     db: Connection,
     node: String,
     pub app: String,
-    hub_id: Option<String>,
+    pub collector: Option<Collector>,
+    pub bound: bool,
+    pub can_compare: bool,
+    pub(super) hub_id: Option<String>,
 }
 
 pub fn destination(call: &Call) -> Option<&str> {
@@ -72,8 +98,12 @@ impl Queue {
         let db = if call.phase == Phase::Apply {
             std::fs::create_dir_all(dir)?;
             let mut db = Connection::open(path)?;
+            db.busy_timeout(Duration::from_secs(5))?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(conflicts::SCHEMA)?;
+            tx.execute_batch(backoff::SCHEMA)?;
+            tx.execute_batch(progress::SCHEMA)?;
             if !has_binding(&tx)? {
                 // Keep previously unbound messages for inspection. There is no
                 // reliable way to assign their recipient retroactively.
@@ -94,6 +124,9 @@ impl Queue {
             db,
             node: call.node.clone(),
             app: call.app.clone(),
+            collector: None,
+            bound: false,
+            can_compare: false,
             hub_id: destination(call).filter(|_| bound).map(str::to_owned),
         })
     }
@@ -129,14 +162,30 @@ impl Queue {
 
     /// Both mutation points follow local acknowledgement and share a transaction.
     pub fn commit(&mut self, lane: &str, item: &Prepared) -> Result<()> {
+        self.settle(lane, item, &[])
+    }
+    pub fn settle(&mut self, lane: &str, item: &Prepared, rejected: &[usize]) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let accepted = conflicts::split(&tx, &self.node, &self.app, lane, item, rejected)?;
         let n=tx.execute("UPDATE lanes SET cursor=?4,staged=NULL,last_success=unixepoch(),last_error=NULL,checked=unixepoch()
             WHERE node=?1 AND app=?2 AND lane=?3 AND staged=?5",
             params![self.node,self.app,lane,item.cursor,serde_json::to_string(item)?])?;
         ensure!(n == 1, "staged batch changed");
         if lane == "usage" {
+            progress::save(&tx, &self.node, &self.app, item)?;
+            if let Some(cp) = &item.checkpoint {
+                tx.execute(
+                    "INSERT OR REPLACE INTO checkpoints(node,app,cursor,body) VALUES(?1,?2,?3,?4)",
+                    params![self.node, self.app, item.cursor, serde_json::to_string(cp)?],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM checkpoints WHERE node=?1 AND app=?2",
+                    (&self.node, &self.app),
+                )?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO usage_progress
                  (node, app, cursor, has_more, remaining, deferred) VALUES (?1,?2,?3,?4,?5,?6)",
@@ -151,7 +200,7 @@ impl Queue {
             )?;
         }
         if let Some(hub_id) = &item.hub_id
-            && item.count > 0
+            && item.count > rejected.len() + item.skip_upload.len()
         {
             tx.execute(
                 "INSERT INTO outbox(node,app,lane,body,hub_id) VALUES(?1,?2,?3,?4,?5)",
@@ -159,7 +208,7 @@ impl Queue {
                     self.node,
                     self.app,
                     lane,
-                    serde_json::to_string(&item.batch)?,
+                    serde_json::to_string(&accepted)?,
                     hub_id
                 ],
             )?;
@@ -185,16 +234,22 @@ impl Queue {
         let Some((id, body)) = head else {
             return Ok(None);
         };
-        let contents = serde_json::to_vec(&(&self.node, &self.app, lane, hub, id, &body))?;
-        let digest = format!("{:x}", Sha256::digest(contents));
+        let digest =
+            agentdrome_plugin_sdk::delivery_digest(&self.node, &self.app, lane, hub, id, &body)?;
         Ok(Some(Head { id, body, digest }))
     }
 
     pub fn pending(&self, lane: &str) -> Result<Value> {
         match self.head(lane)? {
-            Some(head) => Ok(
-                json!({"id":head.id,"digest":head.digest,"batch":serde_json::from_str::<Value>(&head.body)?}),
-            ),
+            Some(head) => {
+                let body = serde_json::from_str::<Value>(&head.body)?;
+                let v = agentdrome_metrics::data_version(&body);
+                let mut out = json!({"id":head.id,"digest":head.digest,"batch":body});
+                if v > 1 {
+                    out["data_version"] = json!(v);
+                }
+                Ok(out)
+            }
             None => Ok(json!({"id":null})),
         }
     }
@@ -218,57 +273,25 @@ impl Queue {
         Ok(json!({"id":id,"acknowledged":apply}))
     }
 
+    pub fn blocked(&self, lane: &str, id: i64, digest: &str, code: &str) -> Result<Value> {
+        ensure!(
+            matches!(code, "upgrade_hub" | "hub_conflict" | "unconfirmed"),
+            "invalid delivery error"
+        );
+        self.ack(lane, id, digest, false)?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO delivery_issues VALUES (?1,?2,?3,?4,?5,unixepoch())",
+            params![self.node, self.app, lane, id, code],
+        )?;
+        Ok(json!({"id":id,"blocked":code}))
+    }
+
     pub fn count(&self) -> Result<u64> {
         Ok(self.db.query_row(
             "SELECT count(*) FROM outbox WHERE node=?1 AND app=?2",
             params![self.node, self.app],
             |r| r.get(0),
         )?)
-    }
-
-    /// A quota refresh alone says nothing about whether sessions have been
-    /// scanned. Never report the progress of an unacknowledged page, or that
-    /// of a different cursor after running an older version of the plugin.
-    fn usage_health(&self) -> Result<Value> {
-        let mut status = json!({});
-        let Some((success, error, cursor)) = self
-            .db
-            .query_row(
-                "SELECT last_success, last_error, cursor FROM lanes
-             WHERE node=?1 AND app=?2 AND lane='usage'",
-                params![self.node, self.app],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<i64>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-        else {
-            return Ok(status);
-        };
-        status["last_success"] = json!(success);
-        status["last_error"] = json!(error);
-        // A read against a 0.1.0 ledger must not migrate or rewrite it.
-        if cursor.is_some() && self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='usage_progress')",
-            [], |row| row.get::<_, bool>(0),
-        )? {
-            let progress = self.db.query_row(
-                "SELECT has_more, remaining, deferred FROM usage_progress
-                 WHERE node=?1 AND app=?2 AND cursor=?3",
-                params![self.node, self.app, cursor],
-                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<u64>>(1)?, row.get::<_, u64>(2)?)),
-            ).optional()?;
-            if let Some((more, remaining, deferred)) = progress {
-                status["has_more"] = json!(more);
-                status["remaining"] = json!(remaining);
-                status["deferred"] = json!(deferred);
-            }
-        }
-        Ok(status)
     }
 
     pub fn health(&self) -> Result<Value> {
@@ -303,6 +326,27 @@ impl Queue {
         };
         let mut result = json!({"app":self.app,"pending":pending,"paused":paused,"scheduled":scheduled,
             "quota":quota, "usage":self.usage_health()?});
+        let staged: u64 = self.db.query_row(
+            "SELECT count(*) FROM lanes WHERE node=?1 AND app=?2 AND staged IS NOT NULL",
+            (&self.node, &self.app),
+            |r| r.get(0),
+        )?;
+        result["staged"] = json!(staged);
+        result["quarantined"] = json!(self.quarantined()?);
+        if self.table("delivery_issues")? {
+            let mut issues=self.db.prepare("SELECT d.lane,d.code,d.checked FROM delivery_issues d JOIN outbox o ON o.id=d.id
+                AND o.node=d.node AND o.app=d.app AND o.lane=d.lane WHERE d.node=?1 AND d.app=?2 AND o.hub_id=?3 ORDER BY d.checked DESC")?;
+            let failures = issues
+                .query_map(params![self.node, self.app, self.hub_id], |r| {
+                    Ok(json!({
+                "lane":r.get::<_,String>(0)?,"code":r.get::<_,String>(1)?,"at":r.get::<_,i64>(2)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if let Some(first) = failures.first() {
+                result["last_error"] = first["code"].clone();
+            }
+            result["delivery_issues"] = json!(failures);
+        }
         if let Some(ts) = success {
             result["last_success"] = json!(ts);
         }

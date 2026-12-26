@@ -1,18 +1,13 @@
-//! All catalog mutation is local and goes through a single-key preview.
+//! The 0.1.1 manual rate format also serves as a portable set of overrides.
+use crate::storage;
 use agentdrome_metrics::{money, text};
-use agentdrome_plugin_sdk::{Call, Phase};
+use agentdrome_plugin_sdk::Call;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-};
-use tempfile::NamedTempFile;
+use std::{collections::BTreeMap, fs, path::Path};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rates {
     pub input: String,
@@ -62,6 +57,29 @@ fn unit(value: &str) -> Result<String> {
     Ok(price.to_string())
 }
 
+pub fn validate(rates: &Catalog) -> Result<()> {
+    for (key, row) in rates {
+        // Escaped model and tier names can each be 256 bytes.
+        ensure!(
+            !key.trim().is_empty() && key.len() <= 769 && !key.chars().any(char::is_control),
+            "invalid manual rate key"
+        );
+        for amount in [
+            Some(&row.input),
+            Some(&row.output),
+            row.cache_read.as_ref(),
+            row.cache_write.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(amount.trim() == amount, "invalid manual rate");
+            unit(amount)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Edit {
@@ -106,34 +124,64 @@ impl Edit {
 
 pub fn save(dir: &Path, call: &Call) -> Result<Value> {
     let (key, rates) = serde_json::from_value::<Edit>(call.input.clone())?.parse()?;
-    let _lock = if call.phase == Phase::Apply {
-        fs::create_dir_all(dir)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join("rates.lock"))?;
-        file.lock()?;
-        Some(file)
-    } else {
-        ensure!(call.phase == Phase::Preview, "expected preview or apply");
-        None
-    };
+    let _lock = storage::lock(dir, call)?;
     let mut catalog = load(dir)?;
     let change = json!({"key":key,"before":catalog.get(&key),"after":rates,
         "message":"本机使用此计价插件的所有应用将共用该费率，已入账费用保持不变。"});
-    if call.phase == Phase::Apply {
-        ensure!(
-            call.preview.as_ref() == Some(&change),
-            "rates changed, preview again"
-        );
+    if storage::confirmed(call, &change)? {
         catalog.insert(key, rates);
-        let mut out = NamedTempFile::new_in(dir)?;
-        out.write_all(&serde_json::to_vec_pretty(&catalog)?)?;
-        out.as_file().sync_all()?;
-        out.persist(dir.join("rates.json"))?;
-        #[cfg(unix)]
-        fs::File::open(dir)?.sync_all()?;
+        persist(dir, &catalog)?;
+    }
+    Ok(change)
+}
+
+pub(super) fn persist(dir: &Path, rates: &Catalog) -> Result<()> {
+    storage::store_checked(dir, "rates.json", rates, |file| {
+        let stored: Catalog = serde_json::from_slice(&fs::read(file)?)?;
+        ensure!(&stored == rates, "rate table changed during save");
+        Ok(())
+    })
+}
+
+pub fn unoverride(dir: &Path, call: &Call) -> Result<Value> {
+    let model = call.input["model"]
+        .as_str()
+        .context("missing model")?
+        .trim();
+    text(model)?;
+    let key = key(model, call.input["tier"].as_str().map(str::trim)).context("invalid tier")?;
+    let _lock = storage::lock(dir, call)?;
+    let mut overrides = load(dir)?;
+    let rate = overrides.remove(&key).context("no such override")?;
+    let change = json!({"key":key,"before":rate,"after":null,
+        "message":"取消此手工覆盖。后续使用目录或规则计价，缺少费率时保留未知。已有金额保持不变。"});
+    if storage::confirmed(call, &change)? {
+        persist(dir, &overrides)?;
+    }
+    Ok(change)
+}
+
+/// Import only what the active plugin exports via pricing.list. Re-read on
+/// confirmation so a concurrent edit on either side invalidates the preview.
+pub fn import(dir: &Path, call: &Call, source: Catalog) -> Result<Value> {
+    validate(&source)?;
+    let _lock = storage::lock(dir, call)?;
+    let mut target = load(dir)?;
+    let mut changes = vec![];
+    for (key, rate) in &source {
+        if target.get(key) != Some(rate) {
+            changes.push(json!({"key":key,"before":target.get(key),"after":rate}));
+        }
+    }
+    let change = json!({
+        "source_version":storage::digest(&serde_json::to_vec(&source)?),
+        "target_version":storage::digest(&serde_json::to_vec(&target)?),
+        "unchanged":source.len()-changes.len(), "changes":changes,
+        "message":"仅将当前计价插件的手工费率合并为本插件的覆盖项。原表和绑定保持不变，请核对差异后再切换。"
+    });
+    if storage::confirmed(call, &change)? {
+        target.extend(source);
+        persist(dir, &target)?;
     }
     Ok(change)
 }
@@ -141,6 +189,7 @@ pub fn save(dir: &Path, call: &Call) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agentdrome_plugin_sdk::Phase;
 
     fn request() -> Call {
         serde_json::from_value(json!({

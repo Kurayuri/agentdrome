@@ -19,11 +19,10 @@ impl Group {
                 Some("全局实现须将 apps 和 instances 留空".into())
             }
             Scope::Application
-                if manifest.apps.is_empty()
-                    || !manifest.instances.is_empty()
-                        && !manifest.instances.iter().any(|id| id == "default") =>
+                if !manifest.instances.is_empty()
+                    && !manifest.instances.iter().any(|id| id == "default") =>
             {
-                Some("按应用调度的实现须声明 apps 并支持 default 实例".into())
+                Some("按应用调度的实现须支持 default 实例".into())
             }
             _ => None,
         }
@@ -34,15 +33,45 @@ impl Group {
 /// Policies are provided by the application composition root.
 #[derive(Default)]
 pub struct Grants {
+    pub(crate) suites: &'static [crate::registry::Suite],
     pub(crate) groups: Vec<Group>,
+    pub(crate) reviews: Vec<(&'static str, &'static str)>,
+    pub(crate) defaults: Vec<(&'static str, &'static [&'static str])>,
+    pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
+    parallel: Vec<(&'static str, &'static str, usize)>,
     pub(crate) calls: Vec<(String, String)>,
     environment: Vec<(&'static str, &'static str)>,
-    pub(crate) owners: Vec<(&'static str, &'static str)>,
+    pub(crate) owners: Vec<(&'static str, Vec<&'static str>)>,
 }
 impl Grants {
+    pub fn suites(mut self, catalog: &'static [crate::registry::Suite]) -> Self {
+        self.suites = catalog;
+        self
+    }
+    pub fn child_timeout(
+        mut self,
+        caller: &'static str,
+        capability: &'static str,
+        seconds: u64,
+    ) -> Self {
+        self.deadlines
+            .push((caller, capability, seconds.clamp(1, 90)));
+        self
+    }
+    pub fn review_binding(mut self, capability: &'static str, checker: &'static str) -> Self {
+        self.reviews.push((capability, checker));
+        self
+    }
+    /// Seed one ordinary binding per member of a group on first discovery.
+    /// Explicit choices, including a later unbind, always take precedence.
+    pub fn default_group(mut self, initial: &'static str, group: &'static [&'static str]) -> Self {
+        self.defaults.push((initial, group));
+        self
+    }
     /// A stateful family is bound atomically, including optional operations.
+    /// Keep each family distinct even if one plugin owns several by default.
     pub fn own(mut self, initial: &'static str, ids: &[&'static str]) -> Self {
-        self.owners.extend(ids.iter().map(|id| (*id, initial)));
+        self.owners.push((initial, ids.to_vec()));
         self
     }
     pub fn inherit(mut self, names: &[&'static str]) -> Self {
@@ -61,6 +90,23 @@ impl Grants {
             .filter(|(owner, _)| owner.is_empty() || *owner == id)
             .map(|(_, key)| *key)
             .collect()
+    }
+    /// Explicitly permit independent, idempotent refreshes to run together.
+    /// This is an additional constraint, never a grant of access on its own.
+    pub fn parallel_refresh(
+        mut self,
+        caller: &'static str,
+        capability: &'static str,
+        limit: usize,
+    ) -> Self {
+        self.parallel.push((caller, capability, limit.min(4)));
+        self
+    }
+    pub(crate) fn parallelism(&self, caller: &str, capability: &str) -> usize {
+        self.parallel
+            .iter()
+            .find(|(p, c, _)| *p == caller && *c == capability)
+            .map_or(0, |(_, _, limit)| *limit)
     }
     pub fn allow(mut self, caller: impl Into<String>, target: impl Into<String>) -> Self {
         self.calls.push((caller.into(), target.into()));

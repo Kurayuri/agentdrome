@@ -61,7 +61,12 @@ fn walk(path: &Path, app: &str, depth: usize, found: &mut Vec<PathBuf>) -> Resul
         } else if kind.is_file() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if (app == "agy" && depth == 3 && name == "transcript_full.jsonl")
+            if (app == "agy"
+                && depth == 3
+                && matches!(
+                    name.as_ref(),
+                    "transcript_full.jsonl" | "transcript_full.jsonl.zst"
+                ))
                 || (app == "codex"
                     && name.starts_with("rollout-")
                     && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")))
@@ -86,9 +91,18 @@ pub fn seconds(value: &Value) -> Option<i64> {
 }
 
 pub fn label(value: &Value) -> Option<String> {
-    let s = value.as_str()?.trim();
+    identity(value.as_str()?.trim()).map(str::to_owned)
+}
+
+/// Legacy row IDs embed thread, page and step identifiers. Never insert free
+/// text or a filesystem path into those IDs even if a malformed file provides it.
+pub fn identity(s: &str) -> Option<&str> {
     agentdrome_metrics::text(s).ok()?;
-    Some(s.to_owned())
+    (!s.starts_with("sk-")
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b)))
+    .then_some(s)
 }
 
 /// Bound individual lines even when reading compressed files. Ignore unrelated

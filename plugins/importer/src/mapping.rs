@@ -34,6 +34,7 @@ pub enum Fields {
 pub struct Item {
     #[serde(flatten)]
     pub record: Record,
+    pub decision: &'static str,
     pub status: &'static str,
     pub reason: &'static str,
 }
@@ -225,6 +226,7 @@ pub fn map_row(app: &str, id: &str, name: &str, selected: Option<&str>) -> Item 
             Item {
                 record,
                 status: "matched",
+                decision: "create",
                 reason: if protocol == "native" {
                     "在本机通过官方客户端重新登录"
                 } else {
@@ -235,6 +237,7 @@ pub fn map_row(app: &str, id: &str, name: &str, selected: Option<&str>) -> Item 
         Err(reason) => Item {
             record,
             status: "skipped",
+            decision: "incompatible",
             reason,
         },
     }

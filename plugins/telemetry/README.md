@@ -1,11 +1,11 @@
 # Agentdrome 用量与配额
 
-四个可执行插件通过宿主交换 JSON，单机和 Hub 都使用同一套账本接口。每个插件只访问自己的私有状态。运行时无需启动 CC Switch 或旧 telemetry 服务。
+各计量插件通过宿主交换 JSON，单机和 Hub 都使用同一套账本接口。每个插件只访问自己的私有状态。运行时无需启动 CC Switch 或旧 telemetry 服务。
 
 | 插件 | 对外能力和状态 |
 | --- | --- |
 | usage | `usage.collect` 读取本机会话。缓存只保存计量字段、文件标识摘要和修订游标。 |
-| pricing | `pricing.quote` 根据本地价目表估算费用。`pricing.list` 和 `pricing.save` 在本机查看和编辑费率。 |
+| litellm、pricing | `pricing.quote` 根据离线目录或手工表估算费用。`pricing.list` 和 `pricing.save` 在本机查看和编辑手工费率。[计价插件与历史补价](../pricing/README.md) |
 | sync | `telemetry.sync` 组织采集与写入，`telemetry.health` 返回采集状态。按节点、应用和用量或额度通道维护游标、预写批次和待发送队列。Hub 用私有 `telemetry.observe` 接收网关响应计数，用 `telemetry.flush` 重试本机入账。 |
 | telemetry | `telemetry.summary`、`telemetry.history` 和 `telemetry.quota` 返回账本数据。`telemetry.import` 仅接收本机历史快照。内部写入使用 `telemetry.ingest`，插件互换用 `telemetry.export` 与 `telemetry.restore`。 |
 
@@ -27,26 +27,17 @@ agentdrome invoke telemetry.health --app codex --input '{}'
 - Codex 使用 `AGENTDROME_CODEX_HOME`、`CODEX_HOME`、`~/.codex` 中第一个已设置的路径，扫描 `sessions` 和 `archived_sessions` 下的 `rollout-*.jsonl` 及 `.jsonl.zst`。优先读取单次请求计数，缺省时按累计差值计算。识别重复快照、父线程回放前缀、分页基线和压缩请求的空快照补记。缺少父会话、父关系冲突、残缺压缩文件等情况推迟重读，体现在 `deferred`。部分写入的 JSON 尾行等待下一次扫描。
 - Antigravity 默认读取 `~/.gemini/{antigravity-cli,antigravity}/brain/*/.system_generated/logs/transcript_full.jsonl`，可用 `AGENTDROME_AGY_HOME` 指定 Gemini 根或应用根。未设置时优先使用 `GEMINI_CLI_HOME`，再回退到默认路径。只统计已完成的 `PLANNER_RESPONSE`，同一步骤保留最后状态。缺模型标记为 `unknown`。当前不会读取私有原生对话库恢复缺失的模型或耗时。
 - Linux 下按应用同步也包含 `agentdrome launch` 创建的独立原生账号与 Gemini 供应商目录，包括仍保留在磁盘的旧配置修订。原生适配器通过私有能力 `runtime.transcripts` 返回目录，采集器只读取其中同格式的日志，使用原有游标及会话 ID 去重。路径和账号 ID 不会随账本上传。直接查询 `usage.collect --app codex` 或 `--app agy` 时，`managed_profiles` 是发现的目录数。适配器禁用或发现失败时该值为空，`deferred` 加一，默认目录仍可采集。清理磁盘目录不会移除历史账本。原生配额仅针对当前可查询的官方登录。
-- `input` 是未缓存的输入，`cache_read`、`cache_write`、`output` 单列。价格插件从私有目录 `data/pricing/rates.json` 读取每百万 Token 的美元单价，直接调用 `pricing.quote` 时可使用 `rates` 传入测试价目表。下面只有示例单价，未内置实际模型报价。
+- `input` 是未缓存的输入，`cache_read`、`cache_write`、`output` 单列。新安装默认使用离线 LiteLLM 目录。旧节点保留手工表及原有绑定，须显式迁入覆盖项再切换。详见[计价与补价指南](../pricing/README.md)。
 
-```json
-{
-  "demo": {"input":"1", "output":"4", "cache_read":"0.5", "cache_write":"1"},
-  "demo@fast": {"input":"2", "output":"8", "cache_read":"1", "cache_write":"2"}
-}
-```
-
-可以在本机 CLI 或能力表单中预览、保存单个模型档位。使用内置计价插件的应用共用本机费率表。使用 `pricing_model` 指定的计价模型，省略时使用 `model`。`default`、`standard`、`auto` 或留空使用模型基础单价。其他档位按原名匹配，`fast` 和 `priority` 各自配置。保存会完整替换一个档位，未填的缓存单价为未知，零价需显式填 `"0"`。只影响后续计价，不回溯修改历史。
-
-表单和 `pricing.save` 使用原始模型名。费率表用单个 `@` 分隔档位，模型名内部的 `@` 在表中写成 `@@`。例如模型 `demo@fast` 的基础单价键为 `demo@@fast`，模型 `demo` 的 fast 档位仍使用 `demo@fast`。档位名不能含 `@`。若旧表曾使用带 `@` 的模型别名，请先备份，核实歧义键对应的模型和档位后重新保存，原键不会自动改写。以下价格仅供演示。
+## 核对费用
 
 ```sh
 agentdrome invoke pricing.list
 agentdrome invoke pricing.save --input '{"model":"demo","tier":"priority","input":"2","output":"8","cache_read":"1"}'
-agentdrome invoke pricing.save --input '{"model":"demo","tier":"priority","input":"2","output":"8","cache_read":"1"}' --apply
+agentdrome invoke telemetry.reprice --input '{"channel":"sessions","app":"codex","limit":100}'
 ```
 
-费率使用最多 12 位小数的字符串，金额最多 18 位。旧账存量金额标注为 `recorded`，表示来源已记账，不能用于证明供应商实际计费。根据价目表计算的金额标为 `estimate`。特殊档位或非零分项没有对应单价时金额保持 `unknown`。汇总中的 `cost_usd` 只包含已知部分，另列 `recorded_usd`、`estimated_usd` 和 `unknown_requests`。
+以上变更只预览。手工单价为每百万 Token 美元，未填缓存价表示未知，零价需明确填 `"0"`。费率变化不回溯修改账本。旧账存量金额为 `recorded`，表示来源已记账，不能用于证明供应商实际计费。根据价目表计算的金额为 `estimate`，分项、规则和版本见明细中的 `quote_v2`。特殊档位或非零分项缺价时默认保持 `unknown`。汇总中的 `cost_usd` 只包含已知部分，另列 `recorded_usd`、`estimated_usd` 和 `unknown_requests`。只需补齐未定价明细时，预览并确认 `telemetry.reprice`。已有金额、日汇总和未测量记录均保持不变。
 
 ## 中心网关用量
 
@@ -102,6 +93,30 @@ agentdrome invoke telemetry.import --input '{
 4. 中心已提交历史优先，其次为客户端账本、CC Switch，最后是原生采集。同键且值不同的低优先级历史只报告冲突。按节点、应用和时间区间处理日汇总覆盖。高优先级明细与低优先级日汇总重叠时整条汇总不计入，避免拆分无明细的合计。若两端历史都不完整，请按 `excluded` 核对原快照。中心优先使用原始 UTC 边界，旧库仅有日期时使用显式分钟偏移，未传时采用执行导入机器的本地时区。
 5. 同节点、应用、模型且四项 Token 相等的成功代理请求和会话记录，在前后 600 秒内按代理优先展示。时间近且计数恰好相同的独立请求可能被归并，原始行仍保留在完整快照中。
 6. 原生 Codex 使用 `codex_session:thread-v1:<分段ID>:<序号>`，补记使用 `usage:<响应ID>` 后缀。AGY 使用 `agy:<会话ID>:<步骤>`。映射为同一节点后，重复扫描同键同计量的记录会保留导入的原价。旧版自定义请求 ID 无法自动关联时，应按时间窗口比对导入结果。
+
+### 核对映射、冲突和覆盖
+
+最多一次提交 32 份独立快照。请用普通文件绝对路径并保留迁入前的目标备份。预演和确认执行相同的整批合并，确认时重新检查全部记录，包括未展示的分页。账本写入在一笔事务中完成，失败或中断时重新预演整批即可。若上次写入已成功，相同记录将计为重复项。
+
+| 报告字段 | 核对内容 |
+| --- | --- |
+| `sources` | 按优先级排列。`source_index` 为提交时的序号，从 1 起算。每个来源列出计量投影版本、日界线依据、原始总量、配额观测数和合并结果。 |
+| `mappings.items` | 核对原节点、目标节点、应用、代表 ID 与起止时间。未匹配的映射标记为 `unused`，中心未指定映射的节点保留旧 ID。日界线按 `source_utc`、`fixed_offset`、`local_zone` 分别统计。 |
+| `before`、`after` | 全账本会话视图的请求数、四项 Token、历史金额、估算金额和未知数。配额观测前后数量在 `observations_before` 和 `observations`。 |
+| `decisions.items` | 默认列出冲突与高优先级替换。核对 `incoming`、`prior`、`changed_fields` 和 `reason`。配额差异展示一个发生变化的窗口。 |
+| `excluded_before`、`excluded`、`excluded_rows.items` | 核对前后有多少记录仍在账本但未计入会话报表，以及一条具体覆盖依据 `witness`。网关始终分列。 |
+
+设置 `review` 为 `changes`、`conflicts`、`duplicates` 或 `all` 可以分别查看变动与冲突、仅冲突、仅重复或全部处理结果。三组列表共用 `limit`，默认 25，最大 100。用各自的 `next_offset` 分别设置 `offset`、`mapping_offset`、`excluded_offset` 继续预演。**分页只改变报告，确认会写入整批。**
+
+迁入后可随时查询未计入报表的原始记录。依据从本机账本实际报表视图派生，恢复完整快照后仍可用。查询支持节点、应用、时间范围及分页。
+
+```sh
+agentdrome invoke telemetry.exclusions --input '{"node":"node-a","app":"codex","limit":25}'
+```
+
+`covered_by_day` 表示明细落入生效的汇总日，`higher_priority_overlap` 表示日汇总与更高优先级历史重叠，`proxy_match_600s` 表示会话与成功代理请求在 600 秒内命中上述匹配条件。最后一种是近似匹配，不作为会话与网关之间的可靠共同请求 ID。
+
+同键冲突只保留获采纳的版本。若需事后核查被拒绝或被替换的值，请在确认前将冲突和变动报告保存至私有目录，并保留原始快照及迁入前备份。可用相同来源重新预演，查看当前账本与原始数据的分歧。账号和供应商的目录迁入见[导入与重新授权](../importer/README.md)。
 
 ## 替换和验证
 

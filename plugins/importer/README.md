@@ -2,6 +2,36 @@
 
 两项导入能力仅可在目标主机调用。请先制作独立快照，核对预览后再确认。导入只新增目录条目，不启动客户端，不会给已有条目重新授权。以下示例中的 `AD_HOME` 是目标 Agentdrome 数据目录。
 
+## 多来源预演与核对
+
+可继续用单份 `path`，也可将同类目标的来源放入一个 `sources` 数组。每批最多 32 份快照，合计最多 1500 行。账号与供应商分开处理。顶层 `app` 限定整批，单份来源也可以指定 `app`，两者要相符。下面将 Auth Hub 和 Cockpit Tools 摘要合并预演。
+
+```sh
+agentdrome --home "$AD_HOME" invoke migration.accounts --input '{
+  "sources":[
+    {"path":"/backup/hub.db","source":"auth-hub"},
+    {"path":"/backup/antigravity_accounts.sqlite","source":"cockpit-tools","app":"agy"},
+    {"path":"/backup/codex_accounts.sqlite","source":"cockpit-tools","app":"codex"}
+  ]
+}'
+```
+
+核对每份 `sources[].outcomes` 和每条 `items[]`。其中 `source_index` 和 `row` 从 1 起算，分别指输入顺序和筛选后的行号。`id` 是将写入的稳定 UUID。相同的人可能使用多个来源，系统不会按姓名或邮箱关联。账号原始 ID、登录材料和来源路径不随报告输出。
+
+| `decision` | 处理方式 |
+| --- | --- |
+| `create` | 新增待授权条目。 |
+| `incompatible` | 按 `reason` 核对应用、启用状态、模型或协议。 |
+| `batch_duplicate`、`batch_conflict` | 同一批内同 ID 只接收第一条匹配记录。后者表示公开字段有差异，确认前请核对来源顺序。 |
+| `existing`、`existing_changed`、`concurrent_duplicate` | 保留已有条目。分别表示公开字段相同、有变化或写入时已存在。 |
+| `retired`、`account_retired` | 跳过已删除的目标或配套账号，不恢复旧授权。 |
+| `resume_placeholder` | 上次供应商迁入中断，重用同 ID、名称、应用和认证方式的本机初始待授权账号。 |
+| `account_conflict` | 占位已变化或账号已就绪。保留原状，请手动核对绑定。 |
+
+预演时 `before` 和 `expected_after` 分别为目标目录当前数量和预期数量。明确传入 `"dry_run":false` 并加 `--apply` 后，检查 `after` 回读数量和 `verified` 逐条核对数。每个新增账号都必须是本机待授权状态，新增供应商还需核对模型、协议、地址及配套账号。若预览后公开字段变化或目标目录有变动，需重新预览。
+
+同批来源会在第一次写入前全部验证。任务中断或回读失败时，使用原快照和相同顺序重试预演，检查 `resume_placeholders` 和 `skipped`。目录写入成功后仍需重新授权。旧服务停用后可直接用 `account.list`、`provider.list` 查看，历史用量和配额另见[账本迁入](../telemetry/README.md#一次性导入)。
+
 ## Auth Hub 和 Cockpit Tools 账号
 
 `migration.accounts` 在本机创建需要重新登录的原生账号。即使运行在中心，新增账号也只有本机托管权限。账号目录不会导入凭据、设备关联、当前账号、供应商、会话或已有授权。可在本机 Web 控制台的快速操作中搜索“导入账号目录”。

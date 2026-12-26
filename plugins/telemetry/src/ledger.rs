@@ -1,8 +1,10 @@
 //! One durable logical key per node, kind, application and source identifier.
 //! Canonical entries retain displaced observations for reconciliation.
 //! The reporting view is the only input to history and totals.
-use agentdrome_metrics::{CostKind, Observation, Usage, text};
+mod identity;
+use agentdrome_metrics::{Observation, Usage, text};
 use anyhow::{Result, ensure};
+pub use identity::{public_id, stored_id};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,7 +14,7 @@ use std::time::Duration;
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     Usage(Box<Usage>),
-    Quota(Observation),
+    Quota(Box<Observation>),
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -87,6 +89,38 @@ impl Entry {
     }
 }
 
+pub fn same_measurement(a: &Usage, b: &Usage) -> bool {
+    a.at == b.at
+        && a.source == b.source
+        && a.model == b.model
+        && a.tokens_known() == b.tokens_known()
+        && (a.input, a.output, a.cache_read, a.cache_write)
+            == (b.input, b.output, b.cache_read, b.cache_write)
+}
+
+/// An exact key lookup shared by ingestion and the pre-commit review.
+pub fn lookup(db: &Connection, key: (&str, &str, &str, &str)) -> Result<Option<Entry>> {
+    let body: Option<String> = db
+        .prepare_cached("SELECT body FROM entries WHERE node=?1 AND kind=?2 AND app=?3 AND id=?4")?
+        .query_row(key, |r| r.get(0))
+        .optional()?;
+    Ok(body.map(|s| serde_json::from_str(&s)).transpose()?)
+}
+
+pub fn replayed(prior: &Entry, row: &Usage) -> bool {
+    let Metric::Usage(a) = &prior.metric else {
+        return false;
+    };
+    if prior.rank == 0 {
+        same_measurement(a, row)
+    } else {
+        a.end.is_none()
+            && a.tokens_known() == row.tokens_known()
+            && (a.input, a.output, a.cache_read, a.cache_write)
+                == (row.input, row.output, row.cache_read, row.cache_write)
+    }
+}
+
 #[derive(Default, Debug, Serialize)]
 pub struct Report {
     pub inserted: usize,
@@ -97,57 +131,59 @@ pub struct Report {
 
 impl Report {
     pub fn add(&mut self, db: &Connection, row: Entry) -> Result<()> {
+        self.merge(db, &row).map(|_| ())
+    }
+
+    pub fn merge(&mut self, db: &Connection, row: &Entry) -> Result<Option<Entry>> {
         row.validate()?;
-        let old = db
-            .prepare_cached(
-                "SELECT body FROM entries WHERE node=?1 AND kind=?2 AND app=?3 AND id=?4",
-            )?
-            .query_row(row.key(), |r| r.get::<_, String>(0))
-            .optional()?;
-        if let Some(old) = old {
-            let prior: Entry = serde_json::from_str(&old)?;
+        let mut canonical;
+        let row = if let Metric::Usage(u) = &row.metric
+            && u.id.starts_with("codex_session:")
+            && let id = stored_id(db, &row.node, &u.app, &u.id)?
+            && id != u.id
+        {
+            canonical = row.clone();
+            if let Metric::Usage(u) = &mut canonical.metric {
+                u.id = id;
+            }
+            &canonical
+        } else {
+            row
+        };
+        let prior = if let Some(prior) = lookup(db, row.key())? {
             if prior.metric == row.metric && prior.rank >= row.rank {
                 self.duplicates += 1;
-                return Ok(());
+                return Ok(Some(prior));
             }
             // A native scan after import sees fewer fields than the original
             // ledger. A matching physical request and counts preserve its price.
-            if let (Metric::Usage(a), Metric::Usage(b)) = (&prior.metric, &row.metric)
-                && prior.rank > 0
-                && row.rank == 0
-                && a.end.is_none()
-                && (a.input, a.output, a.cache_read, a.cache_write)
-                    == (b.input, b.output, b.cache_read, b.cache_write)
+            if row.rank == 0
+                && let Metric::Usage(u) = &row.metric
+                && replayed(&prior, u)
             {
                 self.duplicates += 1;
-                return Ok(());
+                return Ok(Some(prior));
             }
+            // A revision reset is common on a different scanner generation.
+            // A different measurement at an old revision needs review.
             let newer = match (&prior.metric, &row.metric) {
                 (Metric::Usage(a), Metric::Usage(b)) if prior.rank == 0 && row.rank == 0 => {
-                    if a.revision > b.revision {
-                        self.duplicates += 1;
-                        return Ok(());
-                    }
-                    let mut enriched = a.clone();
-                    enriched.cost_kind = b.cost_kind;
-                    enriched.cost_usd.clone_from(&b.cost_usd);
-                    if b == &enriched && a.cost_kind != CostKind::Unknown {
-                        self.duplicates += 1;
-                        return Ok(());
-                    }
-                    b.revision > a.revision || b == &enriched
+                    b.revision > a.revision
                 }
                 _ => row.rank > prior.rank,
             };
             if !newer {
                 self.conflicts += 1;
-                return Ok(());
+                return Ok(Some(prior));
             }
             self.updated += 1;
+            Some(prior)
         } else {
             self.inserted += 1;
-        }
-        row.write(db)
+            None
+        };
+        row.write(db)?;
+        Ok(prior)
     }
 
     pub fn finish(&self, db: &Connection) -> Result<()> {
@@ -169,7 +205,11 @@ pub fn stamp(db: &Connection) -> Result<String> {
 
 pub fn init(db: &Connection) -> Result<()> {
     db.busy_timeout(Duration::from_secs(10))?;
-    db.execute_batch(include_str!("schema.sql"))?;
+    // The database file becomes visible to readers before the first ingest.
+    // No other connection may observe only half of the reporting schema.
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch(include_str!("schema.sql"))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -182,6 +222,7 @@ struct Batch {
 }
 
 pub fn ingest(db: &Connection, node: &str, app: &str, hub: bool, input: Value) -> Result<Value> {
+    let version = agentdrome_metrics::data_version(&input);
     let batch: Batch = serde_json::from_value(input)?;
     ensure!(
         hub || batch.records.iter().all(|row| row.source != "gateway"),
@@ -197,8 +238,16 @@ pub fn ingest(db: &Connection, node: &str, app: &str, hub: bool, input: Value) -
         .into_iter()
         .map(Box::new)
         .map(Metric::Usage)
-        .chain(batch.observations.into_iter().map(Metric::Quota));
-    for metric in metrics {
+        .chain(
+            batch
+                .observations
+                .into_iter()
+                .map(Box::new)
+                .map(Metric::Quota),
+        );
+    let mut conflicts = Vec::new();
+    for (index, metric) in metrics.enumerate() {
+        let before = report.conflicts;
         let actual = match &metric {
             Metric::Usage(u) => &u.app,
             Metric::Quota(q) => &q.app,
@@ -215,7 +264,17 @@ pub fn ingest(db: &Connection, node: &str, app: &str, hub: bool, input: Value) -
                 metric,
             },
         )?;
+        if report.conflicts > before {
+            conflicts.push(index);
+        }
     }
     report.finish(db)?;
-    Ok(json!(report))
+    let mut result = json!(report);
+    if version > 1 {
+        result["data_version"] = json!(version);
+    }
+    if !conflicts.is_empty() {
+        result["conflict_indices"] = json!(conflicts);
+    }
+    Ok(result)
 }

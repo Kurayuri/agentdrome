@@ -109,3 +109,49 @@ async fn new_members_follow_the_most_specific_owner_and_conflicts_fail_closed() 
         Some("generic")
     );
 }
+
+#[tokio::test]
+async fn added_stateful_members_follow_the_existing_owner_only_within_their_family() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("state")).unwrap();
+    let old = Settings {
+        bindings: vec![
+            binding("read", "external", ""),
+            binding("write", "external", ""),
+            binding("another", "bundled", ""),
+        ],
+        ..Default::default()
+    };
+    store.set("registry", &old).unwrap();
+    let policy = Grants::default()
+        .own("bundled", &["read", "write", "added"])
+        .own("bundled", &["another", "separate"]);
+    for _ in 0..2 {
+        let registry = Registry::load(&store, vec![], &policy).await.unwrap();
+        assert!(registry.owns_group("external", &["read", "write", "added"]));
+        assert!(registry.owns_group("bundled", &["another", "separate"]));
+        // Even if external cannot currently serve the new member, an
+        // unavailable operation is safer than writing to an obsolete store.
+        let request = Invoke::new("added", json!({}));
+        assert_eq!(registry.owner(&request, None).unwrap(), Some("external"));
+        let saved: Settings = store.get("registry").unwrap().unwrap();
+        assert_eq!(saved.bindings.len(), 5);
+        assert!(saved.bindings.contains(&binding("added", "external", "")));
+        assert!(saved.bindings.contains(&binding("separate", "bundled", "")));
+    }
+}
+
+#[tokio::test]
+async fn contradictory_stateful_owners_do_not_persist_a_guessed_upgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("state")).unwrap();
+    let old = Settings {
+        bindings: vec![binding("read", "a", ""), binding("write", "b", "")],
+        ..Default::default()
+    };
+    store.set("registry", &old).unwrap();
+    let policy = Grants::default().own("bundled", &["read", "write", "added"]);
+    assert!(Registry::load(&store, vec![], &policy).await.is_err());
+    let saved: Settings = store.get("registry").unwrap().unwrap();
+    assert_eq!(saved.bindings, old.bindings);
+}

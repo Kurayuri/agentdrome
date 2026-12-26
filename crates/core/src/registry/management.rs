@@ -1,43 +1,31 @@
 //! Changes to the registry are persisted before they become visible to a caller.
-use super::{Plugin, Registry, bad, digest};
+use super::{Plugin, Registry, Settings, bad, release::Candidate};
 use crate::policy::Scope;
-use crate::{Store, internal_error, private_dir, process};
+use crate::{Store, internal_error};
 use agentdrome_contracts::*;
 use serde_json::{Value, json};
-use std::{fs, path::Path};
-use tempfile::NamedTempFile;
+use std::path::Path;
 impl Registry {
+    pub(crate) fn installed_digest(&self, id: &str) -> Option<&str> {
+        self.config.installed.get(id).map(String::as_str)
+    }
     pub async fn install(
         &mut self,
         store: &Store,
         exe: &Path,
         allow: &[String],
     ) -> Outcome<PluginInfo> {
-        let dir = store.home().join("installed");
-        private_dir(&dir).map_err(internal_error)?;
-        if !exe.is_file() {
-            return Err(bad("Specify a trusted executable file"));
-        }
-        let mut copy = NamedTempFile::new_in(&dir).map_err(internal_error)?;
-        std::io::copy(&mut fs::File::open(exe).map_err(internal_error)?, &mut copy)
-            .map_err(internal_error)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            copy.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o700))
-                .map_err(internal_error)?;
-        }
-        copy.as_file().sync_all().map_err(internal_error)?;
-        let hash = digest(copy.path())?;
-        let path = dir.join(&hash);
-        drop(copy.persist(&path).map_err(internal_error)?);
-        let manifest = process::describe(&path, store.home()).await?;
+        let candidate = Candidate::stage(store, exe, None).await?;
+        let manifest = candidate.manifest.clone();
+        let hash = candidate.hash.clone();
         self.compatible(&manifest)?;
         if allow.iter().any(|id| !manifest.requires.contains(id)) {
             return Err(bad("Only explicitly declared dependencies can be granted"));
         }
         let id = manifest.id.clone();
+        if self.name_conflict(&id).is_some() {
+            return Err(bad("Resolve the plugin name conflict before installing"));
+        }
         let mut settings = self.config.clone();
         if let Some(old) = self.plugins.get(&id) {
             if settings.installed.get(&id) != Some(&hash)
@@ -73,6 +61,7 @@ impl Registry {
             .flatten()
             .cloned()
             .collect();
+        let path = candidate.publish(store)?;
         self.persist(store, settings)?;
         let info = PluginInfo {
             manifest,
@@ -139,6 +128,9 @@ impl Registry {
                     return Err(bad("此能力组必须全局绑定，请省略 app 和 instance"));
                 }
                 Scope::Application => {
+                    if binding.app.is_empty() && m.apps.len() != 1 {
+                        return Err(bad("按应用绑定需要指定应用"));
+                    }
                     if !binding.instance.is_empty() && binding.instance != "default" {
                         return Err(bad("此能力组只允许绑定 default 实例"));
                     }
@@ -155,9 +147,84 @@ impl Registry {
         }
         Ok(binding)
     }
+    /// Calculate the exact next configuration once. The preview, ordinary
+    /// bind and checker-backed draft all use this same typed change.
+    fn binding_plan(&self, b: Binding) -> Outcome<(Settings, Binding, Value)> {
+        let mut settings = self.config.clone();
+        let b = self.scope(b)?;
+        let family = self.family(&b);
+        for member in &family {
+            self.check_binding(member)?;
+        }
+        let missing = self.missing_grants(self.plugin(&b.plugin)?);
+        let scope = self.group(&b.capability).map_or(Scope::Target, |g| g.scope);
+        // Older versions allowed per-target bindings for catalogs.
+        // Show all rows removed by the new scope before committing.
+        let mut replaced = Vec::new();
+        settings.bindings.retain(|old| {
+            let overlaps = match scope {
+                Scope::Global => true,
+                Scope::Application => old.app == b.app,
+                Scope::Target => old.app == b.app && old.instance == b.instance,
+            };
+            if overlaps
+                && family
+                    .iter()
+                    .any(|member| old.capability == member.capability)
+            {
+                if !family.contains(old) {
+                    replaced.push(old.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        settings.bindings.extend_from_slice(&family);
+        let summary = json!({"binding":b,"bindings":family,"replaced":replaced,"missing_grants":missing,"migrates_data":false});
+        Ok((settings, b, summary))
+    }
+
+    /// The caller always uses a cloned registry. A disabled, single-target
+    /// reader can be activated and bound atomically without an ambiguous gap.
+    pub(crate) fn propose_binding(&mut self, req: &Invoke) -> Outcome<(Binding, Value)> {
+        let b: Binding =
+            serde_json::from_value(req.input.clone()).map_err(|_| bad("Expected a binding"))?;
+        let plugin = self
+            .plugins
+            .get_mut(&b.plugin)
+            .ok_or_else(|| bad("Plugin not installed"))?;
+        let activate = plugin.info.status == "disabled";
+        if activate {
+            let m = &plugin.info.manifest;
+            if m.capabilities.len() != 1
+                || m.apps.len() != 1
+                || m.capabilities[0].effect != Effect::Read
+            {
+                return Err(bad("Enable the multi-capability plugin separately"));
+            }
+            plugin.info.status = "ready".into();
+            plugin.info.enabled = true;
+            self.config.disabled.remove(&b.plugin);
+        }
+        let (settings, b, mut summary) = self.binding_plan(b)?;
+        self.config = settings;
+        summary["enable_on_apply"] = json!(activate);
+        Ok((b, summary))
+    }
+    pub(crate) fn publish_binding(&mut self, store: &Store, mut draft: Self) -> Outcome<()> {
+        store
+            .set("registry", &draft.config)
+            .map_err(internal_error)?;
+        draft.generation += 1;
+        *self = draft;
+        Ok(())
+    }
+
     pub fn manage(&mut self, store: &Store, req: &Invoke, apply: bool) -> Outcome<Value> {
         let mut settings = self.config.clone();
         match req.capability.as_str() {
+            "plugin.suite" => self.change_suite(store, &req.input, apply),
             "plugin.authorize" => {
                 let id = req.input["id"]
                     .as_str()
@@ -166,7 +233,8 @@ impl Registry {
                     serde_json::from_value(req.input["allow"].clone())
                         .map_err(|_| bad("Invalid grants"))?;
                 let plugin = self.plugin(id)?;
-                if plugin.info.builtin
+                if self.name_conflict(id).is_some()
+                    || plugin.info.builtin
                     || grants
                         .iter()
                         .any(|id| !plugin.info.manifest.requires.contains(id))
@@ -185,44 +253,13 @@ impl Registry {
                 Ok(report)
             }
             "plugin.bind" => {
-                let b: Binding = serde_json::from_value(req.input.clone())
+                let b = serde_json::from_value(req.input.clone())
                     .map_err(|_| bad("Expected a binding"))?;
-                let b = self.scope(b)?;
-                let family = self.family(&b);
-                for member in &family {
-                    self.check_binding(member)?;
-                }
-                let missing = self.missing_grants(self.plugin(&b.plugin)?);
-                let scope = self.group(&b.capability).map_or(Scope::Target, |g| g.scope);
-                // Older versions allowed per-target bindings for catalogs.
-                // Show all rows removed by the new scope before committing.
-                let mut replaced = Vec::new();
-                settings.bindings.retain(|old| {
-                    let overlaps = match scope {
-                        Scope::Global => true,
-                        Scope::Application => old.app == b.app,
-                        Scope::Target => old.app == b.app && old.instance == b.instance,
-                    };
-                    if overlaps
-                        && family
-                            .iter()
-                            .any(|member| old.capability == member.capability)
-                    {
-                        if !family.contains(old) {
-                            replaced.push(old.clone());
-                        }
-                        false
-                    } else {
-                        true
-                    }
-                });
+                let (next, _, summary) = self.binding_plan(b)?;
                 if apply {
-                    settings.bindings.extend_from_slice(&family);
-                    self.persist(store, settings)?;
+                    self.persist(store, next)?;
                 }
-                Ok(
-                    json!({"binding":b,"bindings":family,"replaced":replaced,"missing_grants":missing,"migrates_data":false}),
-                )
+                Ok(summary)
             }
             "plugin.unbind" => {
                 let binding: Binding = serde_json::from_value(req.input.clone())
@@ -264,6 +301,7 @@ impl Registry {
                 if apply {
                     settings.disabled.remove(id);
                     settings.installed.remove(id);
+                    settings.previous.remove(id);
                     settings.manifests.remove(id);
                     settings.grants.remove(id);
                     self.persist(store, settings)?;
@@ -282,6 +320,7 @@ impl Registry {
                     return Err(bad("Plugin failed discovery"));
                 }
                 if apply {
+                    settings.suites.release(id);
                     if enabled {
                         settings.disabled.remove(id);
                     } else {

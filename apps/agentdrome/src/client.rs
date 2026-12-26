@@ -47,6 +47,11 @@ impl Client {
     pub async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         let req = Request::new(method, params);
         match self {
+            Self::Direct(app) if method == "local" => {
+                let store = app.core.store();
+                let (controls, _) = crate::local::Controls::open(store)?;
+                Ok(controls.cli(store, req.params)?)
+            }
             Self::Direct(app) => Ok(app.dispatch(req, true).await?),
             Self::Running(endpoint) => endpoint.call(&req).await,
         }

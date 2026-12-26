@@ -1,7 +1,10 @@
 //! The scanner's cache contains only sanitized counters. A host cursor points
 //! into a persistent change journal. Collection never marks a batch delivered.
-use crate::{agy, codex, read};
-use agentdrome_metrics::Usage;
+use crate::{
+    Scanner, agy, codex, read,
+    sources::{Origins, Source},
+};
+use agentdrome_metrics::{Usage, observed::supplement_ref};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -10,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cmp::Reverse,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -30,26 +33,28 @@ fn stamp(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(meta.is_file(), "invalid transcript file");
     Ok(format!(
-        "3:{}:{}",
+        "5:{}:{}",
         meta.len(),
         meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
     ))
 }
 
-fn load(db: &Connection, path: &Path, app: &str) -> Result<Parsed> {
+fn load(db: &Connection, path: &Path, app: &str, scanner: Scanner) -> Result<Parsed> {
     let key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
     let version = stamp(path)?;
-    let cached: Option<String> = db
-        .query_row(
-            "SELECT payload FROM files WHERE key=?1 AND version=?2",
-            params![key, version],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(data) = cached
-        && let Ok(parsed) = serde_json::from_str(&data)
-    {
-        return Ok(parsed);
+    if scanner == Scanner::Incremental {
+        let cached: Option<String> = db
+            .query_row(
+                "SELECT payload FROM files WHERE key=?1 AND version=?2",
+                params![key, version],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(data) = cached
+            && let Ok(parsed) = serde_json::from_str(&data)
+        {
+            return Ok(parsed);
+        }
     }
     let parsed = if app == "codex" {
         Parsed::Codex(codex::parse(path)?)
@@ -57,10 +62,12 @@ fn load(db: &Connection, path: &Path, app: &str) -> Result<Parsed> {
         Parsed::Agy(agy::parse(path)?)
     };
     ensure!(stamp(path)? == version, "transcript changed while scanning");
-    db.execute(
-        "INSERT OR REPLACE INTO files(key,version,payload) VALUES (?1,?2,?3)",
-        params![key, version, serde_json::to_string(&parsed)?],
-    )?;
+    if scanner == Scanner::Incremental {
+        db.execute(
+            "INSERT OR REPLACE INTO files(key,version,payload) VALUES (?1,?2,?3)",
+            params![key, version, serde_json::to_string(&parsed)?],
+        )?;
+    }
     Ok(parsed)
 }
 
@@ -88,24 +95,23 @@ fn recent_first<'a>(rows: &'a mut [Usage], deferred: &mut usize) -> Vec<&'a Usag
 fn refresh(
     db: &mut Connection,
     app: &str,
-    base: &Path,
-    managed: &[PathBuf],
+    homes: &[Source],
+    scanner: Scanner,
     checkpoint_interval: Duration,
 ) -> Result<()> {
     // Replaying an acknowledged cursor on an idle machine only needs file
     // metadata. Avoid decoding every historical sample on each polling tick.
-    let mut files = read::files(app, base, false)?;
+    let mut files = Vec::new();
     let mut deferred = 0;
-    for root in managed {
-        match read::files(app, root, true) {
-            Ok(more) => files.extend(more),
+    for (index, source) in homes.iter().enumerate() {
+        match read::files(app, &source.root, index != 0) {
+            Ok(more) => files.extend(more.into_iter().map(|path| (path, source))),
             Err(_) => deferred += 1,
         }
     }
-    files.sort_unstable();
-    files.dedup();
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut digest = Sha256::new();
-    for path in &files {
+    for (path, _) in &files {
         digest.update(Sha256::digest(path.as_os_str().as_encoded_bytes()));
         digest.update(stamp(path).unwrap_or_default());
     }
@@ -116,7 +122,7 @@ fn refresh(
         [&inventory],
         |r| r.get(0),
     )?;
-    if same && deferred == 0 {
+    if scanner == Scanner::Incremental && same && deferred == 0 {
         return Ok(());
     }
     // A cold scan can outlive a host request. Only the per-file cache is safe
@@ -127,10 +133,19 @@ fn refresh(
     let mut checkpoint = Instant::now();
     let mut segments = Vec::new();
     let mut records = Vec::new();
-    for path in files {
-        match load(&tx, &path, app) {
-            Ok(Parsed::Agy(rows)) => records.extend(rows),
-            Ok(Parsed::Codex(segment)) => segments.push(segment),
+    let mut origins = Origins::default();
+    for (path, source) in files {
+        match load(&tx, &path, app, scanner) {
+            Ok(Parsed::Agy(rows)) => {
+                for row in &rows {
+                    origins.register(&row.id, source);
+                }
+                records.extend(rows);
+            }
+            Ok(Parsed::Codex(segment)) => {
+                origins.register_page(&segment.page, source, segment.len());
+                segments.push(segment);
+            }
             Err(e) if e.is::<rusqlite::Error>() => return Err(e),
             Err(_) => deferred += 1,
         }
@@ -141,14 +156,22 @@ fn refresh(
             checkpoint = Instant::now();
         }
     }
-    deferred += codex::combine(&segments, &mut records);
+    if app == "codex" {
+        deferred += codex::combine(&segments, &origins, &mut records);
+    } else {
+        for row in &mut records {
+            if let Some(source) = origins.get(&row.id) {
+                source.attribute(row, None, 0);
+            }
+        }
+    }
     // Only reorder the resolved measurements. Replay detection and cumulative
     // deltas require the original timeline. Previously issued cursors continue
     // to refer to the same sequence numbers, even across a version upgrade.
     persist(&tx, &mut records, &mut deferred)?;
     tx.execute("UPDATE meta SET deferred=?1", [deferred])?;
     tx.execute("DELETE FROM inventory", [])?;
-    if deferred == 0 {
+    if scanner == Scanner::Incremental && deferred == 0 {
         tx.execute("INSERT INTO inventory(digest) VALUES(?1)", [inventory])?;
     }
     tx.commit()?;
@@ -156,17 +179,61 @@ fn refresh(
 }
 
 fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Result<()> {
+    // Preserve the private journal key and its existing cursor/revision for
+    // upgrades. Only an opaque alias can leave the collector below.
+    let mut legacy = std::collections::HashMap::new();
+    if records
+        .iter()
+        .any(|r| r.id.starts_with("codex_session:supplement-v2:"))
+    {
+        let mut stmt = db
+            .prepare("SELECT id FROM metering WHERE id GLOB 'codex_session:thread-v1:*:usage:*'")?;
+        for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            if let Some(alias) = supplement_ref(&id) {
+                legacy.insert(alias, id);
+            }
+        }
+    }
+    for row in records.iter_mut() {
+        if let Some(id) = legacy.get(&row.id) {
+            row.id.clone_from(id);
+        }
+    }
     let mut lookup = db.prepare("SELECT payload, revision FROM metering WHERE id=?1")?;
     let mut write =
         db.prepare("INSERT OR REPLACE INTO metering(id,payload,revision) VALUES (?1,?2,?3)")?;
     for row in recent_first(records, deferred) {
-        let payload = serde_json::to_string(row)?;
+        let mut payload = serde_json::to_string(row)?;
         let previous: Option<(String, u64)> = lookup
             .query_row([&row.id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         let version = match previous {
             Some((body, _)) if body == payload => continue,
-            Some((_, revision)) => revision + 1,
+            Some((body, revision)) => {
+                let old: Usage = serde_json::from_str(&body)?;
+                // A newer copy may have moved, been archived, or become
+                // temporarily undiscoverable. Never roll a measurement back.
+                if row.at < old.at {
+                    continue;
+                }
+                // Upgrading the parser alone is not a reason to reprice every
+                // v1 event or discard the identity attached to a historical ID.
+                if old.metadata.is_none()
+                    && old.at == row.at
+                    && (old.input, old.output, old.cache_read, old.cache_write)
+                        == (row.input, row.output, row.cache_read, row.cache_write)
+                {
+                    continue;
+                }
+                let mut corrected = row.clone();
+                preserve_origin(&mut corrected, old);
+                payload = serde_json::to_string(&corrected)?;
+                if payload == body {
+                    continue;
+                }
+                revision + 1
+            }
             None => 1,
         };
         write.execute(params![row.id, payload, version])?;
@@ -174,17 +241,35 @@ fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Resu
     Ok(())
 }
 
+/// Correct counters, not ownership. A moved file, a newly enabled adapter or
+/// a second copy must not move a historical request to the active profile.
+fn preserve_origin(row: &mut Usage, previous: Usage) {
+    row.provider = previous.provider;
+    let current = row.metadata.get_or_insert_default();
+    let old = previous.metadata.unwrap_or_default();
+    current.source_ref = old.source_ref;
+    current.instance = old.instance;
+    current.evidence = old.evidence;
+    current.account_ref = old.account_ref;
+    current.provider_ref = old.provider_ref;
+    current.config_revision = old.config_revision;
+    current.provider_revision = old.provider_revision;
+}
+
 pub fn collect(
     dir: &Path,
     app: &str,
-    base: &Path,
-    managed: &[PathBuf],
+    homes: &[Source],
     request: Request,
+    scanner: Scanner,
 ) -> Result<Value> {
     let limit = request.limit.unwrap_or(100);
     ensure!((1..=500).contains(&limit), "limit must be 1..500");
     fs::create_dir_all(dir)?;
-    let namespace = format!("{:x}", Sha256::digest(base.as_os_str().as_encoded_bytes()));
+    let namespace = format!(
+        "{:x}",
+        Sha256::digest(homes[0].root.as_os_str().as_encoded_bytes())
+    );
     let mut db = Connection::open(dir.join(format!("{app}-{}.db", &namespace[..16])))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -218,7 +303,7 @@ pub fn collect(
     let mut available = pending(&tx)?;
     if seq == 0 || available <= limit {
         tx.commit()?;
-        refresh(&mut db, app, base, managed, Duration::from_secs(5))?;
+        refresh(&mut db, app, homes, scanner, Duration::from_secs(5))?;
         tx = db.transaction()?;
         available = pending(&tx)?;
     }
@@ -232,6 +317,9 @@ pub fn collect(
         while let Some(row) = results.next()? {
             seq = row.get(0)?;
             let mut record: Usage = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            if let Some(alias) = supplement_ref(&record.id) {
+                record.id = alias;
+            }
             record.revision = row.get(2)?;
             records.push(record);
         }
@@ -239,7 +327,8 @@ pub fn collect(
     let remaining = available - records.len();
     tx.commit()?;
     Ok(
-        json!({"records":records,"has_more":remaining > 0,"remaining":remaining,
+        json!({"source_id":format!("{app}_session"),"generation":epoch,"cursor_version":1,
+            "records":records,"has_more":remaining > 0,"remaining":remaining,
             "deferred":deferred,"cursor":format!("{epoch}:{seq}")}),
     )
 }

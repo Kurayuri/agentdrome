@@ -11,6 +11,7 @@ use tokio::{sync::mpsc::Sender, time::timeout};
 pub type Stream = Sender<Value>;
 
 use crate::Grants;
+mod batch;
 
 pub struct Executor<'a> {
     pub store: &'a Store,
@@ -60,7 +61,32 @@ impl Executor<'_> {
                 plugin.id(),
                 &self.grants.environment(plugin.id()),
             )?;
-            process.invoke(call).await?;
+            // The same registry snapshot routes the eventual callbacks. Publish
+            // only declared and authorized resolutions, never input or secrets.
+            let mut resolved = json!({});
+            for name in &plugin.info.manifest.requires {
+                let mut req = Invoke::new(name, Value::Null).app(&call.app);
+                req.instance.clone_from(&call.instance);
+                if let Ok(provider) = self.registry.select(&req)
+                    && let Ok(dep) = provider.capability(name)
+                    && ((dep.visibility == Visibility::Public && dep.effect == Effect::Read)
+                        || plugin.info.grants.contains(name))
+                {
+                    resolved[name] = json!({"id":provider.id(),"version":provider.info.manifest.version,
+                        "cursor_version":dep.output_schema["x-cursor-version"].as_u64()});
+                    if let Some(hash) = self.registry.installed_digest(provider.id()) {
+                        resolved[name]["digest"] = json!(hash);
+                    }
+                    if self.registry.has_binding(&req) {
+                        resolved[name]["bound"] = json!(true);
+                    }
+                    let width = self.grants.parallelism(plugin.id(), name);
+                    if width > 0 && dep.effect == Effect::Refresh {
+                        resolved[name]["parallel"] = json!(width);
+                    }
+                }
+            }
+            process.invoke(call, resolved).await?;
             let mut calls = 0;
             loop {
                 let frame = process.recv().await?;
@@ -73,14 +99,24 @@ impl Executor<'_> {
                             .await
                             .map_err(|_| Fault::new("cancelled", "Stream closed"))?;
                     }
-                    Some("host.call") => {
-                        calls += 1;
+                    Some(method @ ("host.call" | "host.call_many")) => {
+                        let batch = method == "host.call_many";
+                        calls += if batch {
+                            frame["params"]["inputs"]
+                                .as_array()
+                                .map_or(1, |values| values.len().max(1))
+                        } else {
+                            1
+                        };
                         if calls > 256 {
                             return Err(bad("Too many plugin subcalls"));
                         }
-                        let result = self
-                            .dependency(plugin, call, &frame["params"], stack.clone())
-                            .await;
+                        let result = if batch {
+                            self.batch(plugin, call, &frame["params"], &stack).await
+                        } else {
+                            self.dependency(plugin, call, &frame["params"], stack.clone())
+                                .await
+                        };
                         let id = &frame["id"];
                         let reply = match result {
                             Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
@@ -133,6 +169,7 @@ impl Executor<'_> {
         }
         let child = Call {
             node: parent.node.clone(),
+            local_node: parent.local_node.clone(),
             hub_id: parent.hub_id.clone(),
             app: req.app,
             instance: req.instance,
@@ -146,6 +183,18 @@ impl Executor<'_> {
             preview: None,
             capability: req.capability,
         };
-        self.run(target, &child, stack, None).await
+        let run = self.run(target, &child, stack, None);
+        if let Some((_, _, seconds)) = self
+            .grants
+            .deadlines
+            .iter()
+            .find(|(p, c, _)| *p == caller.id() && *c == name)
+        {
+            timeout(Duration::from_secs(*seconds), run)
+                .await
+                .map_err(|_| Fault::new("plugin_timeout", "Dependency deadline exceeded"))?
+        } else {
+            run.await
+        }
     }
 }

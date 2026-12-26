@@ -1,5 +1,6 @@
 //! The distribution chooses a plugin set, the default grants and the
 //! capability families that share state. The kernel has no product names.
+mod suites;
 use agentdrome_core::Grants;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -7,13 +8,20 @@ use std::path::PathBuf;
 const BUNDLED: &[&str] = &[
     "accounts",
     "providers",
+    "presets",
+    "models",
     #[cfg(target_os = "linux")]
     "codex",
     #[cfg(target_os = "linux")]
     "antigravity",
     "pricing",
+    "litellm",
     "usage",
+    "quota",
+    "balance",
     "telemetry",
+    "analysis",
+    "display",
     "sync",
     "gateway",
     "importer",
@@ -26,7 +34,14 @@ pub const LEDGER: &[&str] = &[
     "telemetry.export",
     "telemetry.restore",
 ];
-pub const LEDGER_OPTIONAL: &[&str] = &["telemetry.import"];
+pub const LEDGER_OPTIONAL: &[&str] = &[
+    "telemetry.import",
+    "telemetry.reprice",
+    "telemetry.compare",
+    "telemetry.exclusions",
+    "telemetry.reconcile",
+    "telemetry.quota_status",
+];
 
 pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
     let dir = if let Some(dir) = std::env::var_os("AGENTDROME_PLUGIN_DIR") {
@@ -47,10 +62,12 @@ pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
         })
         .collect())
 }
-pub fn grants() -> Grants {
+pub const PRICING: &[&str] = &["pricing.list", "pricing.save", "pricing.quote"];
+
+pub fn grants(new_home: bool) -> Grants {
     Grants::default()
-        .own("telemetry", LEDGER)
-        .own("telemetry", LEDGER_OPTIONAL)
+        .suites(suites::SUITES)
+        .own("telemetry", &[LEDGER, LEDGER_OPTIONAL].concat())
         .global_group(&[
             "account.list",
             "account.get",
@@ -65,6 +82,13 @@ pub fn grants() -> Grants {
             "provider.save",
             "provider.remove",
             "provider.resolve",
+            "provider.balance",
+            "provider.export",
+            "provider.import",
+            "provider.copy",
+            "provider.history",
+            "provider.revert",
+            "provider.discovery",
             "provider.references",
             "provider.offers",
             "provider.receive",
@@ -73,18 +97,31 @@ pub fn grants() -> Grants {
         .group(&[
             "provider.activate",
             "provider.deactivate",
+            "provider.selection",
+            "provider.rollback",
             "runtime.launch",
             "runtime.transcripts",
         ])
+        .application_group(&["quota.targets", "quota.query"])
         .application_group(&[
             "telemetry.sync",
             "telemetry.health",
+            "telemetry.quota_refresh",
             "telemetry.ack",
+            "telemetry.blocked",
+            "telemetry.resume",
+            "telemetry.review",
+            "telemetry.retry",
+            "telemetry.conflicts",
             "telemetry.pending",
             "telemetry.observe",
             "telemetry.flush",
         ])
-        .global_group(&["pricing.list", "pricing.save", "pricing.quote"])
+        .global_group(&["display.resolve"])
+        .default_group("display", &["display.resolve"])
+        .global_group(PRICING)
+        .default_group(if new_home { "litellm" } else { "pricing" }, PRICING)
+        .allow("litellm", "pricing.list")
         .inherit_for("accounts", &["AGENTDROME_VAULT_KEY_FILE"])
         .inherit(&[
             "CODEX_HOME",
@@ -97,6 +134,13 @@ pub fn grants() -> Grants {
             "AGENTDROME_SYNC_QUOTA",
             "PROXY_URL",
         ])
+        .global_group(&[
+            "provider.probe",
+            "model.discover",
+            "model.list",
+            "model.alias",
+        ])
+        .allow("models", "provider.discovery")
         .allow("providers", "account.resolve")
         .allow("importer", "catalog.import")
         .allow("importer", "account.import")
@@ -104,6 +148,17 @@ pub fn grants() -> Grants {
         .allow("accounts", "provider.references")
         .allow("gateway", "provider.resolve")
         .allow("usage", "runtime.transcripts")
+        .application_group(&["usage.collect"])
+        .review_binding("usage.collect", "telemetry.review")
+        .allow("sync", "telemetry.compare")
         .allow("sync", "telemetry.ingest")
         .allow("sync", "quota.collect")
+        .allow("quota", "quota.native")
+        .allow("quota", "quota.balance")
+        .allow("balance", "provider.balance")
+        .allow("sync", "quota.query")
+        .parallel_refresh("sync", "quota.query", 4)
+        .child_timeout("sync", "usage.collect", 48)
+        .child_timeout("sync", "quota.collect", 25)
+        .child_timeout("sync", "pricing.quote", 10)
 }

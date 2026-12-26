@@ -5,6 +5,23 @@ use serde_json::Value;
 use std::path::Path;
 use url::Url;
 
+/// Opt in per provider. An unconfigured or legacy endpoint must never receive
+/// a balance request, even if its inference protocol looks compatible.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BalanceMethod {
+    #[default]
+    None,
+    CreditGrants,
+    Deepseek,
+}
+
+impl BalanceMethod {
+    pub fn disabled(&self) -> bool {
+        *self == Self::None
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
@@ -16,6 +33,8 @@ pub struct Provider {
     pub protocol: String,
     pub model: String,
     pub base_url: String,
+    #[serde(default, skip_serializing_if = "BalanceMethod::disabled")]
+    pub balance_method: BalanceMethod,
     pub revision: u64,
     #[serde(default)]
     pub assigned: bool,
@@ -35,6 +54,8 @@ pub struct Edit {
     pub model: String,
     #[serde(default)]
     pub base_url: String,
+    #[serde(default)]
+    pub balance_method: BalanceMethod,
 }
 pub fn open(root: &Path, write: bool) -> Result<Connection> {
     let path = root.join("providers.sqlite3");
@@ -49,7 +70,11 @@ pub fn open(root: &Path, write: bool) -> Result<Connection> {
         Connection::open(path)?
     };
     db.execute_batch("CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY,data TEXT NOT NULL,assigned INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);")?;
+        CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS history(
+          id TEXT NOT NULL, revision INTEGER NOT NULL, saved_at INTEGER NOT NULL,
+          reason TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,revision)
+        );")?;
     Ok(db)
 }
 pub fn retired(db: &Connection) -> Result<Vec<String>> {
@@ -59,8 +84,10 @@ pub fn retired(db: &Connection) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn remove(db: &mut Connection, id: &str) -> Result<()> {
-    let tx = db.transaction()?;
+pub fn remove(db: &mut Connection, before: &Provider) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let id = &before.id;
+    backup(&tx, before, "remove")?;
     ensure!(
         tx.execute("DELETE FROM providers WHERE id=?1 AND assigned=0", [id])? == 1,
         "供应商已改变"
@@ -68,6 +95,70 @@ pub fn remove(db: &mut Connection, id: &str) -> Result<()> {
     // Import IDs are deterministic. Never resurrect a previously authorized
     // provider revision by importing a different endpoint with the same ID.
     tx.execute("INSERT OR IGNORE INTO retired VALUES (?1)", [id])?;
+    ensure!(!exists(&tx, id)?, "供应商删除回读失败");
+    tx.commit()?;
+    Ok(())
+}
+
+fn exists(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM providers WHERE id=?1)",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+fn backup(db: &Connection, before: &Provider, reason: &str) -> Result<()> {
+    ensure!(
+        !before.assigned && &get(db, &before.id)? == before,
+        "供应商已改变，请重新预览"
+    );
+    db.execute(
+        "INSERT INTO history(id,revision,saved_at,reason,data) VALUES(?1,?2,unixepoch(),?3,?4)",
+        params![
+            before.id,
+            before.revision,
+            reason,
+            serde_json::to_string(before)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Capture and verify one version in the same transaction. Never restore an
+/// older revision number: existing CLI credential helpers pin that revision.
+pub fn commit(
+    db: &mut Connection,
+    before: Option<&Provider>,
+    next: &Provider,
+    reason: &str,
+) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(previous) = before {
+        ensure!(
+            next.id == previous.id && next.revision == previous.revision + 1,
+            "供应商版本无效"
+        );
+        backup(&tx, previous, reason)?;
+    } else {
+        ensure!(!exists(&tx, &next.id)?, "供应商已存在");
+        if reason == "revert" {
+            let newest: u64 = tx.query_row(
+                "SELECT max(revision) FROM history WHERE id=?1",
+                [&next.id],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                next.revision == newest + 1
+                    && tx.execute("DELETE FROM retired WHERE id=?1", [&next.id])? == 1,
+                "供应商已改变，请重新预览"
+            );
+        } else {
+            ensure!(!retired(&tx)?.contains(&next.id), "供应商已移除");
+        }
+    }
+    write(&tx, next)?;
+    ensure!(&get(&tx, &next.id)? == next, "供应商回读失败");
     tx.commit()?;
     Ok(())
 }
@@ -147,6 +238,11 @@ impl Edit {
             "api_key"
         };
         ensure!(account["kind"] == kind, "账号认证与供应商协议不匹配");
+        ensure!(
+            self.balance_method.disabled()
+                || (kind == "api_key" && !self.base_url.trim().is_empty()),
+            "余额查询必须明确选择 API 账号和供应商地址"
+        );
         let custody = account["custody"].as_str().context("缺少托管位置")?;
         ensure!(matches!(custody, "local" | "hub"), "托管位置无效");
         if let Some(old) = old {
@@ -164,6 +260,7 @@ impl Edit {
             app: self.app.clone(),
             custody: custody.into(),
             base_url: endpoint(&self.protocol, &self.base_url)?,
+            balance_method: self.balance_method,
             revision: old.map_or(1, |p| p.revision + 1),
             assigned: false,
             assigned_by: None,

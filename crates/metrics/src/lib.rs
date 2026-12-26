@@ -1,4 +1,12 @@
 //! Wire types shared by collectors, pricing and telemetry. No I/O or database policy.
+mod query;
+mod total;
+mod v2;
+pub use query::query_schema;
+pub use total::Total;
+pub mod observed;
+pub use v2::*;
+
 use anyhow::{Result, ensure};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -64,6 +72,16 @@ pub struct Usage {
     pub success_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avg_latency_ms: Option<String>,
+    // Version the independent extensions, not the process protocol. Absent
+    // extensions leave the exact v1 wire representation and digests intact.
+    #[serde(
+        rename = "metadata_v2",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub metadata: Option<UsageMetadata>,
+    #[serde(rename = "quote_v2", default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
 }
 
 pub fn text(value: &str) -> Result<()> {
@@ -135,6 +153,12 @@ impl Usage {
         if let Some(amount) = &self.cost_usd {
             money(amount)?;
         }
+        if let Some(meta) = &self.metadata {
+            meta.validate(self)?;
+        }
+        if let Some(quote) = &self.quote {
+            quote.validate(self.cost_usd.as_deref())?;
+        }
         Ok(())
     }
 }
@@ -148,6 +172,8 @@ pub struct Observation {
     pub provider: String,
     pub status: String,
     pub metrics: Vec<Metric>,
+    #[serde(rename = "target_v2", default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +190,16 @@ pub struct Metric {
 }
 
 impl Observation {
+    /// Keep the relative order of v2 samples captured within one Unix second
+    /// even after a delayed or out-of-order delivery. V1 IDs stay opaque.
+    pub fn new_id() -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("quota:{nanos:020}:{}", uuid::Uuid::new_v4())
+    }
+
     pub fn validate(&self) -> Result<()> {
         for s in [&self.id, &self.app, &self.provider, &self.status] {
             text(s)?;
@@ -172,6 +208,23 @@ impl Observation {
             self.at >= 0 && self.metrics.len() <= 128,
             "invalid observation"
         );
+        if let Some(target) = &self.target {
+            target.validate()?;
+            ensure!(
+                (self.status == "ok") != self.metrics.is_empty(),
+                "inconsistent target observation"
+            );
+            for metric in &self.metrics {
+                ensure!(
+                    metric.percent.is_none_or(|p| (0.0..=100.0).contains(&p))
+                        && metric.reset_at.is_none_or(|v| v > 0)
+                        && [metric.percent, metric.remaining, metric.used, metric.total]
+                            .iter()
+                            .any(Option::is_some),
+                    "invalid target metric"
+                );
+            }
+        }
         let mut keys = std::collections::HashSet::new();
         for metric in &self.metrics {
             text(&metric.key)?;

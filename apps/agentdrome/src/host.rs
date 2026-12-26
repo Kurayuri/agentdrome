@@ -1,7 +1,8 @@
 //! Composition root. Only the distribution chooses bundled plugins and
 //! privileged workflows. Neither the kernel nor the UI imports a plugin.
+mod ingest;
 use crate::{
-    distribution::{LEDGER, LEDGER_OPTIONAL, grants, plugins},
+    distribution::{LEDGER, LEDGER_OPTIONAL, PRICING, grants, plugins},
     relay::Relay,
 };
 use agentdrome_contracts::*;
@@ -19,6 +20,7 @@ pub struct App {
     pub network: Arc<Network>,
     pub relay: Relay,
     pub public: PublicIdentity,
+    pub fleet: crate::fleet::Fleet,
 }
 pub fn invalid() -> Fault {
     Fault::new("invalid_request", "Invalid request parameters")
@@ -46,7 +48,8 @@ impl App {
         let public = identity.public.clone();
         let peers = store.get("paired")?.unwrap_or_default();
         let network = Network::new(node.clone(), identity, peers)?;
-        let core = Core::open(store, node, plugins()?, grants()).await?;
+        let new_home = store.get::<Node>("identity")?.is_none();
+        let core = Core::open(store, node, plugins()?, grants(new_home)).await?;
         if let Some(identity) = network.hub_identity() {
             core.pin_hub(identity)?;
         }
@@ -54,6 +57,7 @@ impl App {
             core,
             network,
             relay: Relay::default(),
+            fleet: crate::fleet::Fleet::default(),
             public,
         }))
     }
@@ -92,6 +96,21 @@ impl App {
     }
 
     pub async fn dispatch(&self, req: Request, cli: bool) -> Outcome<Value> {
+        // A fleet query is local to the console. Peers only expose their
+        // existing public snapshot and explicitly named read capabilities.
+        if req.method == "doctor" && req.params == json!({}) {
+            return self.core.diagnose().await;
+        }
+        if req.method == "fleet" {
+            if req.params != json!({}) {
+                return Err(invalid());
+            }
+            return self.fleet.report(self).await;
+        }
+        self.dispatch_target(req, cli).await
+    }
+
+    pub(crate) async fn dispatch_target(&self, req: Request, cli: bool) -> Outcome<Value> {
         let target = req.params["node"].as_str().unwrap_or("").to_owned();
         if !self.local(&target) {
             if self.core.node.role != Role::Hub
@@ -114,6 +133,10 @@ impl App {
         }
         if cli {
             match req.method.as_str() {
+                "inspect" => {
+                    let path = req.params["path"].as_str().ok_or_else(invalid)?;
+                    return self.core.inspect(Path::new(path)).await;
+                }
                 "install" => {
                     let path = req.params["path"].as_str().ok_or_else(invalid)?;
                     let allow: Vec<String> = serde_json::from_value(req.params["allow"].clone())
@@ -142,6 +165,7 @@ impl App {
                     vec![self.core.node.clone()]
                 };
                 let mut snapshot = self.core.snapshot(nodes).await;
+                crate::worker::advertise(self, &mut snapshot).await;
                 if from == Origin::Remote {
                     snapshot.retain_public();
                 }
@@ -167,7 +191,17 @@ impl App {
                         ));
                     }
                 }
-                let result = self.core.invoke(invoke, from).await?;
+                let health = (invoke.capability == "telemetry.health").then(|| invoke.app.clone());
+                let mut result = self.core.invoke(invoke, from).await?;
+                if let Some(app) = health {
+                    let (usage, quota) = crate::worker::sources(self).await;
+                    crate::local::apply_schedule(
+                        self.core.store(),
+                        &mut result.result,
+                        usage.contains(&app),
+                        quota.contains(&app),
+                    )?;
+                }
                 Ok(self.present(result, from))
             }
             "confirm" => {
@@ -207,23 +241,8 @@ impl Handler for App {
             }
             Role::Hub => {
                 let cap = match req.method.as_str() {
-                    "ingest" => {
-                        // A peer may upload local measurements, never assert
-                        // that we observed its response at this gateway.
-                        if req.params["input"]["records"]
-                            .as_array()
-                            .is_some_and(|rows| {
-                                rows.iter().any(|v| {
-                                    v["source"] == "gateway"
-                                        || v["id"]
-                                            .as_str()
-                                            .is_some_and(|id| id.starts_with("gateway:"))
-                                })
-                            })
-                        {
-                            return Err(forbidden());
-                        }
-                        "telemetry.ingest"
+                    "ingest.supported" | "ingest" | "ingest.v2" => {
+                        return self.receive_batch(peer, req).await;
                     }
                     "offers" => "provider.offers",
                     "forward" => "gateway.forward",
@@ -248,14 +267,26 @@ impl App {
     async fn replace(&self, input: &Value) -> Outcome<Value> {
         let from = input["from"].as_str().ok_or_else(invalid)?;
         let to = input["to"].as_str().ok_or_else(invalid)?;
+        let (group, optional, export, restore) =
+            match input["group"].as_str().unwrap_or("telemetry") {
+                "telemetry" => (
+                    LEDGER,
+                    LEDGER_OPTIONAL,
+                    "telemetry.export",
+                    "telemetry.restore",
+                ),
+                "pricing" => (PRICING, &[][..], "pricing.export", "pricing.restore"),
+                _ => return Err(invalid()),
+            };
         self.core
             .transfer(agentdrome_core::Transfer {
                 from,
                 to,
-                export: "telemetry.export",
-                restore: "telemetry.restore",
-                group: LEDGER,
-                optional: LEDGER_OPTIONAL,
+                group,
+                optional,
+                export,
+                restore,
+                expect: input["expect"].as_str(),
                 apply: input["apply"] == true,
                 overwrite: input["overwrite"] == true,
             })
