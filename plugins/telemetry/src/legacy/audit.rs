@@ -69,7 +69,7 @@ fn explain(db: &Connection, entry: Entry) -> Result<Value> {
         let row = db
             .prepare_cached(
                 "SELECT body FROM entries
-             WHERE node=?1 AND app=?2 AND kind='usage' AND rank>?3 AND at<?5
+             WHERE node=?1 AND app=?2 AND kind='usage' AND rank>?3 AND rank<4 AND at<?5
                AND (at>=?4 OR until>?4)
              ORDER BY rank DESC, at, id LIMIT 1",
             )?

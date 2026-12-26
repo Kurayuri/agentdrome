@@ -8,6 +8,7 @@ fn fixture() -> Connection {
         let entry = Entry {
             node: node.to_owned(),
             rank,
+            native_history: false,
             metric: serde_json::from_value(metric).unwrap(),
         };
         entry.validate().unwrap();

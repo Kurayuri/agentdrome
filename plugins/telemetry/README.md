@@ -183,4 +183,4 @@ agentdrome invoke telemetry.quota --input '{"limit":50}'
 
 恢复确认时重新核对备份、目标账本和预演回执。所有新增记录与已有记录在同一事务中回读并核对合并摘要，任何差异都会回滚。发生冲突时请分别保留两份数据，先核对原始节点和来源，不要删除当前账本。恢复工具不会压缩或清理历史。
 
-文件采用逐行 JSON 格式。首行为 `agentdrome-ledger-v1` 格式标识、来源节点、账本版本和记录总数。随后每行是一条按主键排序的账本记录，末行保存分类计数和之前所有行（含换行符）的 SHA-256。单行上限为 3 MiB，截断、尾部多余内容、重复或乱序键、未知版本都会拒绝恢复。可用 `python3 -B tests/framework/ledger_backup.py -v` 在临时目录中演练。
+文件采用逐行 JSON 格式。首行包含格式标识、来源节点、账本版本和记录总数。普通账本使用 `agentdrome-ledger-v1`，含[清理标记或导入明细的原生覆盖依据](../../docs/framework/ledger-retention.md)时使用 `agentdrome-ledger-v2`。随后每行是一条按主键排序的账本记录，末行保存分类计数和之前所有行（含换行符）的 SHA-256。单行上限为 3 MiB，截断、尾部多余内容、重复或乱序键、未知版本都会拒绝恢复。可用 `python3 -B tests/framework/ledger_backup.py -v` 在临时目录中演练。

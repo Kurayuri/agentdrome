@@ -42,7 +42,11 @@ impl Plan {
         if !out.reason.is_empty() {
             return Ok(out);
         }
-        let mut query = db.prepare(&format!("SELECT rowid,* {SELECTED} ORDER BY id"))?;
+        // Order the members by their retained keys, not their original
+        // spelling. Recovery can reconstruct this order after the purge.
+        let mut query = db.prepare(&format!(
+            "SELECT rowid,* {SELECTED} ORDER BY retirement_id_v1(id),id"
+        ))?;
         let mut rows = query.query(params![
             scope.node,
             scope.app,
@@ -55,6 +59,7 @@ impl Plan {
         let mut selected_totals = Total::default();
         while let Some(row) = rows.next()? {
             let entry = Entry::readback(row)?;
+            let native = entry.native();
             let Metric::Usage(u) = entry.metric else {
                 anyhow::bail!("not a usage row")
             };
@@ -65,7 +70,7 @@ impl Plan {
                     continue;
                 }
             } else {
-                let marker = Marker::new(&u, scope.channel);
+                let marker = Marker::new(&u, scope.channel, native);
                 if !seen.insert(marker.id.clone())
                     || ledger::stored_id(db, &scope.node, &scope.app, &u.id).is_err()
                     || ledger::lookup(db, (&scope.node, "retired", &scope.app, &marker.id))?
@@ -155,6 +160,7 @@ impl Plan {
                 &Entry {
                     node: scope.node.clone(),
                     rank: RANK,
+                    native_history: false,
                     metric: Metric::Retired(Box::new(marker)),
                 },
             )?;

@@ -48,6 +48,10 @@ SELECT e.* FROM entries e WHERE e.until IS NULL AND e.kind<>'retired' AND
  ));
 
 CREATE INDEX IF NOT EXISTS retained_days ON entries(node,app,origin,at) WHERE rank=4;
+CREATE INDEX IF NOT EXISTS mixed_native ON entries(node,app,at)
+    WHERE rank BETWEEN 1 AND 3 AND json_type(body,'$.native_history')='true';
+CREATE INDEX IF NOT EXISTS unknown_coverage ON entries(node,app) WHERE kind='retired'
+    AND coalesce(json_type(body,'$.metric.retired.native'),'') NOT IN ('true','false');
 
 CREATE TABLE IF NOT EXISTS transfer(
     id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL,

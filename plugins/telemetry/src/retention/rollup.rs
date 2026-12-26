@@ -3,7 +3,7 @@
 use super::{Channel, DAY};
 use crate::ledger::{Entry, Metric};
 use agentdrome_metrics::{CostKind, Total, Usage};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -17,6 +17,76 @@ struct Group {
     template: Usage,
     total: Total,
     hash: Sha256,
+}
+
+fn identity(mut hash: Sha256, row: &Usage) -> Result<String> {
+    hash.update(serde_json::to_vec(row)?);
+    Ok(format!("retained:{:x}", hash.finalize()))
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct GroupKey {
+    node: String,
+    app: String,
+    day: i64,
+    source: String,
+    id: String,
+}
+
+/// Ledger and backup rows are ordered by (node, kind, app, id). Retired
+/// markers precede their totals, already ordered by the same digest used
+/// when creating the group. Keep one digest per group, never raw requests.
+#[derive(Default)]
+pub(crate) struct Membership {
+    pending: BTreeMap<GroupKey, (u64, Sha256)>,
+}
+
+impl Membership {
+    pub(crate) fn accept(&mut self, entry: &Entry) -> Result<()> {
+        if entry.rank != super::RANK {
+            return Ok(());
+        }
+        match &entry.metric {
+            Metric::Retired(marker) => {
+                let Some(id) = &marker.rollup else {
+                    return Ok(());
+                };
+                let key = GroupKey {
+                    node: entry.node.clone(),
+                    app: marker.app.clone(),
+                    day: marker.day,
+                    source: marker.channel.marker_origin().to_owned(),
+                    id: id.clone(),
+                };
+                let (count, hash) = self.pending.entry(key).or_default();
+                *count += 1;
+                hash.update(&marker.id);
+            }
+            Metric::Usage(usage) => {
+                let mut row = usage.clone();
+                let id = std::mem::take(&mut row.id);
+                let key = GroupKey {
+                    node: entry.node.clone(),
+                    app: row.app.clone(),
+                    day: row.at,
+                    source: row.source.clone(),
+                    id: id.clone(),
+                };
+                let (count, hash) = self.pending.remove(&key).context("missing daily markers")?;
+                ensure!(
+                    count == row.requests && identity(hash, &row)? == id,
+                    "daily total does not match its retired events"
+                );
+            }
+            _ => anyhow::bail!("unexpected retained metric"),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        ensure!(self.pending.is_empty(), "missing retained daily total");
+        Ok(())
+    }
 }
 
 impl Groups {
@@ -72,7 +142,7 @@ impl Groups {
     pub fn finish(self, node: &str) -> Result<Vec<Entry>> {
         self.groups
             .into_iter()
-            .map(|mut g| {
+            .map(|g| {
                 let mut row = g.template;
                 let totals = g.total.value();
                 for (key, field) in [
@@ -92,11 +162,11 @@ impl Groups {
                             .to_owned(),
                     );
                 }
-                g.hash.update(serde_json::to_vec(&row)?);
-                row.id = format!("retained:{:x}", g.hash.finalize());
+                row.id = identity(g.hash, &row)?;
                 let entry = Entry {
                     node: node.into(),
                     rank: super::RANK,
+                    native_history: false,
                     metric: Metric::Usage(Box::new(row)),
                 };
                 entry.validate()?;

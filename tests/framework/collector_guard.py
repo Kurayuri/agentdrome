@@ -100,6 +100,55 @@ class CollectorGuard(unittest.TestCase):
         self.assertEqual(self.history(), previous)
         self.assertEqual(self.outbox(), original)
 
+    def test_retired_event_rejects_renumbering_after_repairing(self):
+        self.sync()
+        h = self.host
+        self.change_center()
+        original = self.outbox()
+        switch = self.candidate("renumbered-1")
+        scope = {"node": h.id, "app": "sample", "mode": "purge", "channel": "sessions",
+                 "from": 1699920000, "to": 1700006400, "retain_days": 1}
+        self.assertTrue(h.invoke("telemetry.maintain", scope, apply=True)["verified"])
+        review = h.json(*switch)["result"]["review"]
+        self.assertFalse(review["safe"], review)
+        self.assertEqual(review["comparison"]["missing_history"], 1)
+        h.run(*switch, "--apply", fail=True)
+        self.sync()
+        self.assertEqual(self.history(), [])
+        self.assertEqual(self.outbox(), original)
+
+    def test_imported_price_and_retirement_preserve_only_known_scanner_coverage(self):
+        self.sync()
+        h = self.host
+        original = self.outbox()
+        legacy = h.root / "evidence.db"
+        with closing(sqlite3.connect(legacy)) as db:
+            db.executescript("""CREATE TABLE usage_events(node_id,request_id,created_at,
+                app_type,model,provider_id,input_tokens,output_tokens,cache_read_tokens,total_cost_usd);
+                INSERT INTO usage_events VALUES('old-node','example-1',1700000000,
+                    'sample','fixture-model','offline',17,5,3,'0.2');
+                INSERT INTO usage_events VALUES('old-node','historic-only',1700000000,
+                    'sample','fixture-model','offline',17,5,3,'0.3');""")
+        source = {"path": str(legacy), "node_map": {"old-node": h.id}}
+        result = h.invoke("telemetry.import", {"sources": [source]}, apply=True)
+        self.assertEqual((result["inserted"], result["updated"]), (1, 1))
+        switch = self.candidate()
+        scope = {"node": h.id, "app": "sample", "channel": "sessions",
+                 "from": 1699920000, "to": 1700006400, "retain_days": 1}
+        for mode in (None, "compact", "purge"):
+            if mode:
+                report = h.invoke("telemetry.maintain", dict(scope, mode=mode), apply=True)
+                self.assertTrue(report["verified"])
+                self.assertEqual(report["before"]["recorded_usd"], "0.5")
+            review = h.json(*switch)["result"]["review"]
+            self.assertTrue(review["safe"], review)
+            self.assertEqual(review["comparison"]["native_matches"], 1)
+            self.assertEqual(review["comparison"]["missing_history"], 0)
+        h.json(*switch, "--apply")
+        self.sync()
+        self.assertEqual(self.history(), [])
+        self.assertEqual(self.outbox(), original)
+
     def test_authoritative_import_during_staged_replay_keeps_conflict_local(self):
         self.sync()
         original = self.outbox()

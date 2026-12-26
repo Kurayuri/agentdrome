@@ -34,6 +34,7 @@ pub(super) fn remember(
         // supplement is written under the public key, as in Report::merge.
         if let Metric::Usage(u) = &mut incoming.metric {
             u.id = prior.map_or_else(|| public_id(&u.id), |old| old.key().3.to_owned());
+            incoming.native_history = prior.is_some_and(Entry::native);
         }
         &incoming
     } else {

@@ -35,6 +35,8 @@ pub(super) struct Counts {
     observations: u64,
     #[serde(default, skip_serializing_if = "zero")]
     retired: u64,
+    #[serde(default, skip_serializing_if = "zero")]
+    native_history: u64,
     recorded: u64,
     estimated: u64,
     unknown: u64,
@@ -86,6 +88,7 @@ impl Order {
         self.previous = Some(key);
         match &row.metric {
             Metric::Usage(u) => {
+                counts.native_history += u64::from(row.native_history);
                 let public = ledger::public_id(id);
                 if public.starts_with("codex_session:supplement-v2:") {
                     ensure!(
@@ -195,21 +198,25 @@ pub(super) fn read(file: &mut File, mut visit: impl FnMut(Entry) -> Result<()>) 
     let mut hash = Sha256::new();
     hash.update(&line);
     let mut order = Order::default();
+    let mut proof = crate::retention::Membership::default();
     for _ in 0..header.records {
         let line = read_line(&mut reader)?;
         hash.update(&line);
         let row: Entry = serde_json::from_slice(&line).context("invalid backup record")?;
         ensure!(
-            row.rank < crate::retention::RANK || header.format == RETAINED,
-            "retained rows require a v2 backup"
+            !row.requires_v3() || header.format == RETAINED,
+            "retained rows and native history require a v2 backup"
         );
         order.accept(&row)?;
+        proof.accept(&row)?;
         visit(row)?;
     }
+    proof.finish()?;
     let summary: Summary =
         serde_json::from_slice(&read_line(&mut reader)?).context("invalid backup footer")?;
     ensure!(
-        (header.format == RETAINED) == (order.counts.retired > 0)
+        (header.format == RETAINED)
+            == (order.counts.retired > 0 || order.counts.native_history > 0)
             && summary.counts == order.counts
             && summary.sha256 == format!("{:x}", hash.finalize())
             && reader.fill_buf()?.is_empty(),

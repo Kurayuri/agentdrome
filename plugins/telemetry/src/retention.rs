@@ -10,6 +10,7 @@ use agentdrome_plugin_sdk::{Call, Capability, Effect, Phase, Visibility};
 use anyhow::{Result, ensure};
 pub use markers::*;
 use plan::Plan;
+pub(crate) use rollup::Membership;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -145,6 +146,9 @@ pub fn run(db: &Connection, call: &Call) -> Result<Value> {
     let scope: Scope = serde_json::from_value(call.input.clone())?;
     scope.validate()?;
     ledger::supported(db)?;
+    // Purging removes the links. Check them while the current evidence
+    // still exists, before even offering a destructive operation.
+    check_ledger(db)?;
     let (details, days): (usize, usize) = db.query_row(
         &format!("SELECT count(*)-count(until),count(until) {SELECTED}"),
         params![

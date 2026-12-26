@@ -57,6 +57,7 @@ fn backup_preserves_hidden_rows_raw_ids_gateway_and_same_second_observations() {
             let row = ledger::Entry {
                 node: node.into(),
                 rank,
+                native_history: false,
                 metric: ledger::Metric::Usage(serde_json::from_value(usage).unwrap()),
             };
             row.validate().unwrap();

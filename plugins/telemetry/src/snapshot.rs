@@ -108,8 +108,8 @@ impl Page {
         for row in &self.rows {
             row.validate()?;
             ensure!(
-                self.schema == 3 || row.rank < retention::RANK,
-                "retained rows require schema 3"
+                self.schema == 3 || !row.requires_v3(),
+                "retained rows and native history require schema 3"
             );
             if self.schema == 1 {
                 let v1 = match &row.metric {

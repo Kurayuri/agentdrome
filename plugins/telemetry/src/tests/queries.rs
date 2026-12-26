@@ -190,6 +190,7 @@ fn legacy_compaction_key_is_private_and_matches_in_both_directions() {
     let original = ledger::Entry {
         node: "old".to_owned(),
         rank: 0,
+        native_history: false,
         metric: ledger::Metric::Usage(serde_json::from_value(sample(legacy, 34)).unwrap()),
     };
     original.write(&db).unwrap();

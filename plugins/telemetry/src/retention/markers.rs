@@ -17,6 +17,9 @@ pub struct Marker {
     pub id: String,
     pub day: i64,
     pub channel: Channel,
+    // Required, even when false. A version without this evidence cannot
+    // prove that a new scanner still covers the original identities.
+    pub native: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollup: Option<String>,
 }
@@ -26,12 +29,13 @@ fn digest(id: &str) -> String {
 }
 
 impl Marker {
-    pub fn new(u: &Usage, channel: Channel) -> Self {
+    pub fn new(u: &Usage, channel: Channel, native: bool) -> Self {
         Self {
             app: u.app.clone(),
             id: digest(&u.id),
             day: u.at / DAY * DAY,
             channel,
+            native,
             rollup: None,
         }
     }
@@ -54,6 +58,7 @@ pub fn validate(entry: &Entry) -> Result<()> {
                 hash(&m.id)
                     && m.day >= 0
                     && m.day % DAY == 0
+                    && (!m.native || m.channel == Channel::Sessions)
                     && m.rollup.as_deref().is_none_or(rollup),
                 "invalid retirement marker"
             );
@@ -122,7 +127,7 @@ pub fn register(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn protect(db: &Connection) -> Result<()> {
+pub fn protect(db: &Connection) -> Result<()> {
     // SQLite fails before a statement can alter the ledger if the writer
     // is missing the marker-aware key function, including DELETE and UPSERT.
     for (kind, op) in [
@@ -141,8 +146,24 @@ fn protect(db: &Connection) -> Result<()> {
 
 pub fn present(db: &Connection) -> Result<bool> {
     Ok(db
-        .prepare_cached("SELECT 1 FROM entries WHERE rank=4")?
+        .prepare_cached(
+            "SELECT 1 FROM entries WHERE rank=4
+            UNION ALL SELECT 1 FROM entries WHERE rank BETWEEN 1 AND 3
+                AND json_type(body,'$.native_history')='true'",
+        )?
         .exists([])?)
+}
+
+pub fn require_coverage(db: &Connection) -> Result<()> {
+    ensure!(
+        !db.prepare_cached(
+            "SELECT 1 FROM entries WHERE kind='retired' AND
+             coalesce(json_type(body,'$.metric.retired.native'),'') NOT IN ('true','false')"
+        )?
+        .exists([])?,
+        "retired scanner coverage is unknown"
+    );
+    Ok(())
 }
 
 /// Verify a coherent snapshot before archiving or publishing it. A single
@@ -172,23 +193,13 @@ pub fn check_ledger(db: &Connection) -> Result<()> {
         .exists([])?,
         "legacy rollup or proxy overlaps retained events"
     );
-    // Each rollup must be backed by exactly one marker per original event
-    // and each marker that names a rollup must point to the right UTC day.
-    let invalid = db
-        .prepare(
-            "WITH links(node,app,at,origin,rollup,n) AS (
-            SELECT node,app,at,origin,json_extract(body,'$.metric.retired.rollup'),1
-              FROM entries WHERE rank=4 AND kind='retired'
-              AND json_extract(body,'$.metric.retired.rollup') IS NOT NULL
-            UNION ALL
-            SELECT node,app,at,json_extract(body,'$.metric.usage.source'),id,
-                   -json_extract(body,'$.metric.usage.requests')
-              FROM entries WHERE rank=4 AND kind='usage'
-        ) SELECT 1 FROM links GROUP BY node,app,at,origin,rollup HAVING sum(n)<>0",
-        )?
-        .exists([])?;
-    ensure!(!invalid, "retired event and daily total counts disagree");
-    Ok(())
+    let mut proof = super::Membership::default();
+    let mut stmt = db.prepare("SELECT * FROM entries WHERE rank=4 ORDER BY node,kind,app,id")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        proof.accept(&Entry::readback(row)?)?;
+    }
+    proof.finish()
 }
 
 /// Run after the complete transaction has been staged, before committing.
@@ -203,11 +214,33 @@ pub fn verify(db: &Connection) -> Result<()> {
 /// An explicit overwrite may replace a disabled ledger but cannot reset
 /// its retirement history. A later purge can detach an old rollup.
 pub fn verify_replacement(db: &Connection) -> Result<()> {
+    // A disabled destination may have learned about a native replay since
+    // the imported detail was recorded. A stale copy must not lose it.
+    ensure!(
+        !db.prepare(
+            "SELECT 1 FROM entries e WHERE e.rank BETWEEN 1 AND 3
+                AND json_type(e.body,'$.native_history')='true'
+                AND NOT EXISTS(SELECT 1 FROM staged s WHERE
+                    s.node=e.node AND s.app=e.app AND s.kind='usage' AND s.id=e.id
+                    AND (json_extract(s.body,'$.rank')=0 OR json_type(s.body,'$.native_history')='true'))
+                AND NOT EXISTS(SELECT 1 FROM staged s WHERE
+                    s.node=e.node AND s.app=e.app AND s.kind='retired' AND s.id=retirement_id_v1(e.id)
+                    AND json_type(s.body,'$.metric.retired.native')='true')"
+        )?.exists([])?,
+        "replacement would discard native scanner evidence"
+    );
     ensure!(
         !db.prepare(
             "SELECT 1 FROM entries r LEFT JOIN staged s USING(node,kind,app,id)
-         WHERE r.kind='retired' AND (s.id IS NULL OR r.body<>s.body AND
-           json_remove(r.body,'$.metric.retired.rollup')<>s.body)"
+         WHERE r.kind='retired' AND (
+            s.id IS NULL
+            OR json_type(r.body,'$.metric.retired.native') IS NULL
+            OR json_extract(r.body,'$.metric.retired.native')>json_extract(s.body,'$.metric.retired.native')
+            OR (json_extract(s.body,'$.metric.retired.rollup') IS NOT NULL
+                AND json_extract(s.body,'$.metric.retired.rollup') IS NOT json_extract(r.body,'$.metric.retired.rollup'))
+            OR json_remove(r.body,'$.metric.retired.rollup','$.metric.retired.native')
+                <>json_remove(s.body,'$.metric.retired.rollup','$.metric.retired.native')
+         )"
         )?
         .exists([])?,
         "replacement would discard existing retirement markers"
