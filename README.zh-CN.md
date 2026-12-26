@@ -28,9 +28,14 @@ Rust 宿主与独立进程插件在 Linux 上管理 Codex 与 Antigravity。各�
 | 用途 | 入口 |
 | --- | --- |
 | 了解模块分工和原工具的对应关系 | [框架设计](docs/framework/architecture.md) · [领域词汇](CONTEXT.md) |
-| 自行安装或切换实现 | [插件开发与替换](docs/framework/plugins.md) · [离线配额示例](examples/sample-quota/plugin.py) |
+| 自行安装或切换实现 | [本地索引与替换](docs/framework/plugins.md) · [Rust 和 Python 示例](examples/minimal/README.md) · [离线配额示例](examples/sample-quota/plugin.py) |
 | 启停、登录、激活供应商 | [Codex](plugins/codex/README.md) · [Antigravity](plugins/antigravity/README.md) · [托管与转发](docs/framework/custody.md) |
 | 更换采集器、核对补传和回退 | [同步与切换](plugins/sync/README.md) · [定向配额](plugins/quota/README.md) · [计价与补价](plugins/pricing/README.md) |
+| 查询 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 用量 | [可选采集器与支持格式](plugins/usage/README.md)，启用后定时同步和获授权的中心可以发起采集 |
+| 在写入客户端前查看差异和冲突 | [工作区组合](plugins/projects/README.md) · [MCP](plugins/mcp/README.md) · [技能和提示词](plugins/resources/README.md) |
+| 阅读、迁移和续跑 Codex 会话 | [本机阅读器](plugins/reader/README.md) · [离线迁移](plugins/session-migration/README.md)，导出和恢复副本均须按明文保护 |
+| 试算策略、查看本机状态 | [合成样本离线对照](plugins/routing/SIMULATION.md) · [Linux 桌面摘要与通知](docs/framework/desktop.md) |
+| 验证新增原生客户端 | [适配契约和独立示例](docs/framework/native-adapters.md) |
 | 原生诊断和版本管理 | [Linux 诊断](docs/framework/native-diagnostics.md) · [分批升级](docs/framework/node-rollout.md) · [停机加密恢复](docs/framework/node-recovery.md) |
 | 订阅窗口和模型指纹 | [离线检查](plugins/checks/README.md) · [按需授权本机探测](docs/framework/probes.md) |
 | 一次性迁入和核账 | [账号和供应商目录](plugins/importer/README.md) · [历史用量、配额与计价](plugins/telemetry/README.md) |

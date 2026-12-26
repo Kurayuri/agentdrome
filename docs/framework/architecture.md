@@ -9,7 +9,7 @@
 | 仓库内旧 `agentctl` | Codex daemon、AGY SSH Hub、桌面进程、登录诊断 | 独立实现。AGY SSH Hub 可在本机显式检查、校验、安装和回退。其他原生客户端由官方工具安装。旧脚本可继续单独运行 |
 | [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) | 多账号目录、原生账号的受管启动、配额窗口 | 可迁入公开摘要索引。没有自动唤醒、十余种 IDE 与通用多开管理 |
 | [Auth Hub](https://github.com/Rain-Swift/auth-hub) | 账号托管位置、节点关联、分配与撤权 | 迁入账号标签。旧设备、登录文件和刷新令牌不迁入，重新配对和登录 |
-| [CC Switch](https://github.com/farion1231/cc-switch) | 供应商目录、原生配置适配、切换前预览 | 迁入可识别的供应商元数据。不导入脚本、密钥或自定义认证命令，MCP、Skills 和 Prompts 尚未实现 |
+| [CC Switch](https://github.com/farion1231/cc-switch) | 供应商目录、原生配置适配、切换前预览 | 迁入可识别的供应商元数据。MCP、Skills 和提示词在本机另行登记及核准，旧配置中的脚本、密钥和自定义认证命令不随目录迁入 |
 | [magpie](https://github.com/yetone/magpie) | 路由与配置分离，本机在授权范围内选路 | 无资源池迁移、跨协议桥接和订阅转换。中心转发保持固定，本机重试需单独确认 |
 | 本地 cc-switch 4a1d28aa、cc-switch-telemetry 45159de | 网关响应实测、会话采集、计价、分批投递、中心账本、历史迁入 | 用量与配额各有确认进度。保留历史金额和档位来源。价格表由本机管理，无旧服务器运行依赖 |
 
@@ -42,12 +42,14 @@
 | `crates/core` | 本机唯一写入者、选择与授权、进程 RPC、确认、审计、快照切换 | contracts |
 | `crates/transport` | 身份校验、连接和有界双向调用 | contracts |
 | `crates/plugin-sdk` | 插件端读取请求、校验阶段、调用依赖和返回结果 | contracts |
-| `crates/platform` | 文件归属、进程身份和平台操作 | 无 |
+| [`crates/native-spec`](native-adapters.md) | 发行版批准的原生程序、隔离模式、身份依据、账号与协议组合 | 无 |
+| `crates/platform` | 文件归属、进程身份、目录和受管参数校验 | native-spec |
 | `crates/metrics` | 用量、费用和配额的共享数据定义 | 无 |
-| `crates/agent-adapter` | 原生适配器的共同工作流 | plugin-sdk、platform、metrics |
+| `crates/agent-adapter` | 原生适配器的共同工作流 | plugin-sdk、platform、metrics、native-spec |
 | `plugins/*` | 业务实现和各自的数据格式 | SDK、共享计量和适配层，禁止依赖另一个插件包 |
-| `apps/agentdrome` | CLI、HTTP、内部调用白名单、默认分发配置和终端启动桥 | core、transport、contracts，Linux 使用 platform 定位原生可执行文件 |
+| `apps/agentdrome` | CLI、HTTP、内部调用白名单、默认分发配置和终端启动桥 | core、transport、contracts、native-spec、platform |
 | `apps/web` | React 控制台和通用能力表单 | 宿主 HTTP 契约 |
+| `apps/desktop` | 本机摘要、托盘和可选通知 | 宿主 CLI 和 Web 的只读查询 |
 
 在仓库运行 `./scripts/framework architecture --offline` 检查项目内的依赖和固定产品名。产品目录、状态绑定组与随附插件的特许调用集中在 `apps/agentdrome/src/distribution.rs`。宿主执行命令的方式、配对、信任边界和权限校验是固定的。新能力可以通过清单直接接入，新的原生终端启动协议或全新节点间 RPC 需要显式扩展宿主。通用表单可以展示扩展能力，专用页面依赖一致的字段含义。
 
@@ -62,14 +64,20 @@
 | gateway | `gateway.forward`、`gateway.local.*` | 分别处理中心固定转发和本机代理的协议请求，向实际发送端报告计量。请求和响应原文不进入账本 |
 | [proxy](local-proxy.md) | `proxy.configure/status/history`、私有选路与收尾 | 固定候选及其修订、记录实际尝试和健康状态。临时会话凭据仅在宿主内存中有效 |
 | [routing](../../plugins/routing/README.md) | `routing.select`、`routing.compare` | 默认按应用固定，顺序和权重策略可另选。只处理脱敏快照，不持有密钥、正文或发送权限 |
+| [simulation](../../plugins/routing/SIMULATION.md) | `simulation.compare` | 无状态，使用同一批合成输入对照三种策略。模拟结果不改变实际路由、额度或账本 |
 | [callers](../../plugins/callers/README.md) | `caller.list/save/revoke/audit` | 本机调用方、精确路由授权和按 UTC 日计的尝试预算。只有宿主可预留次数或结束尝试 |
 | usage | `usage.collect` | 会话扫描缓存和来源代际。当前受管实现提供目录和归属证据，停用时仍能扫描默认目录并报告缺口 |
+| [extra-usage](../../plugins/usage/README.md) | `usage.collect` | 另行安装的五种会话来源共用一个程序，按应用分别保留修订、缓存和游标。每轮汇总和单次请求采用不同口径 |
 | quota / balance | `quota.targets`、`quota.query`、`quota.balance` | 目标发现、版本校验和获授权的余额查询。保留原生 `quota.collect` 语义 |
 | litellm / pricing | `pricing.list/save/quote` | 新目录采用离线种子和手工覆盖，已有目录保留原选择。报价不能更改事件 ID、原始计量和归属 |
 | sync | `telemetry.sync/health/quota_refresh` | 已确认游标、暂存、隔离、待传批次和网关补记。按可用来源调度，独立发现重试目标 |
 | telemetry | `telemetry.summary/history/quota`、核账、接收、迁入、[维护](ledger-retention.md)与恢复 | 单机和中心使用相同账本格式。维护可压缩或清理选定用量，保留去重标记、原生覆盖依据与配额观测 |
 | analysis / display | `analysis.*`、`display.resolve` | 只读分析和展示分组。展示规则不改写历史或计价模型 |
 | importer | `migration.accounts/providers` | 只读投影外部快照，目标目录按各自契约写入 |
+| [mcp](../../plugins/mcp/README.md) / [resources](../../plugins/resources/README.md) | `mcp.*`、`resources.*` | 各自保留本机目录、受管文件证据与恢复记录。逐次检查外部改动 |
+| [projects](../../plugins/projects/README.md) | `projects.*` | 组合和回执。按全局和工作区的引用核对目录，由各实现执行确认过的文件修改。供应商激活另行核准 |
+| [reader](../../plugins/reader/README.md) | `sessions.*` | 本机阅读分类和导入副本。浏览器临时授权独立于设备登录。默认会话原件保持只读 |
+| [session-migration](../../plugins/session-migration/README.md) | `session_migration.*` | 本机终端选择的原生备份与独立恢复副本。仅宿主在复核和确认后向客户端交接续跑 |
 
 `apps/agentdrome/src/distribution.rs` 描述发行版的默认实现、授权和状态组。可选实现随包提供，但安装、授权和启用分别处理。内核只识别通用能力、作用域与治理规则。参考[套件和替换](plugins.md)。
 
@@ -94,4 +102,6 @@
 
 ## 平台演进
 
-Linux 使用目标进程所属用户、可执行文件、启动时间与 pidfd 等约束进程操作。Codex 和 AGY 各自的 Linux 后端独立放在 `src/linux`。其他平台当前不默认加载这两项插件。下一平台需要补齐进程归属、IPC、原生配置目录、权限与登录回归。控制台目前作为 Web 应用交付，可在以后由桌面外壳托管同一份构建结果。
+Linux 使用目标进程所属用户、可执行文件、启动时间与 pidfd 等约束进程操作。Codex 和 AGY 各自的 Linux 后端独立放在 `src/linux`。其他平台当前不默认加载这两项插件。下一平台需要补齐进程归属、IPC、原生配置目录、权限与登录回归。
+
+[桌面摘要](desktop.md)和 Web 使用相同的只读查询。托盘关闭、浏览器退出或通知不可用均不会修改宿主的调度。配置和会话页面由随包前端渲染。第三方报表通过声明式组件使用受审查的只读查询，没有通过加载自定义脚本访问正文、目录或登录状态的接口。

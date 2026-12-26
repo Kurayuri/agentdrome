@@ -24,6 +24,16 @@ Install only trusted executables.
 To populate a new ledger, open **用量与配额**, choose each app's sync action
 and confirm the preview. For scheduled collection, open **本机设置**. Local indexing and network quota queries have separate controls. Refresh only reads the ledger.
 
+| Workflow | Guide |
+| --- | --- |
+| Meter Claude Code, Gemini CLI, OpenCode, Pi or Grok Build | [Optional collectors and supported formats](plugins/usage/README.md). Enabling the plugin allows scheduled scans and authorized hub queries. |
+| Review a workspace change | [Project profiles](plugins/projects/README.md), [MCP](plugins/mcp/README.md), [skills and prompts](plugins/resources/README.md) |
+| Read or move Codex conversations | [Local reader](plugins/reader/README.md) and [offline migration](plugins/session-migration/README.md). Protect exports and restored copies as plaintext. |
+| Compare policies using synthetic input | [Offline simulation](plugins/routing/SIMULATION.md) |
+| Monitor a Linux node | [Desktop summary, tray and notifications](docs/framework/desktop.md) |
+| Review a new native client | [Native adapters and isolated example](docs/framework/native-adapters.md) |
+| Develop an independent plugin | [Rust and Python examples](examples/minimal/README.md) and [local catalog](docs/framework/plugins.md) |
+
 Upgrading from 0.1.1? Read the [upgrade and recovery guide](docs/framework/upgrade-0.2.md) first. See the
 [local usage guide](docs/framework/quickstart.md#第一次查看本地用量) for CLI and scheduled collection.
 See [staged upgrades](docs/framework/node-rollout.md) and [offline backups](docs/framework/node-recovery.md)
