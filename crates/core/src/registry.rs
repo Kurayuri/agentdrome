@@ -232,30 +232,47 @@ impl Registry {
                 return Err(bad("Capability groups must be non-empty and disjoint"));
             }
         }
-        for &(initial, members) in &policy.defaults {
-            if !policy
-                .groups
-                .iter()
-                .any(|g| g.scope == Scope::Global && g.members == members)
+        let mut defaults = BTreeSet::new();
+        for default in &policy.defaults {
+            let (initial, members) = (default.initial, default.members);
+            let (scope, app, instance) = match default.application {
+                Some(app) if valid_id(app) => (Scope::Application, app, "default"),
+                Some(_) => return Err(bad("Invalid default application")),
+                None => (Scope::Global, "", ""),
+            };
+            if !valid_id(initial)
+                || !policy
+                    .groups
+                    .iter()
+                    .any(|g| g.scope == scope && g.members == members)
             {
-                return Err(bad("Default binding requires a complete global group"));
+                return Err(bad(
+                    "Default binding requires a complete group of matching scope",
+                ));
             }
-            if config.name_conflicts.contains(initial)
-                || !config.initialized.insert(members[0].to_owned())
-            {
+            if !defaults.insert((members[0], app)) {
+                return Err(bad("Duplicate default binding"));
+            }
+            // Keep the original marker for global groups. Neither an app nor
+            // a capability name can contain the separator.
+            let marker = if app.is_empty() {
+                members[0].to_owned()
+            } else {
+                format!("{}@{app}", members[0])
+            };
+            if config.name_conflicts.contains(initial) || !config.initialized.insert(marker) {
                 continue;
             }
             seeded = true;
-            if !config
-                .bindings
-                .iter()
-                .any(|b| members.contains(&b.capability.as_str()))
-            {
+            if !config.bindings.iter().any(|b| {
+                members.contains(&b.capability.as_str())
+                    && (app.is_empty() || b.app.is_empty() || b.app == app)
+            }) {
                 config.bindings.extend(members.iter().map(|id| Binding {
                     capability: (*id).into(),
                     plugin: initial.into(),
-                    app: String::new(),
-                    instance: String::new(),
+                    app: app.into(),
+                    instance: instance.into(),
                 }));
             }
         }

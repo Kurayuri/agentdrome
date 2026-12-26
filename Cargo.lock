@@ -273,6 +273,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-routing"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-metrics",
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-sync"
 version = "0.2.0"
 dependencies = [
