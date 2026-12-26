@@ -94,6 +94,21 @@ pub fn validate_model(model: &str) -> Result<()> {
     Ok(())
 }
 
+/// Existing catalogs accept product-defined names (including version tags
+/// such as "demo@v1"). Pass a single literal value after the fixed flag.
+/// Interactive instance options keep the separate, stricter ID grammar.
+pub fn validate_provider_model(model: &str) -> Result<()> {
+    ensure!(
+        !model.trim().is_empty()
+            && model.len() <= 256
+            && !model.trim_start().starts_with('-')
+            && !model.trim_start().starts_with("sk-")
+            && !model.chars().any(char::is_control),
+        "原生供应商的模型名称不能用作启动参数"
+    );
+    Ok(())
+}
+
 /// Profile names are derived from durable IDs, never a directory returned by a plugin.
 pub fn account_dir(root: &std::path::Path, account: &str) -> PathBuf {
     root.join(format!("account-{:x}", Sha256::digest(account.as_bytes())))
