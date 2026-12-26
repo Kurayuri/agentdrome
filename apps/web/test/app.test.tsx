@@ -134,6 +134,44 @@ it('accepts a fragment token, erases it, and requires confirmation before applyi
   expect(sessionStorage.getItem(tokenKey)).toBeNull()
 })
 
+it('preserves prompt indentation and final newlines without revealing write-only multiline inputs', async () => {
+  const prompt = {
+    ...cap,
+    id: 'prompt.save',
+    title: '保存提示词',
+    effect: 'write' as const,
+    input_schema: {
+      required: ['body'],
+      properties: {
+        body: { type: 'string', format: 'multiline', title: '提示词正文', maxLength: 800 },
+        note: { type: 'string', title: '备注' },
+        private: { type: 'string', format: 'multiline', title: '私密字段', writeOnly: true, default: 'hidden' },
+      },
+    },
+  }
+  const plugin = { ...sample.plugins[0], manifest: { ...agent, capabilities: [prompt] } }
+  const events = mockApi({ ...sample, plugins: [plugin] })
+  const user = userEvent.setup()
+  sessionStorage.setItem(tokenKey, 'test-token')
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: '快速操作' }))
+  await user.click(screen.getByRole('button', { name: /保存提示词/ }))
+  const body = screen.getByLabelText(/提示词正文/) as HTMLTextAreaElement
+  expect(body.tagName).toBe('TEXTAREA')
+  expect(body.required).toBe(true)
+  expect(body.maxLength).toBe(800)
+  const hidden = screen.getByLabelText('私密字段') as HTMLInputElement
+  expect(hidden.type).toBe('password')
+  expect(hidden.value).toBe('')
+  const text = '  Heading\n\n    example\n'
+  await user.click(body)
+  await user.paste(text)
+  await user.type(screen.getByLabelText('备注'), '  note  ')
+  await user.click(screen.getByRole('button', { name: '预览操作' }))
+  await screen.findByText('确认目标')
+  expect(events.find((e) => e.body.capability === prompt.id)?.body.input).toEqual({ body: text, note: 'note' })
+})
+
 it('supports newly discovered fields without exposing private actions or replaying ambiguous writes', async () => {
   const events = mockApi(sample, true)
   const user = userEvent.setup()

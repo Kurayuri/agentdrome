@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Check, CircleCheck, LoaderCircle } from 'lucide-react'
 import { findAction, record, scope, type Option, type Reply, type Request, type Schema } from './contracts'
 import { ApiError } from './api'
-import { fieldName, readFields, safeResult, secret } from './fields'
+import { fieldName, multiline, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
 import { NativeLogin } from './NativeLogin'
@@ -79,6 +79,17 @@ function Field({
             </option>
           ))}
         </select>
+      ) : multiline(name, field) ? (
+        <textarea
+          name={name}
+          rows={8}
+          required={required}
+          minLength={field.minLength}
+          maxLength={field.maxLength}
+          autoComplete="off"
+          spellCheck={false}
+          defaultValue={String(value)}
+        />
       ) : field.type === 'object' || field.type === 'array' ? (
         <textarea
           name={name}
