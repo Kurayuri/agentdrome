@@ -2,6 +2,7 @@ mod diagnostics;
 mod management;
 mod release;
 mod suite;
+mod target;
 pub use suite::{Member, Suite};
 #[cfg(test)]
 mod tests;
@@ -537,6 +538,19 @@ impl Registry {
             ));
         }
         let group = self.group(&req.capability);
+        if req.app.is_empty()
+            && let Some(group) = group
+            && self
+                .target_owners
+                .keys()
+                .any(|(member, _)| *member == group.members[0])
+        {
+            // Disabling a protected owner must not make an unscoped call
+            // eligible for a previous owner or a different application's store.
+            return Err(bad(
+                "Specify the application for this protected target group",
+            ));
+        }
         let eligible = |p: &Plugin| {
             p.info.status == "ready"
                 && p.supports(req)

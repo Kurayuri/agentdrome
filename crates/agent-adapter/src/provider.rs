@@ -14,6 +14,14 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            uuid::Uuid::parse_str(&self.provider_id).is_ok() && self.revision > 0,
+            "供应商选择引用无效"
+        );
+        Ok(())
+    }
+
     pub(crate) fn read(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join("active.json");
         match fs::symlink_metadata(&path) {
@@ -101,16 +109,18 @@ impl Provider {
     }
 
     pub fn bind(&self, dir: &Path) -> Result<()> {
+        let dir = crate::managed::state(dir)?;
         let binding = Binding {
             provider_id: self.id.clone(),
             revision: self.revision,
         };
         atomic_json(&dir.join("active.json"), &binding)?;
-        ensure!(Binding::read(dir)? == Some(binding), "供应商选择已改变");
+        ensure!(Binding::read(&dir)? == Some(binding), "供应商选择已改变");
         Ok(())
     }
 
     pub fn unbind(dir: &Path) -> Result<()> {
+        let dir = crate::managed::state(dir)?;
         match fs::remove_file(dir.join("active.json")) {
             Ok(()) => fs::File::open(dir)?.sync_all()?,
             Err(e) if e.kind() == ErrorKind::NotFound => (),
@@ -126,7 +136,7 @@ impl Provider {
             call.instance == "default",
             "仅 default 实例支持清除受管 CLI 选择"
         );
-        let binding = Binding::read(ctx.data_dir())?;
+        let binding = Binding::read(&crate::managed::state(ctx.data_dir())?)?;
         let mut plan = json!({"app":call.app,"scope":"managed_cli","status":"preview"});
         let action = if let Some(previous) = &binding {
             plan["provider_id"] = json!(previous.provider_id);
@@ -163,7 +173,7 @@ impl Provider {
     /// Revalidate a persisted reference before local launch. Do not silently fall
     /// back to the user's default credentials if a binding was revoked.
     pub fn active(ctx: &mut Context, app: &str) -> Result<Option<Self>> {
-        let Some(binding) = Binding::read(ctx.data_dir())? else {
+        let Some(binding) = Binding::read(&crate::managed::state(ctx.data_dir())?)? else {
             return Ok(None);
         };
         let provider = Self::lookup(ctx, app, &binding.provider_id)?;

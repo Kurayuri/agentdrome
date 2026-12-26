@@ -1,12 +1,3 @@
-#[cfg(target_os = "linux")]
-mod linux;
-
-#[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
-    linux::run()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn main() -> anyhow::Result<()> {
-    agentdrome_agent_adapter::unavailable::serve("codex", "codex", "Codex", "daemon")
+    agentdrome_codex::run(false)
 }

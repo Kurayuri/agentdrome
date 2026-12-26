@@ -94,6 +94,9 @@ impl Verification {
 }
 
 pub struct Transfer<'a> {
+    /// For a protected target, move its entire single-application store.
+    /// None keeps the existing global transfer semantics.
+    pub app: Option<&'a str>,
     pub from: &'a str,
     pub to: &'a str,
     pub export: &'a str,
@@ -116,7 +119,7 @@ impl Core {
         if op.from == op.to
             || src.info.status != "ready"
             || dst.info.status == "failed"
-            || dst.info.enabled
+            || op.app.is_none() && dst.info.enabled
         {
             return Err(bad(
                 "Select an active source and a distinct disabled destination",
@@ -126,7 +129,11 @@ impl Core {
         let covers = |previous: &[String], next: &[String]| {
             next.is_empty() || !previous.is_empty() && previous.iter().all(|v| next.contains(v))
         };
-        if !registry.owns_group(op.from, &all)
+        let draft = op
+            .app
+            .map(|app| registry.target_transfer(&op, app))
+            .transpose()?;
+        if draft.is_none() && !registry.owns_group(op.from, &all)
             || !covers(&src.info.manifest.apps, &dst.info.manifest.apps)
             || !covers(&src.info.manifest.instances, &dst.info.manifest.instances)
         {
@@ -143,7 +150,9 @@ impl Core {
             {
                 return Err(bad("Destination does not implement the same contract"));
             }
-            registry.validate_transfer_route(src, dst, id)?;
+            if draft.is_none() {
+                registry.validate_transfer_route(src, dst, id)?;
+            }
         }
         for endpoint in [src, dst] {
             let export = endpoint.capability(op.export)?;
@@ -164,7 +173,8 @@ impl Core {
         let executor = self.executor(&registry);
         let read = |cursor: Value| {
             self.prepare(
-                &Invoke::new(op.export, json!({"cursor":cursor,"limit":PAGE_LIMIT})),
+                &Invoke::new(op.export, json!({"cursor":cursor,"limit":PAGE_LIMIT}))
+                    .app(op.app.unwrap_or_default()),
                 &self.node.id,
                 Phase::Query,
                 None,
@@ -177,13 +187,14 @@ impl Core {
         let mut before = Verification::new(&existing)?;
         source.accept(&first)?;
         before.accept(&existing)?;
+        let target_proof = op.app.map(|_| plan::target_proof(&first)).transpose()?;
         let displaced = before.total;
         let unavailable = src
             .info
             .manifest
             .capabilities
             .iter()
-            .filter(|c| dst.info.manifest.find(&c.id).is_none())
+            .filter(|c| draft.is_none() && dst.info.manifest.find(&c.id).is_none())
             .map(|c| &c.id)
             .collect::<Vec<_>>();
         let absent: Vec<_> = op
@@ -195,9 +206,16 @@ impl Core {
                     || !dst.info.manifest.requires.iter().any(|g| g == id)
             })
             .collect();
-        let summary = json!({"from":op.from,"to":op.to,"records":source.total,"destination_records":displaced,
+        let mut summary = json!({"from":op.from,"to":op.to,"records":source.total,"destination_records":displaced,
             "overwrite_required":displaced>0,"unavailable_after_switch":unavailable,
             "missing_grants":registry.missing_grants(dst),"missing_required_grants":absent});
+        if let (Some(app), Some(next)) = (op.app, &draft) {
+            summary["app"] = json!(app);
+            summary["all_instances"] = json!(true);
+            summary["source_stays_enabled"] = json!(next.plugin(op.from)?.info.enabled);
+            summary["source_executable"] = json!(registry.installed_digest(op.from));
+            summary["destination_executable"] = json!(registry.installed_digest(op.to));
+        }
         let summary = plan::review(
             &op,
             summary,
@@ -222,7 +240,8 @@ impl Core {
         }
         let mut page = first;
         loop {
-            let request = Invoke::new(op.restore, json!({"page":page}));
+            let request =
+                Invoke::new(op.restore, json!({"page":page})).app(op.app.unwrap_or_default());
             let write = self.prepare(&request, &self.node.id, Phase::Apply, None);
             let ack = executor.call(dst, &write, None).await?;
             source.confirm(&ack)?;
@@ -235,6 +254,12 @@ impl Core {
         let mut cursor = Value::Null;
         loop {
             let mut check = executor.call(dst, &read(cursor), None).await?;
+            if destination.received == 0
+                && let Some(expected) = &target_proof
+                && &plan::target_proof(&check)? != expected
+            {
+                return Err(bad("Target compatibility changed during transfer"));
+            }
             destination.accept(&check)?;
             if destination.complete() {
                 break;
@@ -252,10 +277,14 @@ impl Core {
             if current.generation != registry.generation {
                 return Err(bad("Plugin bindings changed during transfer"));
             }
-            current.cutover(&self.store, op.from, op.to, &all)?;
+            if let Some(draft) = draft {
+                current.publish_binding(&self.store, draft)?;
+            } else {
+                current.cutover(&self.store, op.from, op.to, &all)?;
+            }
         }
         self.log(
-            &Invoke::new("plugin.replace", Value::Null),
+            &Invoke::new("plugin.replace", Value::Null).app(op.app.unwrap_or_default()),
             op.to,
             "ok",
             op.from,

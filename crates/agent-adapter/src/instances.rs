@@ -52,7 +52,7 @@ struct Edit {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Instance {
+pub(crate) struct Instance {
     id: Uuid,
     name: String,
     revision: u64,
@@ -61,6 +61,28 @@ struct Instance {
 }
 
 impl Instance {
+    pub(crate) fn validate_reference(
+        &self,
+        ctx: &Context,
+        app: &str,
+        accounts: &[Value],
+    ) -> Result<()> {
+        let id = self.account_id.to_string();
+        let metadata = accounts
+            .iter()
+            .find(|a| a["id"] == id)
+            .context("受管实例缺少本机账号")?;
+        Native::from_metadata(ctx, app, &id, metadata)?;
+        self.settings.validate(app)?;
+        ensure!(
+            !self.name.trim().is_empty()
+                && self.name.chars().count() <= 128
+                && !self.name.chars().any(char::is_control),
+            "受管实例名称无效"
+        );
+        Ok(())
+    }
+
     fn public(&self) -> Value {
         json!({"id":self.id,"name":self.name,"account_id":self.account_id,"revision":self.revision,
             "project":self.settings.project.as_ref().map(|p|&p.path),"args":self.settings.args})
@@ -70,7 +92,7 @@ impl Instance {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<Instance>> {
+pub(crate) fn read(path: &Path) -> Result<Vec<Instance>> {
     if !path.try_exists()? {
         ensure!(!path.is_symlink(), "实例配置不可使用符号链接");
         return Ok(Vec::new());
@@ -136,7 +158,7 @@ fn launch(ctx: &mut Context, call: &Call, instances: &[Instance]) -> Result<Valu
     let mut spec = profile.launch();
     spec["instance_id"] = json!(id);
     spec["settings"] = json!(selected.settings);
-    transcripts::launch(ctx.data_dir(), spec, None)
+    transcripts::launch(ctx, &call.app, spec, None)
 }
 
 fn effects(call: &Call) -> Value {
@@ -154,7 +176,7 @@ fn effects(call: &Call) -> Value {
 /// launch request and a configuration write.
 pub fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     local(call)?;
-    let path = ctx.data_dir().join("instances.json");
+    let path = crate::managed::state(ctx.data_dir())?.join("instances.json");
     let mut instances = read(&path)?;
     let mut plan = effects(call);
     let mut saved = None;

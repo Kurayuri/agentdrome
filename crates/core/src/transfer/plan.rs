@@ -40,6 +40,17 @@ fn read(page: &Value) -> Outcome<Requirements> {
     Ok(req)
 }
 
+/// Some stores refer to data that must stay in place. In addition to
+/// comparing all rows, require the destination to independently reproduce the
+/// same compatibility claims (e.g. a directory identity) after publication.
+pub(super) fn target_proof(first: &Value) -> Outcome<BTreeSet<String>> {
+    let proof = read(first)?.required;
+    if proof.is_empty() {
+        return Err(bad("Missing protected target compatibility requirements"));
+    }
+    Ok(proof)
+}
+
 pub(super) fn review(
     op: &Transfer<'_>,
     mut summary: Value,
@@ -101,6 +112,7 @@ mod tests {
     #[test]
     fn compatibility_and_snapshot_are_checked_before_restore() {
         let mut op = Transfer {
+            app: None,
             from: "one",
             to: "two",
             export: "export",

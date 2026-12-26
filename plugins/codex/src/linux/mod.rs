@@ -5,19 +5,19 @@ mod provider;
 mod quota;
 mod rpc;
 
-use agentdrome_agent_adapter::{manifest, runtime::Runtime};
+use agentdrome_agent_adapter::{managed, manifest, runtime::Runtime};
 use agentdrome_plugin_sdk::{Call, Context, Phase, serve};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub(super) fn run() -> Result<()> {
+pub(super) fn run(standalone: bool) -> Result<()> {
     serve(
-        manifest(
+        managed::capabilities(manifest(
             "codex",
             "codex",
             "Codex",
             "Responses 更新新会话的默认路由。原生账号仅配置 agentdrome launch codex 的独立 CLI，普通交互启动时指定所选模型。",
-        ).capability(diagnostics::align::capability()),
+        ).capability(diagnostics::align::capability()), standalone),
         handle,
     )
 }
@@ -27,6 +27,16 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         call.app == "codex" && matches!(call.instance.as_str(), "default" | "desktop"),
         "invalid Codex target"
     );
+    if call.capability.starts_with("managed.") {
+        return managed::handle(
+            ctx,
+            call,
+            managed::Rules {
+                patch: provider::validate_patch,
+                ..Default::default()
+            },
+        );
+    }
     if call.capability == "runtime.diagnostics" {
         return diagnostics::check(call);
     }
@@ -60,7 +70,8 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             "account.status" => profile.status(call, account::check_profile),
             "quota.native" => quota::query(call, Some(profile.home()))?,
             "runtime.launch" => agentdrome_agent_adapter::transcripts::launch(
-                ctx.data_dir(),
+                ctx,
+                &call.app,
                 profile.launch(),
                 None,
             )?,
@@ -68,9 +79,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         });
     }
     match call.capability.as_str() {
-        "runtime.transcripts" => {
-            agentdrome_agent_adapter::transcripts::list(ctx.data_dir(), "codex")
-        }
+        "runtime.transcripts" => agentdrome_agent_adapter::transcripts::list(ctx, "codex"),
         "runtime.launch" => provider::launch(ctx),
         "account.status" if call.input["quota"] == true => Ok(quota::inspect(call, None)),
         "account.status" => account::status(&call.instance),

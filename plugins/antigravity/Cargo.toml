@@ -1,5 +1,6 @@
 [package]
 name = "agentdrome-antigravity"
+default-run = "agentdrome-antigravity"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
