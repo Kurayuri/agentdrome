@@ -131,6 +131,10 @@ class Diagnostics(unittest.TestCase):
         report = self.report("--inspect-state")
         if SYSTEM == "windows":
             self.assert_windows_inspection(report)
+        elif SYSTEM == "macos":
+            self.assertEqual(report["inspection"], {"status": "owner_mode_match_acl_unverified",
+                                                    "acl_checked": False})
+            self.assertEqual(report["status"], "blocked")
         else:
             self.assertEqual(report["inspection"], {"status": "owner_mode_match", "acl_checked": False})
             self.assertEqual(report["status"], "candidate")
@@ -158,6 +162,36 @@ class Diagnostics(unittest.TestCase):
         self.env["AGENTDROME_HOME"] = str(state)
         self.assertEqual(self.report("--inspect-state"), explicit)
         self.assertEqual(list(state.iterdir()), [])
+
+    @unittest.skipUnless(SYSTEM == "macos", "macOS explicit ancestor diagnostics")
+    def test_macos_shared_ancestors_do_not_override_legacy_or_default_selection(self):
+        default = self.root / "Library/Application Support/Agentdrome"
+        default.mkdir(parents=True, mode=0o700)
+        initial = self.report("--inspect-state")
+        self.assertEqual(initial["status"], "blocked")
+        self.assertEqual(initial["inspection"], {
+            "status": "owner_mode_match_acl_unverified", "acl_checked": False})
+
+        shared = self.root / "shared"
+        shared.mkdir(mode=0o700)
+        private = shared / "selected"
+        private.mkdir(mode=0o700)
+        self.env["XDG_STATE_HOME"] = str(shared)
+        old = shared / "agentdrome"
+        for mode in (0o770, 0o702):
+            shared.chmod(mode)
+            for path in (private, old):
+                report = self.report("--inspect-state", "--home", path)
+                self.assertEqual(report["status"], "blocked")
+                self.assertEqual(report["inspection"], {
+                    "status": "ancestor_mode_mismatch", "acl_checked": False})
+            self.assertEqual(shared.stat().st_mode & 0o777, mode)
+            self.assertEqual(self.report("--inspect-state"), initial)
+            self.assertFalse(old.exists())
+        old.mkdir(mode=0o700)
+        self.assertIn("--home", self.report("--inspect-state")["message"])
+        self.assertEqual(list(private.iterdir()), [])
+        self.assertEqual(list(default.iterdir()), [])
 
     @unittest.skipIf(SYSTEM == "windows", "creating symlinks may require privileges")
     def test_inspection_stops_at_links_including_dangling_ancestors(self):

@@ -104,7 +104,10 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 | 检查结果 | 含义 |
 | --- | --- |
 | `missing` | 发现缺失组件，未测试能否创建 |
-| `owner_mode_match` | Linux 或 macOS 的末级目录归当前有效用户所有，权限位为 0700 |
+| `owner_mode_match` | Linux 的末级目录归当前有效用户所有，权限位为 0700 |
+| `owner_mode_match_acl_unverified` | macOS 的末级目录归当前有效用户所有，权限位为 0700，扩展 ACL 未核实，仍为 `blocked` |
+| `ancestor_owner_mismatch` | macOS 指定路径的祖先目录归当前有效用户和 root 以外的用户所有 |
+| `ancestor_mode_mismatch` | macOS 指定路径的祖先目录设有组写入位或其他用户写入位 |
 | `owner_match_dacl_unrestricted` | Windows 末级目录属主匹配，缺少 DACL 或 DACL 指针为 NULL，DACL 未限制访问 |
 | `owner_match_dacl_empty` | 属主匹配，DACL 存在且条目数为零，没有通过它授予任何权限 |
 | `owner_match_dacl_other_grant` | 属主匹配，普通允许条目中有受托方超出当前用户和 SYSTEM 范围，可能包含管理员组 |
@@ -118,3 +121,11 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 上述四种 `owner_match_dacl_*` 结果的 `acl_checked` 为 `true`，表示完成了末级目录的 DACL 分类。[NULL DACL 与空 DACL 的含义不同](https://learn.microsoft.com/en-us/windows/win32/secauthz/null-dacls-and-empty-dacls)。程序只识别适用于该目录的普通允许条目，不展开组成员，不检查祖先目录或子项的 DACL，也不推断将来的继承结果或任何账户的实际有效权限。
 
 只有 `missing` 和 `owner_mode_match` 保留 `candidate`，其余返回 `blocked`。逐级采样无法保证目录在检查期间保持不变，也不能仅凭 Unix 路径判断底层是否挂载了网络文件系统。请使用已知的本机目录。检查结果只用于排查，不授予权限，也不改变 `host` 或启动条件。
+
+### macOS 的目录元数据
+
+`--inspect-state` 配合 `--home` 或 `AGENTDROME_HOME` 显式选择路径时，从根目录下的第一个名称起逐级检查。祖先目录可由 root 或当前有效用户持有。只要组或其他用户的写入位已设置，检查就停在该处，即使设置了粘滞位也一样。这样能在访问下一级之前报告共享目录，目标尚未创建时也会生效。默认目录选择和旧状态探测仍按原有规则处理。
+
+无论显式选择还是使用默认位置，只要发现末级目录，都要单独核对它的属主和权限位。macOS 不读取扩展 ACL，始终返回 `acl_checked: false`，即使权限位为 0700 也无法确认访问范围。遇到链接会停止，无法读取元数据时返回 `inaccessible`。检查不会枚举子目录或修改权限。
+
+在 macOS 上运行 `scripts/check-platforms smoke` 时，请将 `TMPDIR` 指向祖先目录也符合上述条件的本机临时目录。合成用例覆盖共享祖先、链接和权限位。仍需在 macOS 实机上复核带扩展 ACL 的目录。
