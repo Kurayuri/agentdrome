@@ -1,0 +1,76 @@
+# 平台诊断与跨目标验收
+
+节点服务目前只在 Linux 启用。Windows 和 macOS 构建可运行本机目录诊断、帮助和版本查询。尚未在这两个系统验收节点启停、登录、配额、日志采集和断线恢复，不能用它们接管现有节点。
+
+## 核对数据目录
+
+```sh
+agentdrome platform --json
+agentdrome platform --home "/absolute/path/to/state" --json
+```
+
+该命令仅处理本机，拒绝 `--node`。输出含操作系统、处理器架构、`compiled` 后端清单、`host` 状态和 `state` 目录选择。`compiled` 表示构建时包含相关实现，无法证明系统服务管理器已安装、客户端已登录或凭据可用。Linux 的 `private_credential_file` 表示私有密钥文件路径，当前各平台均未提供系统钥匙串后端。
+
+`--home` 优先于 `AGENTDROME_HOME`，二者均优先于默认目录。路径只在本机终端显示，可能包含用户名。诊断不创建目录、不打开节点数据库、不获取主机锁、不连接服务、不运行插件。
+
+| 系统 | 无显式覆盖时的候选目录 |
+| --- | --- |
+| Linux | 绝对路径 `$XDG_STATE_HOME/agentdrome`，否则沿用 `$HOME/.local/state/agentdrome` |
+| Windows | `%LOCALAPPDATA%\Agentdrome`，不选漫游目录 |
+| macOS | `$HOME/Library/Application Support/Agentdrome` |
+
+Windows 和 macOS 在给出默认目录前，检查旧的 XDG 和 `HOME/.local/state/agentdrome` 位置。Windows 同时检查 `USERPROFILE` 下的旧位置。遇到已有目录、文件、悬空链接或无法确认的旧位置，`state.status` 为 `blocked`，请保留原文件，用 `--home` 明确核对所选目录。Windows 的默认目录及旧目录检查不接受 UNC、设备路径和驱动器相对路径。`candidate` 仅说明计算出了路径，不验证所有权、权限或迁移兼容性。程序不会合并、移动或覆盖旧目录。
+
+Windows 和 macOS 的 `host` 为 `unsupported_platform`。即使显式指定 `--home`，需要节点私有状态的命令也会在初始化或连接前失败。这一限制保护节点身份、私有令牌和持久授权。默认分发不装配 Codex、AGY 或会话阅读器。单独检查 Codex 与 AGY 程序时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。阅读器拒绝发布读写能力或请求会话内容权限。
+
+## 分开记录构建与运行
+
+从仓库或独立源码包根目录运行。需要 Python 3.10 以上、与工作区兼容的 Rust、已缓存的锁文件依赖及所选目标标准库。工作区完整检查还依赖能编译目标 C 代码的工具链。脚本使用 `--offline --locked`，不会安装编译器、下载 SDK 或执行交叉生成的二进制文件。
+
+```sh
+python3 -B scripts/check-platforms graph
+python3 -B scripts/check-platforms check --target x86_64-pc-windows-msvc
+python3 -B scripts/check-platforms build --target aarch64-apple-darwin --libraries
+python3 -B scripts/check-platforms build --target x86_64-pc-windows-gnu
+```
+
+- `graph` 默认解析 Windows MSVC x64 和 macOS ARM64 的依赖图，检查平台库的直接依赖和非 Linux 适配器的隔离。该阶段不编译目标代码。
+- `check` 执行指定目标的 `cargo check --workspace --all-targets`，覆盖测试代码的类型检查。`--rust-only` 限定无目标 C 工具链也能检查的子集，结果会显示受限范围。
+- `build` 先检查，再链接全部二进制并核对每个 Cargo 产物的 PE32+ 或 Mach-O 文件头及处理器类型。`--libraries` 只构建并核实工作区 Rust 库。`--rust-only` 也只构建所选包的库。
+- `smoke` 需要在对应真实系统上明确传入可信的本机程序。它使用临时目录和合成环境，核对目录优先级、旧目录冲突、命令拒绝、原生适配器声明和文件未被改写。Linux 跳过两个仅适用于非 Linux 的用例。此步骤不会登录客户端或采集真实数据。
+
+本轮在 Linux 隔离环境中用 Rust 1.97.1 验证了以下范围。Windows GNU 使用 MinGW 和 Rust 随附的 LLD。MSVC 目标使用 Clang 的 MSVC 目标与 Windows 兼容头文件，macOS 目标使用 Zig 的 Darwin 头文件。Zig 0.15.2 的归档按[官方索引](https://ziglang.org/download/index.json)核对摘要。兼容头文件不能替代原厂 SDK 的最终验收。
+
+| 目标 | 已验证 | 仍需验证 |
+| --- | --- | --- |
+| `x86_64-pc-windows-gnu` | 全工作区检查、二进制链接与 PE32+ x64 文件头 | Windows 本机运行及原生依赖 |
+| `x86_64-pc-windows-msvc` | 全工作区检查与 Rust 库编译 | 具备 `kernel32.lib` 等库的 Windows SDK、Visual Studio 链接和本机运行 |
+| `aarch64-apple-darwin` | 全工作区检查与 Rust 库编译 | 包含 `libiconv` 和系统框架的完整 macOS SDK、链接和本机运行 |
+
+## 实机验收路径
+
+在独立系统用户和测试目录中使用目标系统的原生编译器、SDK 和相同架构的 Python。Windows x64 的开发者终端可执行以下命令。
+
+```powershell
+py -3 -B scripts/check-platforms build --target x86_64-pc-windows-msvc
+cargo test --locked --offline --target x86_64-pc-windows-msvc -p agentdrome-platform -p agentdrome-agent-adapter
+py -3 -B scripts/check-platforms smoke --bin .\target\x86_64-pc-windows-msvc\debug\agentdrome.exe
+```
+
+在 Apple Silicon 上执行以下命令。Intel Mac 改用 `x86_64-apple-darwin`。
+
+```sh
+python3 -B scripts/check-platforms build --target aarch64-apple-darwin
+cargo test --locked --offline --target aarch64-apple-darwin -p agentdrome-platform -p agentdrome-agent-adapter
+python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug/agentdrome
+```
+
+后续每个平台开放节点功能前，分别保留系统版本、架构、应用版本、构建摘要和以下用例结果。记录中去掉账号、目录、令牌和原始对话。
+
+| 验收项 | 实机需证明的行为 |
+| --- | --- |
+| 私有状态与凭据 | Windows 核实用户 SID、目录 ACL 和重解析点，macOS 核实所属用户、权限和链接。系统凭据后端可用、拒绝访问和锁定时均有明确结果，无明文后备。 |
+| 进程、IPC 和服务 | 分离测试用户与其他用户的同名进程，检查通信对端和实例归属。启停、重复启动、进程退出、重启和卸载只影响目标实例。 |
+| 登录和额度 | 独立测试账号完成登录、到期与退出。核对原生身份、额度范围、旧观测和失败原因。未授权时不得发起模型请求。 |
+| 日志与断线恢复 | 用合成会话覆盖日志滚动、采集中断、离线重启、再上线和重复投递。按稳定 ID 核对记录与金额。 |
+| 迁移和升级 | 旧目录与新目录同时存在时要求明确选择。停机备份、失败回滚和服务更新均在副本中演练，核实保留身份、插件授权和账本。 |

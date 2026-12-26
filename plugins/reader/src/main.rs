@@ -1,4 +1,5 @@
 //! Local reader for the conversational text in Codex rollouts.
+#[cfg(target_os = "linux")]
 mod manifest;
 
 #[cfg(target_os = "linux")]
@@ -14,12 +15,13 @@ mod store;
 #[cfg(all(target_os = "linux", test))]
 mod tests;
 
+#[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
-    #[cfg(target_os = "linux")]
-    let handler = library::handle;
-    #[cfg(not(target_os = "linux"))]
-    let handler = |_: &mut agentdrome_plugin_sdk::Context, _: &agentdrome_plugin_sdk::Call| {
-        anyhow::bail!("会话阅读器当前仅支持 Linux")
-    };
-    agentdrome_plugin_sdk::serve(manifest::reader(), handler)
+    agentdrome_plugin_sdk::serve(manifest::reader(), library::handle)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> anyhow::Result<()> {
+    // Never advertise session-content or a write capability without its backend.
+    anyhow::bail!("unsupported_platform: 会话阅读器当前仅支持 Linux")
 }
