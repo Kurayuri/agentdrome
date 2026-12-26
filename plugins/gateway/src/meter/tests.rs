@@ -1,6 +1,8 @@
 use super::*;
 use frames::LIMIT;
 
+mod wires;
+
 fn meter(protocol: &str, path: &str, request: &Value) -> Meter {
     Meter::new(
         protocol,

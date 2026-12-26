@@ -38,7 +38,7 @@ fn manifest(id: &str) -> Manifest {
             .input(json!({"type":"object","required":["record"],"additionalProperties":false,
                 "properties":{"record":{"type":"object"}}}))
             .output(json!({"type":"object","required":["status","inserted","updated","duplicates","conflicts"]})))
-        .capability(Capability::new("telemetry.flush","重试中心网关入账",Effect::Write)
+        .capability(Capability::new("telemetry.flush","重试网关入账",Effect::Write)
             .visibility(Visibility::Private).resource("sync")
             .input(json!({"type":"object","additionalProperties":false}))
             .output(json!({"type":"object","required":["status","attempted","delivered","pending"]})))

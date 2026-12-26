@@ -32,7 +32,7 @@ pub fn destinations(dir: &Path, call: &Call) -> Result<Value> {
         }
     }
     let path = dir.join("gateway.db");
-    if call.role == Role::Hub
+    if (call.role == Role::Hub || call.node == call.local_node)
         && let Some(db) = reader(&path)?
     {
         let mut stmt =
@@ -42,7 +42,12 @@ pub fn destinations(dir: &Path, call: &Call) -> Result<Value> {
         })? {
             let (product, retry) = row?;
             if retry {
-                targets.push(json!({"kind":"gateway","app":product,"lane":"usage"}));
+                let kind = if call.role == Role::Hub {
+                    "gateway"
+                } else {
+                    "local_gateway"
+                };
+                targets.push(json!({"kind":kind,"app":product,"lane":"usage"}));
             }
             apps.insert(product);
         }

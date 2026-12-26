@@ -216,7 +216,7 @@ pub async fn forward(
         json!({"app":binding.app,"input":{"provider_id":id,
         "revision":binding.upstream_revision,"path":path,"method":method.as_str(),"sse":sse,"body":STANDARD.encode(body)}}),
     );
-    let (tx, mut rx) = mpsc::channel::<Value>(8);
+    let (tx, rx) = mpsc::channel::<Value>(8);
     let network = app.network.clone();
     tokio::spawn(async move {
         tokio::select! {
@@ -226,6 +226,10 @@ pub async fn forward(
             }
         }
     });
+    respond(rx).await
+}
+
+pub(super) async fn respond(mut rx: mpsc::Receiver<Value>) -> Response {
     let Some(head) = rx.recv().await else {
         return StatusCode::BAD_GATEWAY.into_response();
     };

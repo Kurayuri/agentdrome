@@ -1,8 +1,11 @@
-//! The only mode supported here is direct forwarding with a hub-held API key.
-//! No request replay, session translation, or implicit provider fallback.
+//! Submit one request. Hub assignments and local proxy routes use separate
+//! capabilities. Neither accepts a client-supplied destination or credential.
 mod meter;
+mod protocol;
 mod response;
-use agentdrome_plugin_sdk::{Call, Capability, Context, Effect, Manifest, Role, Visibility, serve};
+use agentdrome_plugin_sdk::{
+    Call, Capability, Context, Effect, Manifest, Phase, Role, Visibility, serve,
+};
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Client;
@@ -15,106 +18,174 @@ use std::time::Duration;
 struct Request {
     provider_id: String,
     revision: u64,
+    generation: Option<String>,
     method: String,
     path: String,
     sse: bool,
     body: String,
 }
 
-fn target(app: &str, method: &str, path: &str) -> Result<&'static str> {
-    let allowed = match app {
-        "codex" => match (method, path) {
-            ("POST", "v1/responses" | "v1/responses/compact") | ("GET", "v1/models") => {
-                Some("responses")
-            }
-            _ => None,
-        },
-        "agy" => {
-            let permitted = (method == "GET" && matches!(path, "v1beta/models" | "v1/models"))
-                || (method == "POST"
-                    && path.split_once("/models/").is_some_and(|(version, item)| {
-                        matches!(version, "v1" | "v1beta")
-                            && item.split_once(':').is_some_and(|(model, action)| {
-                                !model.is_empty()
-                                    && !model.contains("..")
-                                    && model
-                                        .bytes()
-                                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                                    && matches!(
-                                        action,
-                                        "generateContent" | "streamGenerateContent" | "countTokens"
-                                    )
-                            })
-                    }));
-            permitted.then_some("gemini")
-        }
-        _ => None,
-    };
-    allowed.context("unsupported gateway endpoint")
-}
 fn main() -> Result<()> {
-    serve(
-        Manifest::new(
-            "gateway",
-            "中心转发",
-            "按节点授权的 Responses 和 Gemini API 转发",
-        )
-        .requires("provider.resolve")
-        .permission("network")
-        .capability(
-            Capability::new("gateway.forward", "转发请求", Effect::Write)
-                .visibility(Visibility::Private),
-        ),
-        handle,
+    let mut manifest = Manifest::new(
+        "gateway",
+        "模型转发",
+        "保留中心固定转发。本机代理需单独启用，按协议选择处理请求正文的实现。",
     )
-}
-fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
-    ensure!(
-        call.role == Role::Hub && call.capability == "gateway.forward",
-        "requires a hub"
+    .requires("provider.resolve")
+    .requires("proxy.resolve")
+    .permission("network")
+    .permission("model-content")
+    .capability(
+        Capability::new("gateway.forward", "中心固定转发", Effect::Write)
+            .visibility(Visibility::Private),
     );
+    for (wire, title) in [
+        ("responses", "Responses"),
+        ("gemini", "Gemini"),
+        ("chat", "Chat Completions"),
+        ("anthropic", "Anthropic Messages"),
+    ] {
+        manifest = manifest.capability(
+            Capability::new(
+                format!("gateway.local.{wire}"),
+                format!("本机转发 {title}"),
+                Effect::Write,
+            )
+            .description("接收完整请求和响应，仅用于本机已确认的供应商。")
+            .visibility(Visibility::Private),
+        );
+    }
+    serve(manifest, handle)
+}
+
+fn wire(call: &Call, req: &Request) -> Result<&'static str> {
+    ensure!(
+        call.phase == Phase::Apply,
+        "forwarding requires a private stream"
+    );
+    if call.capability == "gateway.forward" {
+        ensure!(
+            call.role == Role::Hub && req.generation.is_none(),
+            "requires a hub"
+        );
+        return match call.app.as_str() {
+            "codex" => Ok("responses"),
+            "agy" => Ok("gemini"),
+            _ => anyhow::bail!("unknown relay application"),
+        };
+    }
+    ensure!(
+        !call.node.is_empty()
+            && call.node == call.local_node
+            && call.instance == "default"
+            && req.generation.is_some(),
+        "local proxy requires a local lease"
+    );
+    match (call.app.as_str(), call.capability.as_str()) {
+        ("codex", "gateway.local.responses") => Ok("responses"),
+        ("codex", "gateway.local.chat") => Ok("chat"),
+        ("codex", "gateway.local.anthropic") => Ok("anthropic"),
+        ("agy", "gateway.local.gemini") => Ok("gemini"),
+        _ => anyhow::bail!("unsupported local protocol"),
+    }
+}
+
+// Reject duplicate model selectors. A JSON object decoded into a Value would
+// otherwise lose duplicates while the unmodified wire bytes retained them.
+#[derive(Deserialize)]
+struct Selectors {
+    #[serde(rename = "model")]
+    _model: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "generateContentRequest")]
+    _nested: Option<NestedSelector>,
+}
+
+#[derive(Deserialize)]
+struct NestedSelector {
+    #[serde(rename = "model")]
+    _model: Option<serde::de::IgnoredAny>,
+}
+
+fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     let req: Request =
         serde_json::from_value(call.input.clone()).context("invalid relay request")?;
-    let protocol = target(&call.app, &req.method, &req.path)?;
-    let metadata = ctx.call(
-        "provider.resolve",
-        json!({"id":req.provider_id,"revision":req.revision,"gateway":true}),
-    )?;
+    let wire = wire(call, &req)?;
+    // Legacy relays sometimes set the SSE hint on a Responses request. It
+    // only affects URL construction on Gemini.
+    let sse = req.sse && (req.generation.is_some() || wire == "gemini");
+    protocol::check(wire, &req.method, &req.path, sse)?;
+    let body = STANDARD
+        .decode(&req.body)
+        .context("invalid request encoding")?;
+    ensure!(body.len() <= 4 * 1024 * 1024, "oversize request");
+    let payload = if req.method == "POST" {
+        let payload: Value = serde_json::from_slice(&body).context("invalid JSON payload")?;
+        ensure!(payload.is_object(), "invalid JSON payload");
+        Some(payload)
+    } else {
+        ensure!(body.is_empty(), "unexpected GET body");
+        None
+    };
+    let mut access = json!({"id":req.provider_id,"revision":req.revision});
+    let local = if let Some(generation) = &req.generation {
+        let route = ctx.call("proxy.resolve", json!({"generation":generation}))?;
+        ensure!(
+            route["provider_id"] == req.provider_id
+                && route["provider_revision"] == req.revision
+                && route["protocol"] == wire
+                && route["generation"] == *generation,
+            "local proxy changed"
+        );
+        if let Some(payload) = &payload {
+            serde_json::from_slice::<Selectors>(&body).context("ambiguous request selectors")?;
+            protocol::check_model(
+                wire,
+                &req.path,
+                payload,
+                route["model"].as_str().context("no model")?,
+            )?;
+        }
+        access["proxy"] = route;
+        true
+    } else {
+        access["gateway"] = json!(true);
+        false
+    };
+    let metadata = ctx.call("provider.resolve", access.clone())?;
     ensure!(
-        metadata["protocol"] == protocol
+        metadata["protocol"] == wire
             && metadata["app"] == call.app
             && metadata["id"] == req.provider_id
             && metadata["revision"] == req.revision,
         "unverified provider"
     );
+    if local {
+        let route = &access["proxy"];
+        ensure!(
+            metadata["custody"] == "local"
+                && metadata["assigned"] == false
+                && metadata["base_url"] == route["base_url"]
+                && metadata["model"] == route["model"]
+                && metadata["account_id"] == route["account_id"]
+                && metadata["account_revision"] == route["account_revision"],
+            "local provider changed"
+        );
+    }
     let secret = metadata["api_key"]
         .as_str()
         .context("missing authorization")?;
     let base = metadata["base_url"]
         .as_str()
         .context("missing upstream URL")?;
-    let rest = if protocol == "responses" {
-        req.path.strip_prefix("v1/").unwrap_or(&req.path)
-    } else {
-        &req.path
-    };
-    let mut url = url::Url::parse(&format!("{}/{rest}", base.trim_end_matches('/')))?;
-    if req.sse && protocol == "gemini" {
-        url.set_query(Some("alt=sse"))
-    }
-    let client = Client::builder()
+    let url = protocol::url(wire, base, &req.path, sse)?;
+    let builder = Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(570))
         .retry(reqwest::retry::never())
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+        .redirect(reqwest::redirect::Policy::none());
+    let client = if local { builder.no_proxy() } else { builder }.build()?;
     let mut meter = None;
-    let mut upstream = if req.method == "POST" {
-        let body = STANDARD
-            .decode(&req.body)
-            .context("invalid request encoding")?;
-        let payload: Value = serde_json::from_slice(&body).context("invalid JSON payload")?;
-        ensure!(payload.is_object(), "invalid JSON payload");
+    let upstream = if let Some(payload) = payload {
         if !req.path.ends_with(":countTokens") {
             let target = meter::Target {
                 provider: &req.provider_id,
@@ -123,7 +194,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                     .context("missing account reference")?,
                 revision: req.revision,
             };
-            meter = Some(meter::Meter::new(protocol, &req.path, &payload, target));
+            meter = Some(meter::Meter::new(wire, &req.path, &payload, target));
         }
         client
             .post(url)
@@ -132,11 +203,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     } else {
         client.get(url)
     };
-    upstream = if protocol == "responses" {
-        upstream.bearer_auth(secret)
-    } else {
-        upstream.header("x-goog-api-key", secret)
-    };
+    let upstream = protocol::authorize(wire, upstream, secret)?;
     if let Some(m) = &meter {
         ctx.emit(json!({"pending_observation":m.provisional(None)}))?;
     }
@@ -149,25 +216,15 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn endpoints_are_scoped() {
-        assert!(target("codex", "POST", "v1/responses").is_ok());
-        assert!(
-            target(
-                "agy",
-                "POST",
-                "v1beta/models/gemini-2.0:streamGenerateContent"
-            )
-            .is_ok()
-        );
-        for path in [
-            "v1/models/../x:generateContent",
-            "v1beta/models/..:generateContent",
-            "v1/models/model:delete",
-            "v1/models/https://example.com:generateContent",
+    fn ambiguous_model_selectors_are_rejected() {
+        for invalid in [
+            r#"{"model":"wrong","model":"approved"}"#,
+            r#"{"model":null,"model":"approved"}"#,
+            r#"{"generateContentRequest":{"model":"bad","model":"good"}}"#,
         ] {
-            assert!(target("agy", "POST", path).is_err());
+            assert!(serde_json::from_str::<Selectors>(invalid).is_err());
         }
-        assert!(target("codex", "GET", "v1/responses").is_err());
     }
 }

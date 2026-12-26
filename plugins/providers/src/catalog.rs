@@ -195,7 +195,8 @@ pub fn endpoint(protocol: &str, base: &str) -> Result<String> {
         return Ok(String::new());
     }
     let base = match (protocol, base.trim()) {
-        ("responses", "") => "https://api.openai.com/v1",
+        ("responses" | "chat", "") => "https://api.openai.com/v1",
+        ("anthropic", "") => "https://api.anthropic.com/v1",
         ("gemini", "") => "https://generativelanguage.googleapis.com",
         (_, s) => s,
     };
@@ -228,7 +229,8 @@ impl Edit {
         ensure!(
             matches!(
                 (self.app.as_str(), self.protocol.as_str()),
-                ("codex", "responses" | "native") | ("agy", "gemini" | "native")
+                ("codex", "responses" | "native" | "chat" | "anthropic")
+                    | ("agy", "gemini" | "native")
             ),
             "应用与协议不匹配"
         );
@@ -245,6 +247,9 @@ impl Edit {
         );
         let custody = account["custody"].as_str().context("缺少托管位置")?;
         ensure!(matches!(custody, "local" | "hub"), "托管位置无效");
+        if matches!(self.protocol.as_str(), "chat" | "anthropic") {
+            ensure!(custody == "local", "Chat 和 Anthropic 只支持本机代理");
+        }
         if let Some(old) = old {
             ensure!(
                 !old.assigned && old.app == self.app && old.custody == custody,
