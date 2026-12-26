@@ -18,6 +18,7 @@ import { verifyQuota } from './quota-browser.mjs'
 import { verifyCallers } from './callers-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
+import { seedFleetHistory, verifyFleetHistory } from './fleet-browser.mjs'
 
 const web = resolve(import.meta.dirname, '..')
 const target = resolve(web, '../../target')
@@ -106,7 +107,7 @@ function host(role, name) {
       timeout: 15_000,
     })
   }
-  return { id, name, command, json, identity, sessions, serve, sendSample }
+  return { id, name, state, command, json, identity, sessions, serve, sendSample }
 }
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return
@@ -147,6 +148,7 @@ async function verify() {
     hub.json('plugin', 'enable', 'routing-weighted', '--apply')
   }
   const hasFilters = installFilters(hub, dirname(exe))
+  seedFleetHistory(node)
   const center = await hub.serve('--peer-listen', peer)
   const edge = await node.serve()
   const online = () => hub.json('nodes').some((n) => n.id === node.id && n.online)
@@ -248,6 +250,7 @@ async function verify() {
   await fleetPeer.getByText('SSH Hub', { exact: true }).waitFor()
   await fleetPeer.getByText('daemon', { exact: true }).waitFor()
   await capture('overview')
+  await verifyFleetHistory({ page, fleetPeer, modal, capture, verifyMobileTables })
   await button('进入实例', fleetPeer).click()
   await button('切换节点，当前 ' + node.name).waitFor()
   await page.getByRole('heading', { name: 'Agent 实例' }).waitFor()
@@ -578,6 +581,7 @@ async function verify() {
   await fleetPeer.getByText('历史记录', { exact: true }).waitFor()
   assert(await button('进入实例', fleetPeer).isDisabled())
   await capture('fleet-history')
+  await verifyFleetHistory({ page, fleetPeer, modal, capture, offline: true })
   checkpoint('Keep gateway measurements separate from reported usage')
   await nav('用量与配额')
   await page.getByText('128 / 24', { exact: true }).first().waitFor()
