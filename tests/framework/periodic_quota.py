@@ -1,11 +1,14 @@
 """Use the scheduler's exact sync request and real local ledger with a synthetic daemon."""
 import hashlib
 import json
+import os
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from probes import ProbeFixture, Subscription
 from quota_targets import catalog
-from support import Host, port, until
+from support import BIN, Host, port, until
 
 
 class ChangingSubscription(Subscription):
@@ -107,6 +110,42 @@ class PeriodicQuota(ProbeFixture, unittest.TestCase):
 class PeriodicDelivery(ProbeFixture, unittest.TestCase):
     subscription = ChangingSubscription
     role = "node"
+
+    @unittest.skipUnless(os.getenv("AGENTDROME_OLD_HOST"), "requires the 0.1.1 release")
+    def test_scheduler_keeps_targeted_quota_local_until_the_old_hub_upgrades(self):
+        node = self.node
+        old = Path(os.environ["AGENTDROME_OLD_HOST"]).resolve(strict=True)
+        self.assertNotEqual(BIN, old)
+        with patch("support.BIN", old):
+            hub = Host(node.root.parent, "old", "hub")
+        self.addCleanup(hub.stop)
+        address = "127.0.0.1:" + str(port())
+        hub.pair(node)
+        node.pair(hub, "wss://" + address)
+        node.json("plugin", "disable", "antigravity", "--apply")
+        node.json("collection", "set", "--usage", "false", "--quota", "true",
+                  "--seconds", "3600", "--apply")
+        self.server.used = 63
+        hub.start("--peer-listen", address)
+        node.start()
+
+        def health():
+            return node.invoke("telemetry.health", app="codex")
+
+        until(lambda: health().get("last_error") == "upgrade_hub", "old hub version notice", seconds=45)
+        self.assertEqual(health()["pending"], 1)
+        self.assertEqual(hub.invoke("telemetry.quota")["observations"], [])
+        job = node.json("collection", "jobs")["result"]["history"][0]
+        self.assertEqual((job["lane"], job["status"]), ("quota", "ok"))
+        local = node.invoke("telemetry.quota_status")["items"]
+        self.assertEqual(local[0]["metrics"][0]["percent"], 63)
+        hub.stop()
+        hub.command[0] = str(BIN)
+        hub.start("--peer-listen", address)
+        until(lambda: not health()["pending"], "target-aware quota acknowledgement", seconds=45)
+        self.assertEqual(hub.invoke("telemetry.quota_status", {"node": node.id})["items"], local)
+        self.assertEqual(self.server.requests, 1)
+        self.assertEqual(self.launches(), [])
 
     def test_replay_preserves_node_identity_and_failure_on_the_hub(self):
         node = self.node
