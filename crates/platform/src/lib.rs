@@ -3,6 +3,11 @@
 pub mod proxy;
 pub mod state;
 
+#[cfg(windows)]
+pub mod peer;
+#[cfg(windows)]
+mod windows_identity;
+
 #[cfg(target_os = "linux")]
 pub mod command;
 #[cfg(target_os = "linux")]
