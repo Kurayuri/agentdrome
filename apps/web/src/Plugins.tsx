@@ -9,42 +9,11 @@ import {
   scope,
   visible,
   type Action,
-  type Fields,
   type Plugin,
-  type Request,
 } from './contracts'
 import { useDashboard } from './dashboard'
+import { management } from './pluginManagement'
 import { Badge, Empty, Notice, Panel, Table, translate } from './ui'
-
-// Reserved host operations use the same invocation and confirmation flow as
-// discovered capabilities. Plugins cannot declare their own "plugin.*" actions.
-function management(
-  verb: 'enable' | 'disable' | 'bind' | 'unbind' | 'uninstall',
-  title: string,
-  input: Fields,
-): Request {
-  return {
-    action: {
-      app: '',
-      instance: 'default',
-      plugin: '',
-      capability: {
-        id: 'plugin.' + verb,
-        title,
-        effect: 'write',
-        version: 1,
-        visibility: 'local',
-        resource: 'plugin',
-        input_schema: {},
-        output_schema: {},
-        presentation: '',
-        description: '',
-      },
-    },
-    input,
-    fixed: true,
-  }
-}
 
 function bind(action: Action) {
   return management('bind', '绑定到 ' + action.plugin, { ...bindingFor(action) })

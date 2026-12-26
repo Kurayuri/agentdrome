@@ -1,22 +1,11 @@
-import { useState } from 'react'
 import { appName, findAction, type Action } from './contracts'
 import { useDashboard, useReadEach } from './dashboard'
 import type { Directory } from './ProviderTools'
 import { AgentName, Badge, Notice, Pending, translate } from './ui'
-
-type Route = {
-  app: string
-  adapter: { id: string; version: string; digest: string | null }
-  provider_id: string
-  provider_revision: number
-  account_id: string
-  account_revision: number
-  name: string
-  protocol: string
-  model: string
-  base_url: string
-}
-type Status = { app: string; enabled: boolean; ready: boolean; route: Route | null; message: string }
+import { command, Editor } from './proxy/Editor'
+import { History } from './proxy/History'
+import { RouteHealth, Selector } from './proxy/Policy'
+import { pinned, validStatus, type Status } from './proxy/routes'
 
 export function availableProxy(actions: Action[], local: boolean) {
   return (
@@ -31,18 +20,13 @@ export function availableProxy(actions: Action[], local: boolean) {
   )
 }
 
-function command(app: string, protocol: string) {
-  return protocol === 'chat' || protocol === 'anthropic'
-    ? 'agentdrome proxy exec codex -- <兼容命令>'
-    : 'agentdrome launch ' + app + ' --proxy'
-}
-
 function RouteEditor({ status, people, items }: Directory & { status: Status }) {
-  const { actions, launch } = useDashboard()
+  const { actions } = useDashboard()
   const { app, route, enabled, ready } = status
   const title = appName(app)
   const configure = findAction(actions, 'proxy.configure', app)
-  const [choice, setChoice] = useState('')
+  const history = findAction(actions, 'proxy.history', app)
+  const compare = findAction(actions, 'routing.compare', app)
   const protocols = app === 'agy' ? ['gemini'] : ['responses', 'chat', 'anthropic']
   const options = items.filter(
     (p) =>
@@ -59,50 +43,59 @@ function RouteEditor({ status, people, items }: Directory & { status: Status }) 
           a.status === 'ready',
       ),
   )
-  const selected = options.find((p) => p.id === choice)
-  const current =
-    enabled &&
-    ready &&
-    selected &&
-    route?.provider_id === selected.id &&
-    route.provider_revision === selected.revision
-  const active = people.find((a) => a.id === route?.account_id && a.app === app)
   const canConfigure = configure?.capability.effect === 'write' && configure.app === app
-  function change(enable: boolean) {
-    if (!canConfigure || (enable && !selected)) return
-    launch({
-      action: configure,
-      title: (enable ? (enabled ? '更新' : '启用') : '停用') + ' ' + title + ' 本机代理',
-      fixed: true,
-      input: enable ? { enabled: true, provider_id: choice } : { enabled: false },
-    })
-  }
-
+  const hasHistory = history?.capability.effect === 'read' && history.app === app
+  const canCompare =
+    compare?.capability.effect === 'read' && compare.app === app && compare.plugin === 'routing-fixed'
+  // Older hosts only support single-provider configuration.
+  const fields = configure?.capability.input_schema?.properties
+  const multiple = !!(fields?.alternatives && fields.allow_retry && fields.weight)
+  const targets = pinned(route)
+  // An applied change creates a new draft. Periodic health updates leave edits intact.
+  const version = JSON.stringify([
+    app,
+    route?.generation,
+    targets.map(({ route, weight }) => [
+      route.provider_id,
+      route.provider_revision,
+      route.account_revision,
+      weight,
+    ]),
+    route?.routing?.selector,
+    route?.routing?.allow_retry,
+  ])
   return (
     <section
       aria-label={title + ' 本机代理'}
-      className="grid min-w-0 gap-3 border-t border-slate-200 px-5 py-4"
+      className="grid min-w-0 grid-cols-1 content-start gap-3 border-t border-slate-200 px-5 py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <AgentName app={app} />
         <Badge status={enabled ? (ready ? 'ready' : 'unavailable') : 'disabled'} />
       </div>
-      {enabled && route && (
-        <div className="stack">
-          <strong>
-            {route.name} · v{route.provider_revision} · {route.model}
-          </strong>
-          <small>
-            {translate(route.protocol)} · {route.base_url}
-          </small>
-          <small>
-            账号 {active?.name || route.account_id} · v{route.account_revision}
-          </small>
-          <small>
-            收发请求正文的协议插件 · {route.adapter.id} v{route.adapter.version}
-          </small>
-        </div>
-      )}
+      {enabled && (route?.routing || multiple) && <Selector status={status} />}
+      {targets.map(({ route: r, weight }, i) => {
+        const active = people.find((a) => a.id === r.account_id && a.app === app)
+        return (
+          <div className="stack" key={r.provider_id}>
+            <strong>
+              {targets.length > 1 && (i ? '备选 ' + i + ' · ' : '主供应商 · ')}
+              {r.name} · v{r.provider_revision} · {r.model}
+              {targets.length > 1 && ' · 权重 ' + weight}
+            </strong>
+            <small>
+              {translate(r.protocol)} · {r.base_url}
+            </small>
+            <small>
+              账号 {active?.name || r.account_id} · v{r.account_revision}
+            </small>
+            <small>
+              收发请求正文的协议插件 · {r.adapter.id} v{r.adapter.version}
+            </small>
+            {status.candidates && <RouteHealth status={status} route={r} />}
+          </div>
+        )
+      })}
       {status.message && <div className="helper [overflow-wrap:anywhere]">{status.message}</div>}
       {enabled && ready && route && (
         <div className="stack">
@@ -116,52 +109,15 @@ function RouteEditor({ status, people, items }: Directory & { status: Status }) 
           </code>
         </div>
       )}
-      {canConfigure && (
-        <>
-          {options.length ? (
-            <label className="field min-w-0">
-              {title} 代理供应商
-              <select
-                value={selected?.id ?? ''}
-                className="min-w-0 w-full"
-                onChange={(e) => setChoice(e.target.value)}
-              >
-                <option value="">请选择本机供应商</option>
-                {options.map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.name} · {translate(p.protocol)} · {p.model} · v{p.revision}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <p className="helper">请先为 {title} 添加已就绪的本机 API 密钥账号和对应供应商。</p>
-          )}
-          {selected && !current && (
-            <div className="stack">
-              <small>{selected.base_url}</small>
-              <small>使用方式 · {command(app, selected.protocol)}</small>
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {!!options.length && (
-              <button
-                type="button"
-                className="btn small primary"
-                disabled={!selected || !!current}
-                onClick={() => change(true)}
-              >
-                {enabled ? '预览更新' : '预览启用'}
-              </button>
-            )}
-            {enabled && (
-              <button type="button" className="btn small" onClick={() => change(false)}>
-                预览停用
-              </button>
-            )}
-          </div>
-        </>
-      )}
+      <Editor
+        key={version}
+        status={status}
+        options={options}
+        multiple={multiple}
+        configure={canConfigure ? configure : undefined}
+        compare={canCompare ? compare : undefined}
+      />
+      {hasHistory && <History action={history} providers={items} />}
     </section>
   )
 }
@@ -192,15 +148,7 @@ function AppProxy({ app, ...props }: Directory & { app: string }) {
   if (!query) return null
   if (query.isPending) return <Pending />
   const status = query.data
-  if (
-    query.error ||
-    !status ||
-    status.app !== app ||
-    typeof status.enabled !== 'boolean' ||
-    typeof status.ready !== 'boolean' ||
-    status.enabled !== !!status.route ||
-    (status.route && (status.route.app !== app || !status.route.adapter?.id || !status.route.adapter.version))
-  )
+  if (query.error || !status || !validStatus(status, app))
     return <Notice>无法核实 {appName(app)} 本机代理配置，请刷新后再试。</Notice>
   return <RouteEditor status={status} {...props} />
 }
