@@ -29,21 +29,21 @@ pub(super) fn classify(prior: &Entry, row: &Usage) -> Change {
             Change::Conflict
         };
     }
+    let response = ResponseChange::between(old, row);
     if same_counts && old.at == row.at && old.source == row.source && old.model == row.model {
         // Scanner generations can restart revision numbers. An earlier draft
         // must not overwrite the last confirmed response or be sent again.
         if !prior.native() || row.revision <= old.revision {
             return Change::Replay;
         }
-        let response = ResponseChange::between(old, row);
         if !response.observed {
             return Change::Replay;
         }
-        if response.lost {
-            return Change::Conflict;
-        }
     }
-    if row.revision > old.revision && preserves_origin(old, row) {
+    // A changed counter, timestamp or model may carry a fresh quote. Keep
+    // the old measurement intact if that quote no longer has the previously
+    // observed response facts. A later complete revision can still settle.
+    if row.revision > old.revision && !response.lost && preserves_origin(old, row) {
         Change::Update
     } else {
         Change::Conflict
@@ -52,7 +52,6 @@ pub(super) fn classify(prior: &Entry, row: &Usage) -> Change {
 
 // Only explicit response observations count here. A different quote,
 // requested setting or newly missing field cannot reopen a settled price.
-#[derive(Default)]
 struct ResponseChange {
     observed: bool,
     lost: bool,
@@ -70,7 +69,10 @@ impl ResponseChange {
         let unknown = UsageMetadata::default();
         let old = before.metadata.as_ref().unwrap_or(&unknown);
         let new = after.metadata.as_ref().unwrap_or(&unknown);
-        let mut change = Self::default();
+        let mut change = Self {
+            observed: !old.tokens_known && new.tokens_known,
+            lost: old.tokens_known && !new.tokens_known,
+        };
         change.check(response_tier(before), response_tier(after));
         change.check(old.response_model.as_ref(), new.response_model.as_ref());
         change.check(old.outcome.as_ref(), new.outcome.as_ref());
