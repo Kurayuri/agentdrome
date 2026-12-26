@@ -125,6 +125,12 @@ pub(super) fn reconcile(db: &Connection) -> Result<()> {
     let mut previous = db.prepare("SELECT id FROM metering WHERE id>=?1 AND id<?2 ORDER BY id")?;
     let mut candidates =
         db.prepare("SELECT id FROM winners WHERE id>=?1 AND id<?2 AND NOT conflict ORDER BY id")?;
+    // A damaged copy may represent a different model altogether. Per-ID
+    // ranking alone cannot see this when the two model sets are disjoint.
+    let mut absent = db.prepare(
+        "SELECT EXISTS(SELECT 1 FROM extra_gaps g WHERE g.id>=?1 AND g.id<?2
+             AND NOT EXISTS (SELECT 1 FROM extra_items i WHERE i.id=g.id))",
+    )?;
     let mut hold = db.prepare("UPDATE winners SET conflict=1 WHERE id>=?1 AND id<?2")?;
     while let Some(row) = turns.next()? {
         let turn = row.get_ref(0)?.as_str()?;
@@ -132,6 +138,7 @@ pub(super) fn reconcile(db: &Connection) -> Result<()> {
         let expected = row.get_ref(1)?.as_blob()?;
         let inconsistent = expected.is_empty()
             || expected != row.get_ref(2)?.as_blob()?
+            || absent.query_row(range, |r| r.get::<_, bool>(0))?
             || signature(&mut previous, range)?.is_some_and(|ids| ids != expected)
             || signature(&mut candidates, range)?.is_some_and(|ids| ids != expected);
         if !inconsistent {

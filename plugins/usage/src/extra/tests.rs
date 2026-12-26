@@ -1,9 +1,10 @@
-mod replay;
-
 use super::*;
 use rusqlite::{Connection, params};
 use std::{collections::HashSet, fs};
 use tempfile::tempdir;
+
+mod recovery;
+mod replay;
 
 const STAMP: &str = "2024-01-01T00:00:00.123Z";
 const TIME: i64 = 1_704_067_200_123;

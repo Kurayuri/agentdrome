@@ -171,3 +171,21 @@ fn same_timestamp_disagreement_or_missing_counters_do_not_split_a_turn() {
     assert_eq!(fixed["deferred"], 0);
     assert_eq!(fixed["records"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn temporary_damage_is_not_removal_of_a_conflicting_model_set() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    write(root, ACTIVE, &[turn("p", TIME, &[("a", 1)])]);
+    let other = write(root, ARCHIVED, &[turn("p", TIME + 2000, &[("b", 2)])]);
+    let pending = page(root, "grokbuild", &Value::Null);
+    assert_eq!(pending["records"], json!([]));
+    fs::write(&other, "{").unwrap();
+    let torn = page(root, "grokbuild", &pending["cursor"]);
+    assert_eq!(torn["coverage"], "partial");
+    assert_eq!(torn["records"], json!([]));
+    fs::remove_file(other).unwrap();
+    let repaired = page(root, "grokbuild", &torn["cursor"]);
+    assert_eq!(repaired["deferred"], 0);
+    assert_eq!(repaired["records"].as_array().unwrap().len(), 1);
+}
