@@ -102,6 +102,63 @@ fn claude_prefers_finished_copies_and_never_rolls_back_to_a_draft() {
 }
 
 #[test]
+fn late_claude_completion_revises_a_draft_with_a_later_clock() {
+    let tmp = tempdir().unwrap();
+    let h = tmp.path();
+    let mut draft = claude("msg_one", 1);
+    draft["message"]["stop_reason"] = Value::Null;
+    draft["timestamp"] = json!("2024-01-01T00:00:01Z");
+    write(h, CLAUDE, &[draft]);
+    let first = page(h, "claude", &Value::Null);
+    assert_eq!(first["records"][0]["output"], 1);
+    let file = write(
+        h,
+        ".claude/projects/sample/done.jsonl",
+        &[claude("msg_one", 8)],
+    );
+    let next = page(h, "claude", &first["cursor"]);
+    assert_eq!(next["records"][0]["output"], 8);
+    assert_eq!(next["records"][0]["at"], TIME / 1000);
+    assert_eq!(next["records"][0]["revision"], 2);
+    assert_eq!(page(h, "claude", &first["cursor"]), next);
+    fs::remove_file(file).unwrap();
+    assert_eq!(page(h, "claude", &next["cursor"])["records"], json!([]));
+    assert_eq!(page(h, "claude", &Value::Null)["records"], next["records"]);
+}
+
+#[test]
+fn old_cache_with_advanced_rank_and_stale_measurement_resumes_from_its_cursor() {
+    let tmp = tempdir().unwrap();
+    let h = tmp.path();
+    write(h, CLAUDE, &[claude("corrected", 8), claude("other", 3)]);
+    let first = page(h, "claude", &Value::Null);
+    let db = fs::read_dir(h.join("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // Recreate a pre-fix journal. The winner and file stamps were persisted,
+    // but the published row is still the later-dated draft.
+    let db = Connection::open(db).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version=0;
+         UPDATE metering SET payload=json_set(payload,'$.at',1704067201,'$.output',1)
+         WHERE id='session:corrected';",
+    )
+    .unwrap();
+    drop(db);
+    let next = page(h, "claude", &first["cursor"]);
+    assert_eq!(next["generation"], first["generation"]);
+    assert_eq!(next["records"].as_array().unwrap().len(), 1);
+    let row = &next["records"][0];
+    assert_eq!(row["id"], "session:corrected");
+    assert_eq!(row["output"], 8);
+    assert_eq!(row["revision"], 2);
+    assert_eq!(page(h, "claude", &next["cursor"])["records"], json!([]));
+}
+
+#[test]
 fn copies_with_equally_strong_but_different_evidence_are_deferred() {
     let tmp = tempdir().unwrap();
     let h = tmp.path();
@@ -193,6 +250,27 @@ fn bounded_batches_resume_after_restart_or_loss_of_the_local_journal() {
 fn gemini(id: &str, output: u64) -> Value {
     json!({"type":"gemini","id":id,"timestamp":STAMP,"model":"gemini-test","content":PRIVATE,
         "tokens":{"input":100,"output":output,"cached":12,"thoughts":4}})
+}
+
+#[test]
+fn gemini_migration_replaces_a_newer_dated_snapshot_only_once() {
+    let tmp = tempdir().unwrap();
+    let h = tmp.path();
+    let mut frozen = gemini("m", 1);
+    frozen["timestamp"] = json!("2024-01-01T00:00:01Z");
+    write(
+        h,
+        GEMINI.trim_end_matches('l'),
+        &[json!({"sessionId":"s","messages":[frozen]})],
+    );
+    let first = page(h, "gemini", &Value::Null);
+    assert_eq!(first["records"][0]["output"], 5);
+    let live = write(h, GEMINI, &[json!({"sessionId":"s"}), gemini("m", 7)]);
+    let next = page(h, "gemini", &first["cursor"]);
+    assert_eq!(next["records"][0]["output"], 11);
+    assert_eq!(next["records"][0]["revision"], 2);
+    fs::remove_file(live).unwrap();
+    assert_eq!(page(h, "gemini", &next["cursor"])["records"], json!([]));
 }
 
 #[test]
@@ -395,14 +473,18 @@ fn opencode_wal_v2_wins_ties_and_newer_drafts_block_stale_fallback() {
     let next = page(h, "opencode", &p["cursor"]);
     assert_eq!(next["deferred"], 1);
     assert_eq!(next["records"], json!([]));
+    // A newer edit can also correct the original creation time backwards.
+    let mut final_edit = oc_data(20);
+    final_edit["time"]["created"] = json!(TIME - 1000);
     db.execute(
         "UPDATE message SET data=?1,time_updated=?2",
-        params![oc_data(20).to_string(), 3],
+        params![final_edit.to_string(), 3],
     )
     .unwrap();
     let next = page(h, "opencode", &p["cursor"]);
     assert_eq!(next["records"][0]["revision"], 2);
     assert_eq!(next["records"][0]["output"], 22);
+    assert_eq!(next["records"][0]["at"], TIME / 1000 - 1);
     drop(db);
     let before = fs::read(h.join(OPENCODE)).unwrap();
     assert_eq!(page(h, "opencode", &next["cursor"])["records"], json!([]));

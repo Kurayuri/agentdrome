@@ -145,6 +145,21 @@ class ExtraUsage(unittest.TestCase):
         self.assertEqual(host.invoke("telemetry.summary")["requests"], 5)
         host.json("plugin", "enable", "extra-usage", "--apply")
         self.assertEqual(host.invoke("telemetry.sync", app="claude", apply=True)["usage"]["records"], 0)
+        # A separately discovered completion supersedes the draft, even when
+        # its source clock is earlier. Sync must update one existing request.
+        fixture = json.loads(originals["claude"])
+        fixture["message"]["id"] = "msg_late"
+        for name, stamp, reason, output in (("draft", AT + 1, None, 1),
+                                            ("done", STAMP, "end_turn", 8)):
+            fixture["timestamp"] = stamp
+            fixture["message"]["stop_reason"] = reason
+            fixture["message"]["usage"]["output_tokens"] = output
+            write_lines(files["claude"].with_name(name + ".jsonl"), fixture)
+            result = host.invoke("telemetry.sync", app="claude", apply=True)
+            self.assertEqual(result["usage"]["records"], 1)
+            summary = host.invoke("telemetry.summary")
+            self.assertEqual((summary["requests"], summary["output"]), (6, 110 + output))
+        self.assertEqual(host.invoke("telemetry.sync", app="claude", apply=True)["usage"]["records"], 0)
         for cache in (host.home / "data/extra-usage").glob("*.db"):
             self.assertNotIn(PRIVATE.encode(), cache.read_bytes())
 
