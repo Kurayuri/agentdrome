@@ -17,7 +17,7 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react'
-import { actionKey, findAction, roleName, type Action } from './contracts'
+import { actionKey, appName, findAction, roleName, type Action } from './contracts'
 import { FleetPanel, LocalService, useFleet } from './Fleet'
 import { useAudit, useDashboard, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Notice, Panel, Table, time, translate } from './ui'
@@ -25,6 +25,7 @@ import { AgentName, Badge, DataState, Empty, Notice, Panel, Table, time, transla
 const NativeDiagnostics = lazy(() =>
   import('./NativeDiagnostics').then(({ NativeDiagnostics }) => ({ default: NativeDiagnostics })),
 )
+const ApplicationMatrix = lazy(() => import('./ApplicationMatrix'))
 
 interface Runtime {
   target: string
@@ -419,8 +420,8 @@ export function Nodes() {
             </dd>
           </div>
           <div>
-            <dt>支持的应用</dt>
-            <dd>{apps.map(translate).join('、') || '尚未接入'}</dd>
+            <dt>可查看运行状态</dt>
+            <dd>{apps.map(appName).join('、') || '尚未接入'}</dd>
           </div>
           <div>
             <dt>就绪插件</dt>
@@ -433,6 +434,7 @@ export function Nodes() {
       </Panel>
       <Panel
         title="节点列表"
+        label="节点列表"
         extra={
           <span className="muted">
             {nodes.filter((n) => n.online).length} / {nodes.length} 在线
@@ -493,6 +495,7 @@ export function Nodes() {
           paired={nodes.some((n) => n.role === 'hub' && n.id !== local.id)}
         />
       )}
+      <ApplicationMatrix />
     </>
   )
 }

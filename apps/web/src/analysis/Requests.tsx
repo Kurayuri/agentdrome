@@ -1,5 +1,6 @@
 import { Fragment, useState, type FormEvent } from 'react'
-import { appName, type Fields } from '../contracts'
+import { appName, findAction, type Fields } from '../contracts'
+import { promptModel, sourceName } from '../applications'
 import { useDashboard, useRead } from '../dashboard'
 import { Measurement, type Detail } from '../Usage'
 import { Pages, pageSize } from '../UsagePages'
@@ -23,6 +24,7 @@ function Rows({ scope }: { scope: Scope }) {
   const input = { ...ledgerInput(scope), ...filters, limit: pageSize, offset }
   const query = useRead<{ records: Detail[]; has_more: boolean }>('telemetry.history', input)
   const data = query.data
+  const countLabel = data?.records.some(promptModel) ? '计量总数' : '请求数'
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
@@ -80,7 +82,7 @@ function Rows({ scope }: { scope: Scope }) {
       </div>
       <DataState query={query} empty={data?.records.length === 0 ? '当前范围内没有记录' : undefined}>
         <Table
-          columns={['日期与来源', '应用与模型', '服务等级', '推理强度', '状态', '请求数', '费用', '查看']}
+          columns={['日期与来源', '应用与模型', '服务等级', '推理强度', '状态', countLabel, '费用', '查看']}
         >
           {data?.records.map((row) => (
             <tr key={JSON.stringify([row.node, row.app, row.id])}>
@@ -90,6 +92,7 @@ function Rows({ scope }: { scope: Scope }) {
                   <small>
                     {row.node} · {row.end ? '日汇总' : '明细'}
                   </small>
+                  {row.source && <small title={row.source}>{sourceName(row.source)}</small>}
                 </div>
               </td>
               <td className="wrap">
@@ -105,7 +108,7 @@ function Rows({ scope }: { scope: Scope }) {
               <td>
                 {row.metadata_v2?.outcome ? translate(row.metadata_v2.outcome) : (row.status_code ?? '—')}
               </td>
-              <td>{number(row.requests)}</td>
+              <td>{number(row.requests)}{promptModel(row) && <small className="block">提示词 × 模型</small>}</td>
               <td title={row.cost_usd}>{usd(row.cost_usd)}</td>
               <td>
                 <button className="link" onClick={() => select(row)}>
@@ -132,6 +135,7 @@ function Rows({ scope }: { scope: Scope }) {
 export type Drill = { label: string; filters: Fields }
 export function Requests({ scope, drill, clear }: { scope: Scope; drill?: Drill; clear: () => void }) {
   const { actions } = useDashboard()
+  const supportsSource = findAction(actions, 'telemetry.history')?.capability.input_schema.properties?.source
   return (
     <Panel
       title={drill ? '请求记录 · ' + drill.label : '请求记录'}
@@ -143,7 +147,9 @@ export function Requests({ scope, drill, clear }: { scope: Scope; drill?: Drill;
         )
       }
     >
-      {reviewed(actions, 'telemetry.history') ? (
+      {!!scope.source && !supportsSource ? (
+        <Empty title="当前账本不支持计量来源筛选，无法按相同范围查看请求" />
+      ) : reviewed(actions, 'telemetry.history') ? (
         <Rows key={JSON.stringify(drill)} scope={{ ...scope, ...drill?.filters }} />
       ) : (
         <Empty title="缺少公开只读的 telemetry.history v1，暂时无法查看请求" />

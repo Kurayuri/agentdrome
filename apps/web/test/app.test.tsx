@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
@@ -488,8 +488,57 @@ it('shows the local host once in the list and makes offline nodes non-actionable
   history.replaceState(null, '', '/#nodes')
   render(<App />)
   expect(await screen.findByText('Test host · 本机')).toBeTruthy()
-  expect(screen.getAllByRole('row')).toHaveLength(3)
+  expect(within(screen.getByRole('region', { name: '节点列表' })).getAllByRole('row')).toHaveLength(3)
   expect((screen.getByRole('button', { name: '切换' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('resolves native capabilities independently of collectors and pending delivery without scanning', async () => {
+  const collector = { ...cap, id: 'usage.collect', title: '采集', effect: 'read' } as const
+  const extra = {
+    ...sample.plugins[0],
+    manifest: { ...agent, id: 'extra-usage', apps: ['claude', 'gemini'], capabilities: [collector] },
+  }
+  const events = mockApi({
+    ...sample,
+    plugins: [
+      ...sample.plugins,
+      extra,
+      { ...extra, manifest: { ...extra.manifest, id: 'other', apps: ['gemini'] } },
+      {
+        ...extra,
+        manifest: {
+          ...agent,
+          id: 'outbox',
+          apps: ['pi'],
+          capabilities: [{ ...cap, id: 'telemetry.sync', title: '同步', effect: 'refresh' }],
+        },
+      },
+      {
+        ...extra,
+        manifest: {
+          ...agent,
+          id: 'catalog',
+          apps: [],
+          capabilities: [{
+            ...cap, id: 'provider.save', title: '保存', effect: 'write',
+            input_schema: { properties: { app: { enum: ['codex', 'agy'] } } },
+          }],
+        },
+      },
+    ],
+  })
+  sessionStorage.setItem(tokenKey, 'test-token')
+  history.replaceState(null, '', '/#nodes')
+  render(<App />)
+  const matrix = within(await screen.findByRole('region', { name: '应用能力' }))
+  const row = (name: RegExp) => within(matrix.getByRole('row', { name }))
+  expect(row(/Claude Code/).getByText('可采集')).toBeTruthy()
+  expect(row(/Claude Code/).getAllByText('不可用')).toHaveLength(3)
+  expect(row(/Gemini CLI/).getByText('需核对绑定')).toBeTruthy()
+  expect(row(/Pi/).getAllByText('不可用')).toHaveLength(4)
+  expect(row(/Codex/).getByText('可启动')).toBeTruthy()
+  expect(row(/Codex/).getByText('保存')).toBeTruthy()
+  expect(events.some(({ body }) => ['usage.collect', 'telemetry.sync'].includes(String(body.capability)))).toBe(false)
 })
 
 const ledger = {

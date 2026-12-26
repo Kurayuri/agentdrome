@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Filter } from 'lucide-react'
 import { appName, findAction, type Fields } from '../contracts'
+import { applicationIds, sourceLabels } from '../applications'
 import { useDashboard } from '../dashboard'
 import { Modal, Notice } from '../ui'
 import { dateRange, day, lastMonth, offsetLabel, stamp, type Scope } from './dates'
@@ -15,6 +16,7 @@ const labels = {
   instance: '实例',
   kind: '记录类型',
   channel: '用量来源',
+  source: '计量来源 ID',
   target_id: '配额目标 ID',
   metric: '配额指标键',
 }
@@ -29,7 +31,7 @@ function available(id: QueryName, props: Fields) {
   const quota = id.includes('quota')
   const keys: Key[] = ['node', 'app', 'account_ref', 'provider']
   if (quota) keys.push('target_id')
-  else keys.push('model', 'instance', 'kind')
+  else keys.push('model', 'instance', 'kind', 'source')
   if (id === 'analysis.quota') keys.push('metric')
   if (!quota || id === 'analysis.quota') keys.push('channel')
   return keys.filter((k) => Object.hasOwn(props, k))
@@ -48,7 +50,7 @@ function InputForm({
   submit: (v: Scope) => void
   cancel: () => void
 }) {
-  const { nodes } = useDashboard()
+  const { nodes, actions } = useDashboard()
   const [error, setError] = useState('')
   const offset = scope.utc_offset_minutes
   function apply(e: FormEvent<HTMLFormElement>) {
@@ -109,19 +111,26 @@ function InputForm({
                     name={k}
                     defaultValue={String(scope[k] ?? '')}
                     maxLength={256}
-                    list={k === 'app' || k === 'node' ? 'report-' + k : undefined}
+                    list={['app', 'node', 'source'].includes(k) ? 'report-' + k : undefined}
                     placeholder={k === 'node' ? '节点 ID' : k === 'account_ref' ? '需节点和应用' : '全部'}
                   />
                 )}
               </label>
             ))}
             <datalist id="report-app">
-              {['codex', 'agy'].map((app) => (
+              {applicationIds(actions).map((app) => (
                 <option key={app} value={app}>
                   {appName(app)}
                 </option>
               ))}
             </datalist>
+            {keys.includes('source') && (
+              <datalist id="report-source">
+                {Object.entries(sourceLabels).map(([id, label]) => (
+                  <option key={id} value={id}>{label}</option>
+                ))}
+              </datalist>
+            )}
             <datalist id="report-node">
               {nodes.map((n) => (
                 <option key={n.id} value={n.id}>
@@ -130,6 +139,7 @@ function InputForm({
               ))}
             </datalist>
           </div>
+          {keys.includes('source') && <small>精确匹配去重后的计量来源。压缩的会话日汇总仅保留 retained_sessions。</small>}
           {error && <Notice>{error}</Notice>}
         </div>
         <footer>
@@ -173,7 +183,7 @@ export function Filters({
           return (
             <span key={k}>
               {quota && k === 'channel' ? '周期费用来源' : labels[k]} ·{' '}
-              {k === 'kind' || k === 'channel' ? names[v] : v}
+              {k === 'kind' || k === 'channel' ? names[v] : k === 'app' ? appName(v) : v}
             </span>
           )
         })}

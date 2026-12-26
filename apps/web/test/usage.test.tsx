@@ -31,7 +31,7 @@ function action(id: string, app = ''): Action {
   }
 }
 
-function mount(results: Record<string, unknown>, node = home, enhanced = false) {
+function mount(results: Record<string, unknown>, node = home, enhanced = false, repriceSource?: boolean) {
   const defaults: Record<string, unknown> = {
     'telemetry.summary': { groups: [], requests: 0 },
     'telemetry.history': { records: [] },
@@ -70,6 +70,16 @@ function mount(results: Record<string, unknown>, node = home, enhanced = false) 
       Object.assign(row.capability.input_schema.properties!, { account_map: { type: 'array' } })
     }
     dashboard.actions.push(action('telemetry.reconcile'), action('telemetry.exclusions'))
+  }
+  if (repriceSource !== undefined) {
+    const reprice = action('telemetry.reprice')
+    reprice.capability.effect = 'write'
+    const readers = dashboard.actions.slice(0, 2)
+    if (repriceSource) readers.push(reprice)
+    for (const row of readers) {
+      Object.assign(row.capability.input_schema.properties!, { source: { type: 'string' } })
+    }
+    dashboard.actions.push(reprice)
   }
   if ('provider.list' in results) dashboard.actions.push(action('provider.list'))
   render(
@@ -244,6 +254,33 @@ it('does not refresh the hub while reading another node’s records', async () =
   await user.click(screen.getByRole('button', { name: '切换至 Node' }))
   expect(switchTo).toHaveBeenCalledWith(peer)
   expect(launch).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('keeps exact metering filters on ledger queries and repricing (compatible %s)', async (compatible) => {
+  const row = {
+    node: home.id, app: 'grokbuild', source: 'grok_session', model: 'grok-test',
+    requests: 1, input: 14, output: 24, cache_read: 7, cache_write: 0,
+    cost_kind: 'unknown', cost_usd: '0', unknown_requests: 1,
+  }
+  const { events, user, launch } = mount({
+    'telemetry.summary': { ...row, groups: [row], prompt_model_groups: 1, recorded_usd: '0', estimated_usd: '0' },
+    'telemetry.history': { records: [{ ...row, id: 'sample', at: 1000 }] },
+  }, home, false, compatible)
+  await user.selectOptions(await screen.findByLabelText('筛选应用'), row.app)
+  await user.selectOptions(screen.getByLabelText('筛选计量来源'), row.source)
+  await screen.findByText(/总数中包含 1 条 Grok Build 轮次汇总/)
+  const current = (id: string) => events.filter((e) => e.capability === 'telemetry.' + id).at(-1)?.input
+  const expected = { app: row.app, source: row.source }
+  expect(current('history')).toMatchObject(expected)
+  expect(current('summary')).toMatchObject(expected)
+  expect(current('quota')).not.toHaveProperty('source')
+  if (compatible) {
+    await user.click(screen.getByRole('button', { name: '补齐本页费用' }))
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ input: current('history'), fixed: true }))
+  } else {
+    expect(screen.queryByRole('button', { name: '补齐本页费用' })).toBeNull()
+    expect(screen.getByText(/当前补价插件不支持计量来源筛选/)).toBeTruthy()
+  }
 })
 
 it('keeps legacy selectors and daily pricing fields even without live pairings or adapters', async () => {

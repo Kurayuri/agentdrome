@@ -1,3 +1,5 @@
+import { appName } from './applications'
+export { appName }
 export type Fields = Record<string, unknown>
 export const projectAction = (id: string) => /^(mcp|resources|projects)\./.test(id)
 
@@ -162,7 +164,6 @@ export interface Request {
   fixed?: boolean
 }
 
-export const appName = (id: string) => (id === 'agy' ? 'Antigravity' : id === 'codex' ? 'Codex' : id)
 export const roleName = (role: Host['role']) => ({ standalone: '单机', hub: '中心', node: '节点' })[role]
 export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
   [appName(app), instance && instance !== 'default' ? instance : ''].filter(Boolean).join(' · ')
