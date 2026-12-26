@@ -47,7 +47,7 @@ pub(super) fn account(a: &Account, role: Role) -> Result<()> {
     ensure!(
         uuid(&a.id)
             && positive(a.revision)
-            && matches!(a.app.as_str(), "codex" | "agy")
+            && agentdrome_native_spec::lookup(&a.app).is_some()
             && matches!(
                 (a.kind.as_str(), a.status.as_str()),
                 ("native", "login_required") | ("api_key", "unavailable")
@@ -71,13 +71,13 @@ pub(super) fn account(a: &Account, role: Role) -> Result<()> {
         );
     }
     ensure!(
-        (a.custody == "local" && a.nodes.is_empty())
-            || (a.custody == "hub"
-                && a.kind == "api_key"
-                && role == Role::Hub
-                && a.nodes.len() <= 128
-                && a.nodes.iter().all(|id| uuid(id))
-                && a.nodes.windows(2).all(|pair| pair[0] < pair[1])),
+        a.supported()
+            && ((a.custody == "local" && a.nodes.is_empty())
+                || (a.custody == "hub"
+                    && role == Role::Hub
+                    && a.nodes.len() <= 128
+                    && a.nodes.iter().all(|id| uuid(id))
+                    && a.nodes.windows(2).all(|pair| pair[0] < pair[1]))),
         "账号托管位置或授权节点无效"
     );
     ensure!(

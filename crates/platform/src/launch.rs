@@ -1,8 +1,10 @@
 //! Validation shared by the terminal bridge and native adapter. Stored
 //! settings can select a working directory and a small set of interactive
 //! options. The executable, user input, and authorization remain separate.
+use agentdrome_native_spec::{OptionKind, lookup};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, os::unix::fs::MetadataExt, path::PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -42,7 +44,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn validate(&self, app: &str) -> Result<()> {
-        ensure!(matches!(app, "codex" | "agy"), "不支持的本机应用");
+        let spec = lookup(app).context("不支持的本机应用")?;
         if let Some(project) = &self.project {
             ensure!(
                 &Project::inspect(project.path.clone())? == project,
@@ -53,38 +55,68 @@ impl Settings {
         let mut args = self.args.iter().map(String::as_str);
         while let Some(flag) = args.next() {
             ensure!(seen.insert(flag), "实例启动参数重复");
-            match (app, flag) {
-                (_, "--model") => {
+            match spec.option(flag) {
+                Some(OptionKind::Model) => {
                     let model = args.next().context("缺少模型 ID")?;
-                    ensure!(
-                        !model.is_empty()
-                            && model.len() <= 160
-                            && !model.starts_with(['-', '.', '/'])
-                            && !model.starts_with("sk-")
-                            && !model.contains("//")
-                            && !model.contains("..")
-                            && model
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"-_:./".contains(&b)),
-                        "请使用有效的模型 ID"
-                    );
+                    validate_model(model)?;
                 }
-                ("codex", "--no-alt-screen") | ("agy", "--sandbox") => (),
-                ("codex", "--sandbox") => ensure!(
+                Some(OptionKind::NoAltScreen | OptionKind::Sandbox) => (),
+                Some(OptionKind::ReadOnlySandbox) => ensure!(
                     args.next() == Some("read-only"),
                     "预存沙箱参数仅支持 read-only"
                 ),
-                ("agy", "--effort") => ensure!(
+                Some(OptionKind::Effort) => ensure!(
                     matches!(args.next(), Some("low" | "medium" | "high")),
                     "请选择 low、medium 或 high"
                 ),
-                _ => anyhow::bail!(
+                None => anyhow::bail!(
                     "不支持的实例启动参数。只能保存交互选项，每个参数和取值都需单独一项。"
                 ),
             }
         }
         Ok(())
     }
+}
+
+pub fn validate_model(model: &str) -> Result<()> {
+    ensure!(
+        !model.is_empty()
+            && model.len() <= 160
+            && !model.starts_with(['-', '.', '/'])
+            && !model.starts_with("sk-")
+            && !model.contains("//")
+            && !model.contains("..")
+            && model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_:./".contains(&b)),
+        "请使用有效的模型 ID"
+    );
+    Ok(())
+}
+
+/// Existing catalogs accept product-defined names (including version tags
+/// such as "demo@v1"). Pass a single literal value after the fixed flag.
+/// Interactive instance options keep the separate, stricter ID grammar.
+pub fn validate_provider_model(model: &str) -> Result<()> {
+    ensure!(
+        !model.trim().is_empty()
+            && model.len() <= 256
+            && !model.trim_start().starts_with('-')
+            && !model.trim_start().starts_with("sk-")
+            && !model.chars().any(char::is_control),
+        "原生供应商的模型名称不能用作启动参数"
+    );
+    Ok(())
+}
+
+/// Profile names are derived from durable IDs, never a directory returned by a plugin.
+pub fn account_dir(root: &std::path::Path, account: &str) -> PathBuf {
+    root.join(format!("account-{:x}", Sha256::digest(account.as_bytes())))
+}
+
+pub fn provider_dir(root: &std::path::Path, provider: &str, revision: u64) -> PathBuf {
+    let hash = format!("{:x}", Sha256::digest(provider.as_bytes()));
+    root.join(format!("profile-{}-{revision}", &hash[..24]))
 }
 
 #[cfg(test)]

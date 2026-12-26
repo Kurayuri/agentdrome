@@ -200,6 +200,15 @@ impl App {
             ),
             "invoke" => {
                 let invoke: Invoke = serde_json::from_value(req.params).map_err(|_| invalid())?;
+                if from == Origin::Remote
+                    && [Some(invoke.app.as_str()), invoke.input["app"].as_str()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(agentdrome_native_spec::lookup)
+                        .any(|adapter| !adapter.allow_remote)
+                {
+                    return Err(forbidden());
+                }
                 if (invoke.capability == "account.save" && invoke.input["custody"] == "hub"
                     || invoke.capability == "account.assign" && invoke.input["action"] == "grant")
                     && let Some(ids) = invoke.input["nodes"].as_array()

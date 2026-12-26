@@ -14,25 +14,29 @@ use serde_json::{Value, json};
 
 const SCHEMA: u64 = 1;
 
+/// A replacement must advertise this complete family to keep launch, its
+/// selected provider and all per-instance configuration under one owner.
+pub fn is_managed(id: &str) -> bool {
+    matches!(
+        id,
+        "provider.activate"
+            | "provider.deactivate"
+            | "provider.selection"
+            | "provider.rollback"
+            | "instance.list"
+            | "instance.save"
+            | "instance.remove"
+            | "runtime.launch"
+            | "runtime.transcripts"
+    )
+}
+
 pub fn capabilities(mut manifest: Manifest, standalone: bool) -> Manifest {
     if standalone {
         manifest.id = format!("{}-managed", manifest.apps[0]);
         manifest.name.push_str(" 受管启动");
         manifest.description = "只接管受管选择、启动和目录索引。保留原生登录及进程管理。".into();
-        manifest.capabilities.retain(|c| {
-            matches!(
-                c.id.as_str(),
-                "provider.activate"
-                    | "provider.deactivate"
-                    | "provider.selection"
-                    | "provider.rollback"
-                    | "instance.list"
-                    | "instance.save"
-                    | "instance.remove"
-                    | "runtime.launch"
-                    | "runtime.transcripts"
-            )
-        });
+        manifest.capabilities.retain(|c| is_managed(&c.id));
     }
     manifest
         .capability(

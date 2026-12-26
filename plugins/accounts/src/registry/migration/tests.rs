@@ -75,6 +75,57 @@ fn native(dir: &Path) -> Result<Value> {
 }
 
 #[test]
+fn catalog_and_handoff_accept_only_registered_local_native_example_accounts() -> Result<()> {
+    let source = tempdir()?;
+    let root = source.path();
+    let enabled = agentdrome_native_spec::lookup("demo-cli").is_some();
+    for (kind, custody) in [("api_key", "hub"), ("api_key", "local"), ("native", "hub")] {
+        let mut edit = json!({"app":"demo-cli","name":"Demo","kind":kind,"custody":custody});
+        if kind == "api_key" {
+            edit["api_key"] = json!(KEY);
+        }
+        assert!(save(root, edit).is_err());
+        let row =
+            json!({"id":PLACEHOLDER,"name":"Demo","app":"demo-cli","kind":kind,"custody":custody});
+        let import = call("account.import", Phase::Apply, json!({"accounts":[row]}));
+        assert!(invoke(root, &import).is_err());
+        let mut row = row;
+        row["revision"] = json!(1);
+        row["status"] = json!(if kind == "api_key" {
+            "unavailable"
+        } else {
+            "login_required"
+        });
+        row["nodes"] = json!([]);
+        assert!(validate::account(&serde_json::from_value(row)?, Role::Hub).is_err());
+    }
+    let mut form = json!({"app":"demo-cli","name":"Demo","kind":"native","custody":"local"});
+    let mut import = form.clone();
+    import["id"] = json!(PLACEHOLDER);
+    let request = call("account.import", Phase::Apply, json!({"accounts":[import]}));
+    assert_eq!(invoke(root, &request).is_ok(), enabled);
+    let created = save(root, form.clone());
+    assert_eq!(created.is_ok(), enabled);
+    if !enabled {
+        assert_eq!(snapshot(root)?["total"], 0);
+        return Ok(());
+    }
+    let id = created?["id"].clone();
+    form["id"] = id.clone();
+    form["name"] = json!("Edited");
+    assert_eq!(save(root, form.clone())?["revision"], 2);
+    form["nodes"] = json!([DEVICE]);
+    assert!(save(root, form).is_err());
+    assert!(resolve(root, &id).is_err());
+    let page = snapshot(root)?;
+    assert_eq!(page["total"], 2);
+    let dest = tempdir()?;
+    apply(dest.path(), &page)?;
+    assert_eq!(snapshot(dest.path())?["rows"], page["rows"]);
+    Ok(())
+}
+
+#[test]
 fn local_private_scope_and_empty_store_require_confirmation() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();

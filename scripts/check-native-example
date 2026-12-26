@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Build and exercise the optional third native client without changing the normal build."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = "agentdrome-native-example"
+
+
+def run(*command, env):
+    print("+", shlex.join(map(str, command)), flush=True)
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target-dir", type=Path, default=ROOT / "target/native-example",
+                        help="Dedicated example build directory (default: target/native-example)")
+    parser.add_argument("--offline", action="store_true", help="Use only cached Cargo dependencies")
+    args = parser.parse_args()
+    if not sys.platform.startswith("linux"):
+        parser.error("The native example currently requires Linux")
+    target = args.target_dir.resolve()
+    regular = ROOT / "target"
+    configured = ROOT / os.getenv("CARGO_TARGET_DIR", "target")
+    if target in (regular.resolve(), configured.resolve()):
+        parser.error("Choose a separate target directory for the feature build")
+    env = os.environ.copy()
+    env.setdefault("CARGO_BUILD_JOBS", "6")
+    if args.offline:
+        env["CARGO_NET_OFFLINE"] = "true"
+    feature = ["--features", "agentdrome-native-spec/example", "--target-dir", target]
+    run("cargo", "build", "--locked", "--workspace", *feature, env=env)
+    run("cargo", "build", "--locked", "-p", "agentdrome-agent-adapter",
+        *feature, "--example", EXAMPLE, env=env)
+    binary = target / "debug"
+    tests = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    suite = ["--bin", binary / "agentdrome", "-v"]
+    run(sys.executable, "-B", "tests/framework/native_catalog.py", *suite, "--example", env=tests)
+    tests["AGENTDROME_TEST_NATIVE_EXAMPLE"] = str(binary / "examples" / EXAMPLE)
+    run(sys.executable, "-B", "tests/framework/native_example.py", *suite, env=tests)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

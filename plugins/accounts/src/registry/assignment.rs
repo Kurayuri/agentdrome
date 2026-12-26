@@ -51,14 +51,13 @@ fn valid_keys(keys: &[String]) -> bool {
 }
 
 pub(super) fn permitted(account: &Account, node: &str, now: i64) -> bool {
-    account.nodes.iter().any(|v| v == node) && account.expiry.get(node).is_none_or(|at| *at > now)
+    account.delegated()
+        && account.nodes.iter().any(|v| v == node)
+        && account.expiry.get(node).is_none_or(|at| *at > now)
 }
 
 fn apply(old: &Account, batch: &Batch) -> Result<Account> {
-    ensure!(
-        old.custody == "hub" && old.kind == "api_key",
-        "只能调整中心托管 API 账号的授权"
-    );
+    ensure!(old.delegated(), "只能调整中心托管 API 账号的授权");
     let mut next = old.clone();
     for node in &batch.nodes {
         match batch.action {

@@ -26,6 +26,16 @@ use agentdrome_plugin_sdk::{Capability, Effect};
 use agentdrome_plugin_sdk::{Manifest, Visibility};
 use serde_json::{Value, json};
 
+#[cfg(target_os = "linux")]
+fn spec(app: &str) -> anyhow::Result<&'static agentdrome_native_spec::Adapter> {
+    agentdrome_native_spec::lookup(app).ok_or_else(|| anyhow::anyhow!("不支持此受管应用"))
+}
+
+#[cfg(target_os = "linux")]
+fn shared_keyring(app: &str) -> bool {
+    spec(app).is_ok_and(|s| s.identity == agentdrome_native_spec::Identity::SharedKeyring)
+}
+
 fn runtime_schema() -> Value {
     json!({"type":"object","required":["app","instance","target","status"]})
 }

@@ -3,6 +3,7 @@
 mod discovery;
 mod store;
 
+use agentdrome_native_spec::lookup;
 use agentdrome_plugin_sdk::{
     Call, Capability, Context, Effect, Manifest, Phase, Role, Visibility, serve,
 };
@@ -104,8 +105,10 @@ impl Directory {
     }
     fn authorized(&self, p: &Provider, call: &Call) -> Option<u64> {
         let a = self.accounts.get(&p.account_id)?;
+        let route = lookup(&p.app)?.route(&p.protocol)?;
         (!p.assigned
-            && p.protocol != "native"
+            && route.accepts(&p.custody)
+            && route.kind() == "api_key"
             && a.kind == "api_key"
             && a.status == "ready"
             && a.custody == p.custody

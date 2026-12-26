@@ -4,15 +4,21 @@ use agentdrome_agent_adapter::{
     managed, profile::Native, provider::Provider, selection, transcripts,
 };
 use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
+use agentdrome_platform::launch::provider_dir;
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+fn is_managed_key(provider: &Provider) -> bool {
+    use agentdrome_native_spec::{Api, Route, lookup};
+    provider.app == "agy"
+        && lookup(&provider.app).and_then(|a| a.route(&provider.protocol))
+            == Some(Route::Direct(Api::GeminiEnvironment))
+}
+
 fn key_home(data: &Path, provider: &Provider) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(provider.id.as_bytes()));
-    data.join(format!("profile-{}-{}", &hash[..24], provider.revision))
+    provider_dir(data, &provider.id, provider.revision)
 }
 
 fn verify(home: &Path, provider: &Provider) -> Result<()> {
@@ -35,7 +41,7 @@ fn verify(home: &Path, provider: &Provider) -> Result<()> {
 }
 
 pub fn verify_active(ctx: &Context, provider: &Provider) -> Result<()> {
-    ensure!(provider.protocol == "gemini", "不支持此受管选择");
+    ensure!(is_managed_key(provider), "不支持此受管选择");
     verify(
         &key_home(&managed::profiles(ctx, "agy")?, provider),
         provider,
@@ -43,10 +49,7 @@ pub fn verify_active(ctx: &Context, provider: &Provider) -> Result<()> {
 }
 
 fn set(root: &Path, data: &Path, provider: &Provider) -> Result<()> {
-    ensure!(
-        provider.protocol == "gemini",
-        "expected Gemini API provider"
-    );
+    ensure!(is_managed_key(provider), "expected Gemini API provider");
     let home = key_home(root, provider);
     let root = home.join(".gemini");
     let cli = root.join("antigravity-cli");
@@ -73,7 +76,7 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
         return transcripts::launch(ctx, "agy", plan, Some(&provider));
     }
     ensure!(
-        provider.protocol == "gemini",
+        is_managed_key(&provider),
         "unsupported managed CLI protocol"
     );
     let home = key_home(&managed::profiles(ctx, "agy")?, &provider);
@@ -85,7 +88,7 @@ pub fn launch(ctx: &mut Context) -> Result<Value> {
 pub fn activate(ctx: &mut Context, call: &Call) -> Result<Value> {
     let provider = Provider::read(ctx, call)?;
     ensure!(
-        matches!(provider.protocol.as_str(), "gemini" | "native"),
+        provider.protocol == "native" || is_managed_key(&provider),
         "Antigravity CLI requires a Gemini or native provider"
     );
     let mut preview = provider.summary("managed_cli", "preview");

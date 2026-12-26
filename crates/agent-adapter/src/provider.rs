@@ -1,3 +1,4 @@
+use agentdrome_native_spec::{Api, Route};
 use agentdrome_platform::files::{atomic_json, read_owned};
 use agentdrome_plugin_sdk::{Call, Context, Phase};
 use anyhow::{Context as _, Result, ensure};
@@ -64,10 +65,14 @@ impl Provider {
             !provider.model.trim().is_empty() && !provider.model.chars().any(char::is_control),
             "invalid provider model"
         );
-        if provider.protocol == "native" {
-            ensure!(provider.base_url.is_empty(), "原生账号不能覆盖官方服务地址");
-        } else {
-            Self::validate_endpoint(&provider.base_url)?;
+        match crate::spec(app)?.route(&provider.protocol) {
+            Some(Route::Native) => {
+                agentdrome_platform::launch::validate_provider_model(&provider.model)?;
+                ensure!(provider.base_url.is_empty(), "原生账号不能覆盖官方服务地址")
+            }
+            Some(Route::Direct(_)) => Self::validate_endpoint(&provider.base_url)?,
+            Some(Route::ProxyOnly) => anyhow::bail!("此协议仅支持本机代理"),
+            None => anyhow::bail!("此应用不支持所选协议"),
         }
         Ok(provider)
     }
@@ -145,10 +150,14 @@ impl Provider {
         } else {
             "当前没有受管 CLI 选择，无需更改。"
         };
-        let preserved = if call.app == "codex" {
-            "保留账号、密钥和独立目录。Codex app-server 的默认模型和路由保持不变。"
-        } else {
-            "保留账号、密钥和独立目录。桌面和 SSH Hub 登录保持不变。"
+        let preserved = match crate::spec(&call.app)?.direct {
+            Some(Api::ResponsesHelper) => {
+                "保留账号、密钥和独立目录。app-server 的默认模型和路由保持不变。"
+            }
+            Some(Api::GeminiEnvironment) => {
+                "保留账号、密钥和独立目录。桌面和 SSH Hub 登录保持不变。"
+            }
+            None => "保留账号和独立目录中的登录信息。",
         };
         plan["message"] = json!(format!("{action}{preserved}"));
         crate::selection::describe(ctx, &mut plan, None)?;

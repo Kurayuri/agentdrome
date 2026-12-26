@@ -8,6 +8,7 @@ version = "0.2.0"
 dependencies = [
  "agentdrome-contracts",
  "agentdrome-core",
+ "agentdrome-native-spec",
  "agentdrome-platform",
  "agentdrome-transport",
  "anyhow",
@@ -38,6 +39,7 @@ name = "agentdrome-accounts"
 version = "0.2.0"
 dependencies = [
  "agentdrome-metrics",
+ "agentdrome-native-spec",
  "agentdrome-plugin-sdk",
  "anyhow",
  "chrono",
@@ -55,6 +57,7 @@ name = "agentdrome-agent-adapter"
 version = "0.2.0"
 dependencies = [
  "agentdrome-metrics",
+ "agentdrome-native-spec",
  "agentdrome-platform",
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -84,6 +87,7 @@ name = "agentdrome-antigravity"
 version = "0.2.0"
 dependencies = [
  "agentdrome-agent-adapter",
+ "agentdrome-native-spec",
  "agentdrome-platform",
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -268,9 +272,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-native-spec"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "agentdrome-platform"
 version = "0.2.0"
 dependencies = [
+ "agentdrome-native-spec",
  "anyhow",
  "rustix",
  "serde",
@@ -329,6 +341,7 @@ name = "agentdrome-providers"
 version = "0.2.0"
 dependencies = [
  "agentdrome-metrics",
+ "agentdrome-native-spec",
  "agentdrome-plugin-sdk",
  "anyhow",
  "reqwest",

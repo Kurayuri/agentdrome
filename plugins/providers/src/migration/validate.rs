@@ -1,5 +1,6 @@
 use super::Row;
 use crate::{Provider, assigned_revision, assigned_url, lifecycle};
+use agentdrome_native_spec::{Route, lookup};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +22,10 @@ fn provider(p: &Provider) -> Result<()> {
         matches!(p.custody.as_str(), "local" | "hub"),
         "托管位置无效"
     );
-    if matches!(p.protocol.as_str(), "chat" | "anthropic") {
+    let route = lookup(&p.app)
+        .and_then(|app| app.route(&p.protocol))
+        .context("应用与协议不匹配")?;
+    if route == Route::ProxyOnly {
         ensure!(
             !p.assigned && p.custody == "local",
             "代理协议仅允许本机账号"
@@ -32,13 +36,14 @@ fn provider(p: &Provider) -> Result<()> {
             p.revision > 0
                 && p.assigned_by.is_none()
                 && p.upstream_revision.is_none()
-                && (p.protocol != "native" || p.balance_method.disabled()),
+                && route.accepts(&p.custody)
+                && (route != Route::Native || p.balance_method.disabled()),
             "本机供应商授权不一致"
         );
         return Ok(());
     }
     ensure!(
-        p.custody == "hub" && p.protocol != "native" && p.balance_method.disabled(),
+        p.custody == "hub" && route.accepts(&p.custody) && p.balance_method.disabled(),
         "节点分配不允许持有密钥或查询余额"
     );
     let port = Url::parse(&p.base_url)?
@@ -151,11 +156,7 @@ pub(super) fn references(rows: &[Row], accounts: &Value) -> Result<()> {
         let account = public
             .get(p.account_id.as_str())
             .context("供应商关联账号不存在")?;
-        let kind = if p.protocol == "native" {
-            "native"
-        } else {
-            "api_key"
-        };
+        let kind = p.route().context("应用与协议或托管位置不匹配")?.kind();
         ensure!(
             account["app"] == p.app && account["kind"] == kind && account["custody"] == p.custody,
             "供应商与当前账号授权范围不一致"

@@ -572,7 +572,7 @@ impl Cli {
                             return native::proxy::run(&client, &dir, &app, caller, None, args)
                                 .await;
                         }
-                        return native::launch(client, &app, account, instance, args).await;
+                        return native::launch(client, &dir, &app, account, instance, args).await;
                     }
                     _ => unreachable!(),
                 }

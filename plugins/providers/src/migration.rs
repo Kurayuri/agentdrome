@@ -94,7 +94,10 @@ impl State {
 
 pub(super) fn snapshot(db: &mut Connection, call: &Call) -> Result<Value> {
     ensure!(
-        call.phase == Phase::Query && call.app.is_empty(),
+        call.phase == Phase::Query
+            && call.app.is_empty()
+            && !call.node.is_empty()
+            && call.node == call.local_node,
         "目录快照必须是全局读取"
     );
     let tx = db.transaction()?;
@@ -157,7 +160,10 @@ fn parse(rows: &[Value]) -> Result<Vec<Row>> {
 
 pub(super) fn restore(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value> {
     ensure!(
-        call.phase == Phase::Apply && call.app.is_empty(),
+        call.phase == Phase::Apply
+            && call.app.is_empty()
+            && !call.node.is_empty()
+            && call.node == call.local_node,
         "供应商迁移需本机全局确认"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

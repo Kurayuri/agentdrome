@@ -17,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/web"
 PY = [sys.executable, "-B"]
 DEPENDENCIES = {
-    "contracts": set(), "metrics": set(), "platform": set(),
+    "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
     "plugin-sdk": {"contracts"}, "core": {"contracts"}, "transport": {"contracts"},
-    "agent-adapter": {"plugin-sdk", "metrics", "platform"},
-    "agentdrome": {"contracts", "transport", "core", "platform"},
+    "agent-adapter": {"plugin-sdk", "metrics", "platform", "native-spec"},
+    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec"},
 }
-PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics"}
+PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics", "native-spec"}
 NPM = "npm.cmd" if os.name == "nt" else "npm"
 
 
@@ -201,7 +201,11 @@ def source(project):
         folder = Path(temporary) / f"agentdrome-{version(project)}-source"
         folder.mkdir()
         bundle_guides(folder)
-        files = [ROOT / f for f in ("Cargo.lock", "Cargo.toml", "scripts/framework", "plugins/pricing/data/seed.json")]
+        files = [ROOT / f for f in (
+            "Cargo.lock", "Cargo.toml", "scripts/framework", "scripts/check-native-example",
+            "plugins/pricing/data/seed.json",
+        )]
+        files.extend((ROOT / "crates/agent-adapter/examples").rglob("*.rs"))
         for pkg in project["packages"]:
             manifest = Path(pkg["manifest_path"])
             files.append(manifest)

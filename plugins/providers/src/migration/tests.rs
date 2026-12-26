@@ -39,6 +39,64 @@ fn apply(page: Value) -> Call {
 }
 
 #[test]
+fn current_historical_and_assigned_rows_need_an_enabled_route() {
+    let example = agentdrome_native_spec::lookup("demo-cli").is_some();
+    for (app, protocol, custody, allowed) in [
+        ("codex", "responses", "hub", true),
+        ("codex", "chat", "local", true),
+        ("codex", "chat", "hub", false),
+        ("codex", "anthropic", "hub", false),
+        ("agy", "gemini", "hub", true),
+        ("agy", "native", "hub", false),
+        ("agy", "chat", "local", false),
+        ("other", "native", "local", false),
+        ("demo-cli", "native", "local", example),
+        ("demo-cli", "native", "hub", false),
+        ("demo-cli", "responses", "local", false),
+        ("demo-cli", "gemini", "hub", false),
+    ] {
+        let mut p = local();
+        p.app = app.into();
+        p.protocol = protocol.into();
+        p.custody = custody.into();
+        p.balance_method = BalanceMethod::None;
+        if protocol == "native" {
+            p.base_url.clear();
+        }
+        let current = [Row::Current {
+            provider: p.clone(),
+        }];
+        let history = [
+            Row::History {
+                provider: p.clone(),
+                saved_at: 10,
+                reason: "remove".into(),
+            },
+            Row::Retired { id: p.id.clone() },
+        ];
+        assert_eq!(p.route().is_some(), allowed);
+        assert_eq!(validate::records(&current).is_ok(), allowed);
+        assert_eq!(validate::records(&history).is_ok(), allowed);
+        let account = json!({"id":p.account_id,"app":p.app,"custody":p.custody,
+            "kind":if protocol=="native" {"native"} else {"api_key"}});
+        assert_eq!(
+            validate::references(&current, &json!({"accounts":[account]})).is_ok(),
+            allowed
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = catalog::open(dir.path(), true).unwrap();
+        let mut call = apply(Value::Null);
+        call.capability = "provider.receive".into();
+        call.role = agentdrome_plugin_sdk::Role::Node;
+        call.hub_id = Some(Uuid::new_v4().to_string());
+        call.input = json!({"port":9345,"providers":[p]});
+        let accepted = allowed && custody == "hub";
+        assert_eq!(crate::receive(&mut db, &call).is_ok(), accepted);
+        assert_eq!(catalog::list(&db, "").unwrap().len(), usize::from(accepted));
+    }
+}
+
+#[test]
 fn assigned_records_retain_both_proofs_and_remain_bound_to_the_issuing_hub() {
     let temp = tempfile::tempdir().unwrap();
     let mut ctx = Context::for_test(temp.path());

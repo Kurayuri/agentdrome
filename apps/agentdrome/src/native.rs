@@ -1,11 +1,22 @@
 //! Terminal bridge for the native CLIs. Never pass a key in argv, profiles or
-//! logs. Managed homes are explicitly selected by the product plugin.
+//! logs. Applications describe selections, the host derives allowed homes.
+#[cfg(target_os = "linux")]
+mod admission;
+
+#[cfg(not(target_os = "linux"))]
+impl crate::host::App {
+    pub(crate) async fn native(&self, _: &agentdrome_transport::Request) -> Outcome<Value> {
+        Err(Fault::new("unavailable", "该平台未启用原生客户端"))
+    }
+}
+#[cfg(target_os = "linux")]
+pub(crate) mod profile;
 pub(crate) mod proxy;
 #[cfg(target_os = "linux")]
 pub(crate) mod resume;
 use crate::client::Client;
 use agentdrome_contracts::{Fault, Outcome};
-use agentdrome_core::private_dir;
+use agentdrome_native_spec::{Api, lookup};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,6 +31,7 @@ use std::{
 /// the same binary and default home that it supplied to the adapter, even if
 /// the invoking terminal has a different environment from the running service.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LaunchPlan {
     binary: PathBuf,
     default_home: Option<PathBuf>,
@@ -29,27 +41,24 @@ struct LaunchPlan {
 
 #[cfg(target_os = "linux")]
 pub fn launch_plan(app: &str, profile: Value) -> Outcome<Value> {
-    let (binary, override_home, home) = match app {
-        "codex" => (
-            "AGENTDROME_CODEX_BIN",
-            "AGENTDROME_CODEX_HOME",
-            "CODEX_HOME",
-        ),
-        "agy" => (
-            "AGENTDROME_AGY_BIN",
-            "AGENTDROME_AGY_HOME",
-            "GEMINI_CLI_HOME",
-        ),
-        _ => return Err(crate::host::invalid()),
-    };
-    let binary = agentdrome_platform::command::configured(app, binary).ok_or_else(|| {
-        Fault::new(
-            "unavailable",
-            format!("找不到 {app}，请检查宿主的 {binary} 和 PATH"),
-        )
-    })?;
-    let default_home = std::env::var_os(override_home)
-        .or_else(|| std::env::var_os(home))
+    let spec = lookup(app).ok_or_else(crate::host::invalid)?;
+    let configured = std::env::var_os(spec.binary_env).is_some();
+    let binary = (spec.allow_path || configured)
+        .then(|| agentdrome_platform::command::configured(spec.program, spec.binary_env))
+        .flatten()
+        .ok_or_else(|| {
+            let hint = if spec.allow_path {
+                " 和 PATH"
+            } else {
+                " 的绝对路径"
+            };
+            Fault::new(
+                "unavailable",
+                format!("找不到 {app}，请检查宿主的 {}{hint}", spec.binary_env),
+            )
+        })?;
+    let default_home = std::env::var_os(spec.override_env)
+        .or_else(|| std::env::var_os(spec.home_env))
         .map(PathBuf::from);
     serde_json::to_value(LaunchPlan {
         binary,
@@ -99,8 +108,9 @@ fn format_instance_command(result: &mut Value, home: Option<&Path>) {
 
 pub async fn credential(client: &Client, app: &str, provider: &str, revision: u64) -> Result<()> {
     ensure!(
-        app == "codex" && !io::stdout().is_terminal(),
-        "only available to a local Codex credential helper"
+        lookup(app).and_then(|spec| spec.direct) == Some(Api::ResponsesHelper)
+            && !io::stdout().is_terminal(),
+        "only available to an approved local credential helper"
     );
     let response = client
         .rpc(
@@ -114,14 +124,17 @@ pub async fn credential(client: &Client, app: &str, provider: &str, revision: u6
     io::stdout().lock().write_all(key.as_bytes())?;
     Ok(())
 }
+#[cfg(target_os = "linux")]
 pub async fn launch(
     client: Client,
+    dir: &Path,
     app: &str,
     account: Option<String>,
     instance: Option<uuid::Uuid>,
     args: Vec<OsString>,
 ) -> Result<()> {
-    ensure!(matches!(app, "codex" | "agy"), "expected codex or agy");
+    use std::os::unix::process::CommandExt;
+    let spec = lookup(app).context("不支持的本机应用")?;
     let direct = matches!(&client, Client::Direct(_));
     let response = client
         .rpc(
@@ -129,142 +142,36 @@ pub async fn launch(
             json!({"app":app,"account_id":account,"instance_id":instance}),
         )
         .await?;
-    drop(client); // release a one-shot host lock before Codex calls its helper
-    let LaunchPlan {
-        binary,
-        default_home,
-        user_home,
-        profile: spec,
-    } = serde_json::from_value(response).context("无效的启动信息，请检查本机服务版本")?;
-    ensure!(binary.is_absolute(), "expected absolute executable path");
-    let mut command = Command::new(binary);
+    drop(client); // release a one-shot host lock before a child calls its helper
+    let plan: LaunchPlan =
+        serde_json::from_value(response).context("无效的启动信息，请检查本机服务版本")?;
     ensure!(
-        spec["instance_id"] == json!(instance),
-        "启动配置不匹配，请核对本机服务与插件版本"
+        plan.binary.is_absolute(),
+        "expected absolute executable path"
     );
-    if instance.is_some() {
-        ensure!(
-            account.is_none() && args.is_empty() && spec["mode"] == "account",
-            "使用受管实例时不可另外指定账号或启动参数"
-        );
-        #[cfg(target_os = "linux")]
-        {
-            let settings: agentdrome_platform::launch::Settings =
-                serde_json::from_value(spec["settings"].clone()).context("实例配置无效")?;
-            settings.validate(app)?;
-            if let Some(project) = settings.project {
-                command.current_dir(project.path);
-            }
-            command.args(settings.args);
-        }
-        #[cfg(not(target_os = "linux"))]
-        anyhow::bail!("该平台未启用受管实例");
-    }
-    // Only a standalone Codex default profile can need this path to run its
-    // credential helper. A running service already owns its vault settings.
-    if !(direct && app == "codex" && spec["mode"] == "default") {
-        command.env_remove("AGENTDROME_VAULT_KEY_FILE");
-    }
-    if spec["mode"] == "default" {
-        let home_key = if app == "codex" {
-            "CODEX_HOME"
-        } else {
-            "GEMINI_CLI_HOME"
-        };
-        if let Some(home) = default_home {
-            ensure!(home.is_absolute(), "宿主默认配置目录必须是绝对路径");
-            command.env(home_key, home);
-        } else {
-            ensure!(
-                user_home == std::env::var_os("HOME").map(PathBuf::from),
-                "终端与本机服务的 HOME 不同，请为服务指定原生客户端配置目录"
-            );
-            command.env_remove(home_key);
-        }
-    } else {
-        ensure!(
-            spec["mode"] == "account" || app == "agy" && spec["mode"] == "provider",
-            "invalid profile mode"
-        );
-        let home = Path::new(spec["home"].as_str().context("invalid profile")?);
-        ensure!(home.is_absolute(), "profile path must be absolute");
-        private_dir(home)?;
-        match app {
-            "codex" => {
-                command.env("CODEX_HOME", home);
-                for key in [
-                    "OPENAI_API_KEY",
-                    "CODEX_API_KEY",
-                    "OPENAI_BASE_URL",
-                    "CODEX_ACCESS_TOKEN",
-                    "OPENAI_ORG_ID",
-                    "OPENAI_PROJECT_ID",
-                ] {
-                    command.env_remove(key);
-                }
-            }
-            "agy" => {
-                command
-                    .env("HOME", home)
-                    .env("XDG_CONFIG_HOME", home.join(".config"))
-                    .env("XDG_DATA_HOME", home.join(".local/share"))
-                    .env("XDG_STATE_HOME", home.join(".local/state"))
-                    .env("XDG_CACHE_HOME", home.join(".cache"));
-                for key in [
-                    "GEMINI_API_KEY",
-                    "GOOGLE_GEMINI_BASE_URL",
-                    "GEMINI_CLI_HOME",
-                    "GOOGLE_API_KEY",
-                    "GEMINI_MODEL",
-                    "GOOGLE_APPLICATION_CREDENTIALS",
-                    "GOOGLE_GENAI_USE_VERTEXAI",
-                    "GOOGLE_GENAI_USE_ENTERPRISE",
-                ] {
-                    command.env_remove(key);
-                }
-                if spec["mode"] == "provider" {
-                    let provider = &spec["provider"];
-                    ensure!(provider["protocol"] == "gemini", "wrong provider protocol");
-                    command
-                        .env(
-                            "GEMINI_API_KEY",
-                            provider["api_key"]
-                                .as_str()
-                                .context("missing Gemini API key")?,
-                        )
-                        .env(
-                            "GOOGLE_GEMINI_BASE_URL",
-                            provider["base_url"]
-                                .as_str()
-                                .context("missing Gemini endpoint")?,
-                        );
-                } else {
-                    eprintln!(
-                        "AGY uses an isolated home; the system keyring may still be shared. Verify the active account."
-                    );
-                }
-            }
-            _ => unreachable!(),
-        }
-        if instance.is_none()
-            && args.is_empty()
-            && let Some(model) = spec["model"].as_str()
-        {
-            command.arg("--model").arg(model);
-        }
-    }
+    let mut command = Command::new(&plan.binary);
+    let selection = profile::Selection::from_host(
+        spec,
+        &dir.canonicalize()?,
+        &plan,
+        account.as_deref(),
+        instance,
+    )?;
+    selection.apply(spec, &mut command, &plan, direct, &args)?;
     command.args(args);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(command.exec().into())
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status()?;
-        ensure!(status.success(), "agent exited with {status}");
-        Ok(())
-    }
+    Err(command.exec().into())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn launch(
+    _: Client,
+    _: &Path,
+    _: &str,
+    _: Option<String>,
+    _: Option<uuid::Uuid>,
+    _: Vec<OsString>,
+) -> Result<()> {
+    anyhow::bail!("该平台未启用原生客户端启动")
 }
 
 #[cfg(test)]

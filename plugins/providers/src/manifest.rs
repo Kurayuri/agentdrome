@@ -1,15 +1,16 @@
+use agentdrome_native_spec::{apps, form_apps, protocols};
 use agentdrome_plugin_sdk::{Capability, Effect, Manifest, Visibility};
 use serde_json::json;
 pub fn manifest() -> Manifest {
     use Effect::*;
     let id = json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}});
     let input = json!({"type":"object","required":["name","app","account_id","protocol","model"],"additionalProperties":false,
-    "properties":{
+    "x-native-apps":form_apps(),"properties":{
         "id":{"type":"string"},
         "name":{"type":"string","minLength":1,"maxLength":256},
-        "app":{"type":"string","enum":["codex","agy"]},
+        "app":{"type":"string","enum":apps()},
         "account_id":{"type":"string","minLength":1},
-        "protocol":{"type":"string","enum":["native","responses","gemini","chat","anthropic"]},
+        "protocol":{"type":"string","enum":protocols()},
         "model":{"type":"string","minLength":1},
         "base_url":{"type":"string","description":"留空使用官方地址，原生账号必须留空"},
         "balance_method":{"type":"string","enum":["none","credit_grants","deepseek"],
@@ -39,8 +40,8 @@ pub fn manifest() -> Manifest {
         "required":["schema","records"],"additionalProperties":false,"properties":{
         "schema":{"const":1},"records":{"type":"array","minItems":1,"maxItems":100,
         "items":{"type":"object","required":["name","app","model","protocol","base_url"],
-            "additionalProperties":false,"properties":{"name":{"type":"string"},"app":{"type":"string"},
-            "model":{"type":"string"},"protocol":{"type":"string"},"base_url":{"type":"string"}}}}}})))
+            "additionalProperties":false,"properties":{"name":{"type":"string"},"app":{"type":"string","enum":apps()},
+            "model":{"type":"string"},"protocol":{"type":"string","enum":protocols()},"base_url":{"type":"string"}}}}}})))
     .capability(local("provider.copy","复用供应商配置",Write,json!({"type":"object",
         "required":["id","account_id"],"additionalProperties":false,"properties":{
         "id":{"type":"string"},"account_id":{"type":"string"},"name":{"type":"string"},
