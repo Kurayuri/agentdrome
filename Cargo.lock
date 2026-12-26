@@ -304,6 +304,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-resources"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-routing"
 version = "0.2.0"
 dependencies = [
