@@ -3,6 +3,13 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+/// A completed Grok Build turn can sum multiple API calls to each model.
+/// Preserve the existing wire key and request count for both imported and
+/// freshly scanned rows. Neither implies a single request's context or timing.
+pub fn prompt_model_group(app: &str, source: &str) -> bool {
+    app == "grokbuild" && source == "grok_session"
+}
+
 /// Model names can use provider/model syntax. Reject free text and file paths.
 pub fn model(value: &str) -> Option<String> {
     (!value.is_empty()

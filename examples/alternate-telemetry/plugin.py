@@ -37,7 +37,7 @@ FILTER = {
 }
 QUERY = {
     **FILTER,
-    **{name: {"type": "string"} for name in ("model", "tier", "effort", "instance")},
+    **{name: {"type": "string"} for name in ("model", "tier", "effort", "instance", "source")},
     "channel": {"type": "string", "enum": ["sessions", "gateway"], "default": "sessions"},
     "kind": {"type": "string", "enum": ["detail", "daily"]},
 }
@@ -514,7 +514,7 @@ def selected(item, op, data, aliases):
     if op == "quota":
         fields.update(status=item["status"], target_id=meta.get("id"))
     else:
-        fields.update(model=item["model"], tier=item.get("tier"), effort=item.get("effort"),
+        fields.update(model=item["model"], source=item["source"], tier=item.get("tier"), effort=item.get("effort"),
                       kind="daily" if item.get("end") is not None else "detail",
                       status=meta.get("outcome"), instance=meta.get("instance"))
     return all(name not in data or data[name] == value for name, value in fields.items())
@@ -549,6 +549,10 @@ def query(state, op, data):
         result = dict(totals(items), groups=[
             dict(totals(group), node=k[0], app=k[1], model=k[2]) for k, group in sorted(groups.items())
         ])
+        groups_of_calls = sum(row["requests"] for row in items
+                              if row["app"] == "grokbuild" and row["source"] == "grok_session")
+        if groups_of_calls:
+            result["prompt_model_groups"] = groups_of_calls
         if mapped:
             result["mapped_accounts"] = [dict(totals(group), alias=alias)
                                          for alias, group in sorted(mapped.items())]

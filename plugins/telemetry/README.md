@@ -22,7 +22,7 @@ agentdrome invoke telemetry.quota --input '{"app":"agy","limit":40}'
 agentdrome invoke telemetry.health --app codex --input '{}'
 ```
 
-不带 `--apply` 只预览同步意图。控制台手动同步默认只采集用量，点击“刷新”只读取现有账本。CLI 省略输入时同时采集用量和配额。`quota:false` 跳过可能联网的原生额度查询，`usage:false` 只采集配额。定时同步默认关闭，由宿主按 `AGENTDROME_SYNC_SECONDS` 配置，最小间隔 10 秒，定时拉取配额另需 `AGENTDROME_SYNC_QUOTA=1`。
+不带 `--apply` 只预览同步意图。控制台手动同步默认只采集用量，点击“刷新”只读取现有账本。CLI 省略输入时按当前应用可用的采集器决定用量和配额选项。`quota:false` 跳过可能联网的原生额度查询，`usage:false` 只采集配额。定时同步默认关闭，由宿主按 `AGENTDROME_SYNC_SECONDS` 配置，最小间隔 10 秒，定时拉取配额另需 `AGENTDROME_SYNC_QUOTA=1`。
 
 在 `telemetry.health` 查看独立的 `usage.last_success` 和 `usage.last_error`。首次采集前 `usage` 是空对象。顶层 `last_success` 可能来自配额。最近确认的用量批次会报告尚待入账的 `usage.remaining` 条记录和 `usage.deferred` 个待重试项。未升级的账本或未提供精确计数的采集插件可能缺少这些字段。顶层 `pending` 是已入账但等待上报的批次数。
 
@@ -30,6 +30,40 @@ agentdrome invoke telemetry.health --app codex --input '{}'
 - Antigravity 默认读取 `~/.gemini/{antigravity-cli,antigravity}/brain/*/.system_generated/logs/transcript_full.jsonl`，可用 `AGENTDROME_AGY_HOME` 指定 Gemini 根或应用根。未设置时优先使用 `GEMINI_CLI_HOME`，再回退到默认路径。只统计已完成的 `PLANNER_RESPONSE`，同一步骤保留最后状态。缺模型标记为 `unknown`。当前不会读取私有原生对话库恢复缺失的模型或耗时。
 - Linux 下按应用同步也包含 `agentdrome launch` 创建的独立原生账号与 Gemini 供应商目录，包括仍保留在磁盘的旧配置修订。[当前受管实现](../../docs/framework/managed-transfer.md)通过私有能力 `runtime.transcripts` 返回目录，采集器只读取其中同格式的日志，使用原有游标及会话 ID 去重。路径、对话正文和登录凭据保留在本机。来源证据支持的账号和供应商引用可以随计量上报。直接查询 `usage.collect --app codex` 或 `--app agy` 时，`managed_profiles` 是发现的目录数。当前受管实现禁用或发现失败时该值为空，`deferred` 加一，默认目录仍可采集。清理磁盘目录不会移除历史账本。原生配额仅针对当前可查询的官方登录。
 - `input` 是未缓存的输入，`cache_read`、`cache_write`、`output` 单列。新安装默认使用离线 LiteLLM 目录。旧节点保留手工表及原有绑定，须显式迁入覆盖项再切换。详见[计价与补价指南](../pricing/README.md)。
+
+## 其他会话来源与旧账核对
+
+发行包附带 `agentdrome-extra-usage`。它需要在有日志的设备上单独安装、启用。只提供默认目录的 `usage.collect`，没有启动客户端、管理供应商或查询额度的能力。确认程序可信后，从发行目录执行以下命令。`--trust` 允许插件以当前用户身份运行。最后两行分别预览、确认对 Claude Code 的用量采集。
+
+```sh
+./agentdrome plugin install "$PWD/agentdrome-extra-usage" --trust
+./agentdrome plugin enable extra-usage --apply
+./agentdrome invoke telemetry.sync --app claude --input '{"quota":false}'
+./agentdrome invoke telemetry.sync --app claude --input '{"quota":false}' --apply
+```
+
+| 客户端 | `--app` | 账本 `source` | 旧请求键前缀 |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | `session_log` | `session:` |
+| Gemini CLI | `gemini` | `gemini_session` | `gemini_session:` |
+| OpenCode | `opencode` | `opencode_session` | `opencode_session:` |
+| Pi | `pi` | `pi_session` | `pi_session:` |
+| Grok Build | `grokbuild` | `grok_session` | `grok_session:` |
+
+Gemini CLI 和 Antigravity 分属 `gemini` 和 `agy`。每个应用单独推进游标，`telemetry.health` 中的 `usage.checkpoint.source_id` 为应用名加 `_session`。本机日志不足以证明账号和供应商时，`metadata_v2.evidence` 保持 `unknown`。中心接收计量字段、稳定事件 ID、来源和本次报价，不需要安装解析器。卸载插件会停止新的解析，已入账记录和已确认目的地的待传批次仍保留。
+
+导入 CC Switch 快照时，请核实原节点映射。相同节点、应用、事件 ID、计数口径及四项 Token 匹配时，重扫认作已有明细，沿用导入金额，不创建新的上传批次。不同 ID 不能仅凭前缀合并。旧库中明确写入的零美元保留为已记录，未提供金额时保持未知。需要估算历史未知金额时，先预览 `telemetry.reprice`。
+
+**Grok Build 每条会话明细表示一个提示词在一个模型上的合计。** 同一条可能包含多次 API 调用。`requests` 按一条计，`telemetry.summary.prompt_model_groups` 标出其中可识别的合计条数。`telemetry.sources` 在相应来源显示 `request_unit=prompt_model` 和 `proxy_matching=aggregate_only`。若同一时段还导入过旧代理明细，只有单行符合下文 600 秒规则时才会排除会话行。多次调用的拆分明细可能与提示词合计重复，请按来源分别核对，不要把两组相加。
+
+```sh
+./agentdrome invoke telemetry.sources --input '{"app":"grokbuild"}'
+./agentdrome invoke telemetry.summary --input '{"app":"grokbuild","source":"grok_session"}'
+./agentdrome invoke analysis.usage --input '{"app":"grokbuild","source":"proxy"}'
+./agentdrome invoke telemetry.exclusions --input '{"app":"grokbuild"}'
+```
+
+`source` 精确匹配账本当前的来源，可用于 `telemetry.summary`、`telemetry.history`、`telemetry.reprice` 和 `analysis.usage`。筛选遵循原通道及覆盖规则，不恢复已排除的行。`proxy` 指导入的旧代理明细，原生网关另选 `channel=gateway`。压缩后会话日汇总的来源为 `retained_sessions`，无法再按原来源或提示词拆分。
 
 ## 归属与证据
 
@@ -150,9 +184,10 @@ python3 -B plugins/sync/tests/isolated.py -v
 python3 -B examples/alternate-telemetry/test_roundtrip.py -v
 cargo build --workspace
 python3 -B tests/framework/telemetry.py --bin "$PWD/target/debug/agentdrome" -v
+python3 -B tests/framework/extra_ingest.py --bin "$PWD/target/debug/agentdrome" -v
 ```
 
-测试使用临时目录和合成夹具。`isolated.py` 启动四个真实插件进程，由测试程序代理依赖调用，模拟断线、拒绝、重复投递和网关积压恢复。`tests/framework/telemetry.py` 通过真实 CLI 验证 235 行账本双向切换、损坏快照拒绝、并发读取、重叠历史和更换中心时的队列暂停与恢复。并发读取测试需允许本机监听 `127.0.0.1`。测试均不连接真实 Hub 或查询真实账户。
+测试使用临时目录和合成夹具。`isolated.py` 启动四个真实插件进程，由测试程序代理依赖调用，模拟断线、拒绝、重复投递和网关积压恢复。`tests/framework/telemetry.py` 通过真实 CLI 验证 235 行账本双向切换、损坏快照拒绝、并发读取、重叠历史和更换中心时的队列暂停与恢复。`extra_ingest.py` 使用五种合成会话、旧库与临时中心，检查来源筛选、未定价费用、卸载后的补传和确认丢失后的去重。回环测试需允许本机监听 `127.0.0.1`。测试均不连接真实 Hub 或查询真实账户。
 
 ## 备份与安全恢复本机账本
 

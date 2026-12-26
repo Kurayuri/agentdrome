@@ -76,15 +76,25 @@ pub fn read(db: &Connection, input: Value) -> Result<Value> {
             |r| {
                 let raw = r.get::<_, u64>(7)?;
                 let visible = r.get::<_, u64>(11)?;
-                Ok(json!({
-                    "node":r.get::<_,String>(0)?, "app":r.get::<_,String>(1)?,
-                    "channel":r.get::<_,String>(2)?, "source":r.get::<_,String>(3)?,
+                let app: String = r.get(1)?;
+                let channel: String = r.get(2)?;
+                let source: String = r.get(3)?;
+                let mut item = json!({
+                    "node":r.get::<_,String>(0)?, "app":app,
+                    "channel":channel, "source":source,
                     "rank":r.get::<_,u8>(4)?,
                     "first_at":r.get::<_,i64>(5)?, "last_at":r.get::<_,i64>(6)?,
                     "raw_rows":raw, "detail_rows":r.get::<_,u64>(8)?,
                     "daily_rows":r.get::<_,u64>(9)?, "observations":r.get::<_,u64>(10)?,
                     "visible_rows":visible, "excluded_rows":raw-visible
-                }))
+                });
+                if channel == "sessions"
+                    && agentdrome_metrics::observed::prompt_model_group(&app, &source)
+                {
+                    item["request_unit"] = "prompt_model".into();
+                    item["proxy_matching"] = "aggregate_only".into();
+                }
+                Ok(item)
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;

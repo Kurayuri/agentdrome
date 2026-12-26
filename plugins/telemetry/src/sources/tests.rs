@@ -86,6 +86,48 @@ fn reports_match_each_channel_and_stored_daily_rows_are_not_request_counts() {
 }
 
 #[test]
+fn source_filters_apply_after_legacy_exclusions_and_keep_gateway_separate() {
+    let db = fixture();
+    let select = |filter| {
+        let filter = serde_json::from_value(filter).unwrap();
+        query::history(&db, &filter, false).unwrap()["records"].clone()
+    };
+    // "hidden" is covered by a day, "session" by a successful proxy.
+    let visible = select(json!({"source":"codex_session"}));
+    assert_eq!(visible.as_array().unwrap().len(), 1);
+    assert_eq!(visible[0]["id"], "detail");
+    assert_eq!(select(json!({"source":"gateway"}))[0]["id"], "historical");
+    assert_eq!(
+        select(json!({"source":"gateway","channel":"gateway"}))[0]["id"],
+        "gateway:native"
+    );
+    assert_eq!(
+        select(json!({"source":"codex_session","channel":"gateway"})),
+        json!([])
+    );
+
+    for (id, source) in [("turn", "grok_session"), ("gateway:turn", "gateway")] {
+        let row = json!({"id":id,"app":"grokbuild","provider":"local","source":source,
+            "at":33,"model":"g","input":2,"output":4});
+        ledger::ingest(&db, "a", "grokbuild", true, json!({"records":[row]})).unwrap();
+    }
+    let filter = serde_json::from_value(json!({"app":"grokbuild"})).unwrap();
+    let total = query::summary(&db, &filter, true).unwrap();
+    assert_eq!(total["requests"], 1);
+    assert_eq!(total["prompt_model_groups"], 1);
+    let report = read(&db, json!({"app":"grokbuild"})).unwrap();
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].get("request_unit").is_none());
+    assert_eq!(items[1]["request_unit"], "prompt_model");
+    assert_eq!(items[1]["proxy_matching"], "aggregate_only");
+    let counts = &query::reconcile(&db, &filter).unwrap()["counts"];
+    assert_eq!(counts["linked"], 0);
+    assert_eq!(counts["no_session_id"], 1);
+    assert_eq!(counts["no_gateway_id"], 1);
+}
+
+#[test]
 fn narrower_range_does_not_revive_covered_rows_or_split_a_day() {
     let db = fixture();
     let range = read(&db, json!({"node":"a","app":"codex","from":2,"to":11})).unwrap();

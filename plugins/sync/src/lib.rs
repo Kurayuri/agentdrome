@@ -29,7 +29,7 @@ fn manifest(id: &str) -> Manifest {
             .visibility(Visibility::Private))
         .capability(quota::capability())
         .capability(Capability::new("telemetry.sync","同步用量与配额",Effect::Refresh)
-            .description("会话用量包含默认目录和受管 CLI 目录。查询配额时可能访问官方服务。节点待上传内容保存在本机。")
+            .description("按应用选择已启用的用量与配额采集器，读取范围由采集器决定。查询配额时可能访问官方服务。节点待上传内容保存在本机。")
             .resource("sync")
             .input(json!({"type":"object","additionalProperties":false,
                 "properties":{"usage":{"type":"boolean","default":true},"quota":{"type":"boolean","default":true}}})))
@@ -111,12 +111,16 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         let quota = opts.quota.unwrap_or_else(|| available("quota.collect"));
         ensure!(usage || quota, "enable at least one collector");
         if call.phase == Phase::Preview {
+            let collector = ctx
+                .resolutions()
+                .filter(|_| usage)
+                .and_then(|r| r["usage.collect"]["id"].as_str());
             return Ok(
-                json!({"app":call.app,"usage":usage,"quota":quota,"writes_ledger":true,"queues_upload":queue::destination(call).is_some(),
+                json!({"app":call.app,"usage":usage,"usage_collector":collector,"quota":quota,"writes_ledger":true,"queues_upload":queue::destination(call).is_some(),
                 "message":match (usage,quota) {
-                    (true,true) => "采集默认和受管 CLI 会话用量并查询原生配额，可能访问官方服务。",
+                    (true,true) => "使用已选采集器读取会话用量并查询原生配额，可能访问官方服务。",
                     (false,true) => "将查询原生配额并写入本机账本，可能访问官方服务。",
-                    _ => "读取默认和受管 CLI 的会话用量并写入本机账本。"
+                    _ => "使用已选采集器读取会话用量并写入本机账本。"
                 }}),
             );
         }

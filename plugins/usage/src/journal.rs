@@ -200,10 +200,30 @@ fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Resu
             row.id.clone_from(id);
         }
     }
+    write_revisions(db, recent_first(records, deferred), Order::EventTime)
+}
+
+enum Order {
+    EventTime,
+    SourceRank,
+}
+
+/// The caller already checked each unique winner against the last published
+/// source rank. A completed message or corrected creation time can be earlier
+/// than the event it supersedes.
+pub(crate) fn persist_ranked(db: &Connection, winners: &[Usage]) -> Result<()> {
+    write_revisions(db, winners, Order::SourceRank)
+}
+
+fn write_revisions<'a>(
+    db: &Connection,
+    records: impl IntoIterator<Item = &'a Usage>,
+    order: Order,
+) -> Result<()> {
     let mut lookup = db.prepare("SELECT payload, revision FROM metering WHERE id=?1")?;
     let mut write =
         db.prepare("INSERT OR REPLACE INTO metering(id,payload,revision) VALUES (?1,?2,?3)")?;
-    for row in recent_first(records, deferred) {
+    for row in records {
         let mut payload = serde_json::to_string(row)?;
         let previous: Option<(String, u64)> = lookup
             .query_row([&row.id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -214,7 +234,7 @@ fn persist(db: &Connection, records: &mut [Usage], deferred: &mut usize) -> Resu
                 let old: Usage = serde_json::from_str(&body)?;
                 // A newer copy may have moved, been archived, or become
                 // temporarily undiscoverable. Never roll a measurement back.
-                if row.at < old.at {
+                if matches!(order, Order::EventTime) && row.at < old.at {
                     continue;
                 }
                 // Upgrading the parser alone is not a reason to reprice every
@@ -263,13 +283,24 @@ pub fn collect(
     request: Request,
     scanner: Scanner,
 ) -> Result<Value> {
+    collect_with(dir, app, &homes[0].root, request, |db| {
+        refresh(db, app, homes, scanner, Duration::from_secs(5))
+    })
+}
+
+/// Each collector owns its file cache. Cursor validation, epoch resets,
+/// journal paging and the revision history are shared across implementations.
+pub(crate) fn collect_with(
+    dir: &Path,
+    app: &str,
+    root: &Path,
+    request: Request,
+    refresh: impl FnOnce(&mut Connection) -> Result<()>,
+) -> Result<Value> {
     let limit = request.limit.unwrap_or(100);
     ensure!((1..=500).contains(&limit), "limit must be 1..500");
     fs::create_dir_all(dir)?;
-    let namespace = format!(
-        "{:x}",
-        Sha256::digest(homes[0].root.as_os_str().as_encoded_bytes())
-    );
+    let namespace = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
     let mut db = Connection::open(dir.join(format!("{app}-{}.db", &namespace[..16])))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -303,7 +334,7 @@ pub fn collect(
     let mut available = pending(&tx)?;
     if seq == 0 || available <= limit {
         tx.commit()?;
-        refresh(&mut db, app, homes, scanner, Duration::from_secs(5))?;
+        refresh(&mut db)?;
         tx = db.transaction()?;
         available = pending(&tx)?;
     }

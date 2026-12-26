@@ -9,7 +9,7 @@
 ```
 
 - 时间单位为 Unix 秒。范围为 `[from,to)`。UTC 偏移是整段查询固定的分钟数，默认 0，东八区为 480。按本地整点、午夜、周一和自然月起点构造 `hour`、`day`、`week`、`month`。跨夏令时转换时请分段查询。
-- 基础筛选沿用请求历史，包括 `node`、`app`、`provider`、`model`、`instance`、`tier`、`effort`、`status` 和账号条件。`channel` 默认 `sessions`，网关用量选择 `gateway` 单独查看。`kind` 可以只选 `detail` 明细或 `daily` 日汇总。
+- 基础筛选沿用请求历史，包括 `node`、`app`、`source`、`provider`、`model`、`instance`、`tier`、`effort`、`status` 和账号条件。`channel` 默认 `sessions`，网关用量选择 `gateway` 单独查看。`kind` 可以只选 `detail` 明细或 `daily` 日汇总。
 - `total`、`details`、`daily` 和 `unbucketed` 都采用账本汇总格式。金额为精确美元字符串，分别保留已记录、估算和价格未知请求。未缓存输入、缓存读和缓存写互不重复。缓存命中占比按 `cache_read / (input + cache_read + cache_write)` 计算，分母为零时未知。
 - 账本只选取完整落入查询范围的日汇总。小时趋势不拆日汇总。跨越当前时区桶边界的日汇总也单列到 `unbucketed`，它已经计入总计和排行。趋势各桶与单列金额之和等于总计。`trend` 按时间升序只返回有数据的桶，最多 2048 个，空档不推算。
 - `group_by` 支持 `model`、`node`、`node_model`、`app`、`provider` 和 `account`。排行默认按费用降序，`limit` 默认 100、最多 500。`offset` 与 `limit` 只影响排行，检查 `group_count` 和 `has_more` 即可翻页。节点内账号须同时指定 `node` 和 `app`。同名 ID 只有通过 `account_map` 显式映射才跨机合并。
@@ -19,6 +19,8 @@
 ```
 
 下钻时把选中分组的 `filter` 合并到原筛选，将时间范围与桶的 `[from,to)` 取交集，用 `telemetry.history` 读取。仅查看请求时再传 `kind=detail`。没有可靠归属或已合并多个原始组的 `filter` 为 `null`。合并组可以从 `members` 选择原始成员。名称、隐藏、顺序与模型归类见[展示规则](../display/README.md)。
+
+Grok Build 的 `grok_session` 明细按提示词和模型合计，可能包含多次请求。它们计入用量与费用，数量单列于 `performance.prompt_model_groups`，不参与单次请求的性能统计。合并查看旧代理时请[按来源分开核对](../telemetry/README.md)。
 
 `performance` 仅统计请求明细。每项延迟返回样本数、均值（毫秒）和占明细的比例。有效的零耗时参与均值，缺失值不参与。后续 Token 间隔先对每个请求计算 `(latency_ms - first_token_ms) / (output - 1)`，再对有效请求取平均。输出少于两个 Token、计数未知、时间缺失或首 Token 晚于结束均跳过此项。失败率分母只含状态已知请求，优先使用成功计数，再参考明确结果和 HTTP 状态码。`status_coverage` 单列已知状态占比。没有分母时比例和均值为 `null`。
 
