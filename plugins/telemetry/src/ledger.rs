@@ -2,10 +2,13 @@
 //! Canonical entries retain displaced observations for reconciliation.
 //! The reporting view is the only input to history and totals.
 mod identity;
+mod revision;
 use crate::retention;
-use agentdrome_metrics::{Observation, Usage, UsageMetadata, text};
+use agentdrome_metrics::{Observation, Usage, text};
 use anyhow::{Result, ensure};
 pub use identity::{public_id, stored_id};
+pub use revision::replayed;
+use revision::{Change, classify};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -163,37 +166,6 @@ impl Entry {
     }
 }
 
-pub fn same_measurement(a: &Usage, b: &Usage) -> bool {
-    a.at == b.at
-        && a.source == b.source
-        && a.model == b.model
-        && a.tokens_known() == b.tokens_known()
-        && (a.input, a.output, a.cache_read, a.cache_write)
-            == (b.input, b.output, b.cache_read, b.cache_write)
-}
-
-/// A rebuilt scanner can have a different view of the same session's
-/// location. A newer counter revision must not transfer its ownership.
-/// Conflicting corrections keep their original quotation in quarantine.
-fn preserves_origin(before: &Usage, after: &Usage) -> bool {
-    if before.provider != after.provider || before.source != after.source {
-        return false;
-    }
-    let Some(old) = &before.metadata else {
-        // v1 did not carry a profile binding.
-        return true;
-    };
-    let unknown = UsageMetadata::default();
-    let new = after.metadata.as_ref().unwrap_or(&unknown);
-    old.evidence == new.evidence
-        && old.source_ref == new.source_ref
-        && old.instance == new.instance
-        && old.account_ref == new.account_ref
-        && old.provider_ref == new.provider_ref
-        && old.config_revision == new.config_revision
-        && old.provider_revision == new.provider_revision
-}
-
 /// An exact key lookup shared by ingestion and the pre-commit review.
 pub fn lookup(db: &Connection, key: (&str, &str, &str, &str)) -> Result<Option<Entry>> {
     let body: Option<String> = db
@@ -201,20 +173,6 @@ pub fn lookup(db: &Connection, key: (&str, &str, &str, &str)) -> Result<Option<E
         .query_row(key, |r| r.get(0))
         .optional()?;
     Ok(body.map(|s| serde_json::from_str(&s)).transpose()?)
-}
-
-pub fn replayed(prior: &Entry, row: &Usage) -> bool {
-    let Metric::Usage(a) = &prior.metric else {
-        return false;
-    };
-    if prior.rank == 0 {
-        same_measurement(a, row)
-    } else {
-        a.end.is_none()
-            && a.tokens_known() == row.tokens_known()
-            && (a.input, a.output, a.cache_read, a.cache_write)
-                == (row.input, row.output, row.cache_read, row.cache_write)
-    }
 }
 
 fn zero(n: &usize) -> bool {
@@ -275,13 +233,14 @@ impl Report {
             row
         };
         let prior = if let Some(mut prior) = lookup(db, row.key())? {
-            // A native scan after import sees fewer fields than the original
-            // ledger. A matching physical request and counts preserve its price.
-            if row.rank == 0
-                && let Metric::Usage(u) = &row.metric
-                && replayed(&prior, u)
-            {
-                if row.native() && !prior.native() {
+            let change = match &row.metric {
+                Metric::Usage(u) if row.rank == 0 => classify(&prior, u),
+                _ if row.rank > prior.rank => Change::Update,
+                _ if prior.metric == row.metric => Change::Replay,
+                _ => Change::Conflict,
+            };
+            if change == Change::Replay {
+                if row.rank == 0 && row.native() && !prior.native() {
                     prior.native_history = true;
                     prior.validate()?;
                     prior.write(db)?;
@@ -290,19 +249,7 @@ impl Report {
                 self.duplicates += 1;
                 return Ok(Some(prior));
             }
-            if prior.metric == row.metric && prior.rank >= row.rank {
-                self.duplicates += 1;
-                return Ok(Some(prior));
-            }
-            // A revision reset is common on a different scanner generation.
-            // A different measurement at an old revision needs review.
-            let newer = match (&prior.metric, &row.metric) {
-                (Metric::Usage(a), Metric::Usage(b)) if prior.rank == 0 && row.rank == 0 => {
-                    b.revision > a.revision && preserves_origin(a, b)
-                }
-                _ => row.rank > prior.rank,
-            };
-            if !newer {
+            if change == Change::Conflict {
                 self.conflicts += 1;
                 return Ok(Some(prior));
             }
