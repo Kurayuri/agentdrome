@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from extra_usage import AT, COUNTERS, IDS, MODELS, PRIVATE, write_samples
+from extra_usage import AT, COUNTERS, IDS, MODELS, PRIVATE, write_lines, write_samples
 from support import BIN, Host, port, until
 
 
@@ -165,6 +165,74 @@ class ExtraIngest(unittest.TestCase):
         self.assertEqual(self.assert_native(hub), local)
         self.assertEqual(hub.invoke("telemetry.summary", {"app": "agy"})["requests"], 0)
 
+    def test_response_corrections_with_unchanged_counters_reach_the_hub_once(self):
+        node, hub = self.node, self.hub
+        address = "127.0.0.1:" + str(port())
+        hub.pair(node)
+        node.pair(hub, "wss://" + address)
+        self.install()
+        rates = {"output": "2", "cache_read": "0.5", "cache_write": "3"}
+        pricing(node, "claude", input="1", **rates)
+        pricing(node, "claude", input="4", tier="priority", **rates)
+        claude, pi = self.samples["claude"], self.samples["pi"]
+        draft = json.loads(claude.read_text())
+        draft["message"]["stop_reason"] = None
+        write_lines(claude, draft)
+        header, message = map(json.loads, pi.read_text().splitlines())
+        apps = ("claude", "pi")
+        for app in apps:
+            self.assertEqual(node.invoke("telemetry.sync", app=app, apply=True)["pending"], 1)
+        first = {r["app"]: r for r in node.invoke("telemetry.history")["records"]}
+        self.assertEqual(first["claude"]["cost_usd"], "0.0000635")
+        self.assertNotIn("tier", first["claude"])
+        self.assertNotIn("outcome", first["pi"]["metadata_v2"])
+
+        # The physical keys, event seconds, models and all counters are identical.
+        final = json.loads(claude.read_text())
+        final["message"]["stop_reason"] = "end_turn"
+        final["message"]["usage"]["service_tier"] = "priority"
+        write_lines(claude, draft, final)
+        message["message"]["stopReason"] = "aborted"
+        write_lines(pi, header, message)
+        for app in apps:
+            with self.subTest(app=app):
+                correction, = node.invoke("usage.collect", app=app)["records"]
+                self.assertEqual((correction["revision"], correction["id"], correction["at"],
+                                  fields(correction)), (2, IDS[app], AT, COUNTERS[app]))
+                result = node.invoke("telemetry.sync", app=app, apply=True)
+                self.assertEqual((result["usage"]["records"], result["pending"]), (1, 2))
+        local = node.invoke("telemetry.history")["records"]
+        self.assertEqual(len(local), 2)
+        rows = {r["app"]: r for r in local}
+        for app in apps:
+            self.assertEqual(rows[app]["revision"], 2)
+        self.assertEqual(rows["claude"]["metadata_v2"]["response_tier"], "priority")
+        self.assertEqual(rows["claude"]["quote_v2"]["tier_source"], "response")
+        self.assertEqual(rows["claude"]["cost_usd"], "0.0000935")
+        self.assertEqual(rows["pi"]["metadata_v2"]["outcome"], "cancelled")
+        self.assertEqual(rows["pi"]["success_count"], 0)
+
+        # A later rewrite missing previously observed evidence, then a
+        # rescan at a different price, must not erase or reprice either row.
+        pricing(node, "claude", input="9", tier="priority", **rates)
+        no_tier = json.loads(json.dumps(final))
+        del no_tier["message"]["usage"]["service_tier"]
+        for expected, copy in [(3, no_tier), (4, final)]:
+            write_lines(claude, copy)
+            self.assertEqual(node.invoke("usage.collect", app="claude")["records"][0]["revision"],
+                             expected)
+            result = node.invoke("telemetry.sync", app="claude", apply=True)
+            self.assertEqual((result["usage"]["records"], result["pending"]), (1, 2))
+        self.assertEqual(node.invoke("telemetry.history")["records"], local)
+
+        hub.start("--peer-listen", address)
+        node.start()
+        until(lambda: hub.online(node), "paired loopback node")
+        until(lambda: all(node.invoke("telemetry.health", app=app)["pending"] == 0
+                          for app in apps), "acknowledged drafts and corrections", seconds=45)
+        self.assertEqual(hub.invoke("telemetry.history")["records"], local)
+        self.assertEqual(hub.invoke("telemetry.summary")["requests"], 2)
+
     def test_long_context_is_unknown_for_groups_only_and_old_estimates_are_frozen(self):
         node = self.node
         model = MODELS["grokbuild"]
@@ -211,6 +279,15 @@ class ExtraIngest(unittest.TestCase):
             result = node.invoke("telemetry.sync", app=app, apply=True)
             self.assertEqual((result["usage"]["records"], result["usage"]["conflicts"],
                               result["pending"]), (1, 0, 0))
+        # A later native response must retain the higher-authority import,
+        # even after the first replay recorded a native coverage witness.
+        file = self.samples["claude"]
+        final = json.loads(file.read_text())
+        final["message"]["usage"]["service_tier"] = "priority"
+        write_lines(file, final)
+        revised = node.invoke("telemetry.sync", app="claude", apply=True)
+        self.assertEqual((revised["usage"]["records"], revised["usage"]["conflicts"],
+                          revised["pending"]), (1, 0, 0))
         again = node.invoke("telemetry.import", data, apply=True)
         self.assertEqual((again["duplicates"], again["updated"], again["conflicts"]), (5, 0, 0))
         self.assertEqual(again["after"], initial["after"])
