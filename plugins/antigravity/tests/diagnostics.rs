@@ -8,8 +8,13 @@ use std::{
     os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
+
+// A concurrent fork can keep the mock executable's writer open until exec,
+// even with CLOEXEC. Keep these two fixtures from spawning during that copy.
+static PROCESS_FIXTURE: Mutex<()> = Mutex::new(());
 
 fn host(root: &Path) -> Fixture<'_> {
     let fixture = Fixture {
@@ -33,6 +38,7 @@ fn diagnostics(fixture: &Fixture<'_>) -> Value {
 
 #[test]
 fn empty_metadata_does_not_create_native_homes_and_unsafe_files_are_unknown() {
+    let _guard = PROCESS_FIXTURE.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let fixture = host(dir.path());
     let root = dir.path().join(".gemini");
@@ -70,6 +76,7 @@ fn install(root: &Path, version: &str) -> PathBuf {
 
 #[test]
 fn installed_and_running_versions_and_changes_after_start_are_independent() {
+    let _guard = PROCESS_FIXTURE.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let fixture = host(dir.path());
     let older = install(dir.path(), "1.2.3");
