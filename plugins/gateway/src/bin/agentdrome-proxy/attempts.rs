@@ -1,6 +1,8 @@
 //! Each accepted dispatch first records a pending attempt in the same
 //! IMMEDIATE transaction as the circuit check. Lost replies cannot turn an
 //! uncertain send into a retry. Never use the paged history view for admission.
+mod archive;
+
 use super::{
     Route,
     dispatch::{Dispatch, Selection},
@@ -52,7 +54,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             PRIMARY KEY(app,provider_id,provider_revision,account_revision)
         )",
     )?;
-    Ok(())
+    archive::initialize(db)
 }
 
 // G03 routes remain readable before the first G04 attempt. Never create
@@ -158,13 +160,14 @@ pub(super) fn previous(
     app: &str,
     request: &Dispatch,
     mask: u8,
+    now: i64,
 ) -> Result<Option<Vec<Previous>>> {
     let used: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM attempts WHERE attempt=?)",
         [request.attempt.to_string()],
         |row| row.get(0),
     )?;
-    if used {
+    if used || archive::replay(db, request.attempt, request.request_id)? {
         return Ok(None);
     }
     let mut q = db.prepare(
@@ -192,6 +195,10 @@ pub(super) fn previous(
             policy: row.get(3)?,
         });
     }
+    drop(rows);
+    if !archive::current(db, request.boot, now)? {
+        return Ok(None);
+    }
     Ok(Some(attempts))
 }
 
@@ -214,6 +221,7 @@ pub(super) fn record(
 }
 
 pub(super) fn finish(db: &Connection, call: &Call, now: i64) -> Result<Value> {
+    initialize(db)?;
     let boot = super::string(&call.input, "boot")?;
     let attempt = super::string(&call.input, "attempt")?;
     let outcome = super::string(&call.input, "outcome")?;
@@ -223,16 +231,29 @@ pub(super) fn finish(db: &Connection, call: &Call, now: i64) -> Result<Value> {
         "denied" | "cancelled" => None,
         _ => anyhow::bail!("无效的路由结果"),
     };
-    let (provider, revision, account_revision, state): (String, u64, u64, String) = db
+    let reply = json!({"finished":true,"attempt":attempt});
+    let Some((provider, revision, account_revision, state)) = db
         .query_row(
             "SELECT provider_id,provider_revision,account_revision,outcome FROM attempts
          WHERE app=? AND boot=? AND attempt=?",
             params![call.app, boot, attempt],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u64>(1)?,
+                    row.get::<_, u64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
         )
         .optional()?
-        .context("找不到本次路由")?;
-    let reply = json!({"finished":true,"attempt":attempt});
+    else {
+        ensure!(
+            archive::receipt(db, &call.app, &boot, &attempt, &outcome)?,
+            "找不到本次路由"
+        );
+        return Ok(reply);
+    };
     if state == outcome {
         return Ok(reply);
     }
@@ -258,6 +279,7 @@ pub(super) fn finish(db: &Connection, call: &Call, now: i64) -> Result<Value> {
             ],
         )?;
     }
+    archive::prune(db, &call.app)?;
     Ok(reply)
 }
 

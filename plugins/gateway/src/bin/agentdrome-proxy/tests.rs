@@ -627,3 +627,124 @@ fn untrusted_selector_cannot_add_change_repeat_or_identify_a_route() {
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert!(!page.to_string().contains("advice"));
 }
+
+#[test]
+fn a_new_host_retires_old_boot_across_apps_and_closes_only_abandoned_attempts() {
+    let (mut ctx, db) = setup();
+    let route = apply(&mut ctx, &db, json!({"enabled":true,"provider_id":ONE}));
+    let codex = dispatch(&route);
+    assert_eq!(
+        invoke(&mut ctx, &codex, &db, 2).unwrap()["decision"],
+        "send"
+    );
+
+    // Both applications share the host's boot, but never share route data.
+    ctx.deps["gateway.local.gemini"] = ctx.deps["gateway.local.responses"].clone();
+    let profile = ctx.profiles.get_mut(THREE).unwrap();
+    profile["app"] = json!("agy");
+    profile["protocol"] = json!("gemini");
+    profile["model"] = json!("sample-1");
+    ctx.accounts
+        .get_mut(profile["account_id"].as_str().unwrap())
+        .unwrap()["app"] = json!("agy");
+    let mut config = request(
+        "proxy.configure",
+        json!({"enabled":true,"provider_id":THREE}),
+    );
+    config.app = "agy".into();
+    config.preview = Some(invoke(&mut ctx, &config, &db, 2).unwrap());
+    config.phase = Phase::Apply;
+    let mut agy = dispatch(&invoke(&mut ctx, &config, &db, 2).unwrap()["after"]);
+    agy.app = "agy".into();
+    agy.input["boot"] = codex.input["boot"].clone();
+    assert_eq!(invoke(&mut ctx, &agy, &db, 3).unwrap()["decision"], "send");
+
+    let mut history = request("proxy.history", json!({}));
+    assert_eq!(
+        invoke(&mut ctx, &history, &db, 4).unwrap()["items"][0]["outcome"],
+        "pending"
+    );
+    let new_host = dispatch(&route);
+    assert_eq!(
+        invoke(&mut ctx, &new_host, &db, 5).unwrap()["decision"],
+        "send"
+    );
+    let page = invoke(&mut ctx, &history, &db, 6).unwrap();
+    assert_eq!(page["items"][0]["outcome"], "pending");
+    assert_eq!(page["items"][1]["outcome"], "unknown");
+    assert_eq!(page["items"][1]["finished_at"], 5);
+    history.app = "agy".into();
+    assert_eq!(
+        invoke(&mut ctx, &history, &db, 6).unwrap()["items"][0]["outcome"],
+        "unknown"
+    );
+
+    // An old boot cannot take back authority by creating a fresh request.
+    let mut delayed = dispatch(&route);
+    delayed.input["boot"] = codex.input["boot"].clone();
+    assert_eq!(
+        invoke(&mut ctx, &delayed, &db, 6).unwrap()["decision"],
+        "stop"
+    );
+    assert!(invoke(&mut ctx, &finish(&codex, "success"), &db, 6).is_err());
+    assert_eq!(
+        invoke(&mut ctx, &next(&codex), &db, 6).unwrap()["decision"],
+        "stop"
+    );
+    let status = invoke(&mut ctx, &request("proxy.status", json!({})), &db, 6).unwrap();
+    assert_eq!(status["candidates"][0]["failures"], 0);
+    assert_eq!(
+        invoke(&mut ctx, &finish(&new_host, "success"), &db, 7).unwrap()["finished"],
+        true
+    );
+}
+
+#[test]
+fn bounded_history_retains_inflight_attempts_and_exact_private_replay_receipts() {
+    let (mut ctx, db) = setup();
+    let route = apply(&mut ctx, &db, config());
+    let pending = dispatch(&route);
+    invoke(&mut ctx, &pending, &db, 10).unwrap();
+    let fresh = || {
+        let mut c = next(&pending);
+        c.input["request_id"] = json!(Uuid::new_v4());
+        c
+    };
+    let first = fresh();
+    invoke(&mut ctx, &first, &db, 10).unwrap();
+    let receipt = finish(&first, "rejected");
+    let ack = invoke(&mut ctx, &receipt, &db, 10).unwrap();
+    for now in 11..267 {
+        let call = fresh();
+        let tx = db.unchecked_transaction().unwrap();
+        invoke(&mut ctx, &call, &tx, now).unwrap();
+        invoke(&mut ctx, &finish(&call, "success"), &tx, now).unwrap();
+        tx.commit().unwrap();
+    }
+    let history = request("proxy.history", json!({"offset":256}));
+    let page = invoke(&mut ctx, &history, &db, 267).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["outcome"], "pending");
+    assert_eq!(page["items"][0]["attempt"], pending.input["attempt"]);
+    assert_eq!(invoke(&mut ctx, &receipt, &db, 268).unwrap(), ack);
+    assert!(invoke(&mut ctx, &finish(&first, "success"), &db, 268).is_err());
+    assert_eq!(
+        invoke(&mut ctx, &next(&first), &db, 268).unwrap()["decision"],
+        "stop"
+    );
+    let mut reused = fresh();
+    reused.input["attempt"] = first.input["attempt"].clone();
+    assert_eq!(
+        invoke(&mut ctx, &reused, &db, 268).unwrap()["decision"],
+        "stop"
+    );
+    let delayed = finish(&pending, "cancelled");
+    let ack = invoke(&mut ctx, &delayed, &db, 269).unwrap();
+    assert_eq!(invoke(&mut ctx, &delayed, &db, 270).unwrap(), ack);
+    assert_eq!(
+        invoke(&mut ctx, &history, &db, 270).unwrap()["items"],
+        json!([])
+    );
+    let status = invoke(&mut ctx, &request("proxy.status", json!({})), &db, 271).unwrap();
+    assert_eq!(status["candidates"][0]["failures"], 0);
+}
