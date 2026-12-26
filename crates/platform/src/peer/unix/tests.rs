@@ -2,6 +2,7 @@ use super::verify_child;
 use std::{
     env, fs,
     io::{self, Read, Write},
+    net::Shutdown,
     os::{
         fd::OwnedFd,
         unix::{
@@ -94,11 +95,20 @@ impl Connection {
         })
     }
 
-    fn finish(&mut self) -> io::Result<()> {
+    fn read_marker(&mut self) -> io::Result<()> {
         let mut marker = [0];
         self.stream.read_exact(&mut marker)?;
         assert_eq!(marker, *b"x");
+        Ok(())
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.read_marker()?;
         self.stream.write_all(b"y")?;
+        self.wait()
+    }
+
+    fn wait(&mut self) -> io::Result<()> {
         assert!(bounded(|| self.child.0.try_wait())?.success());
         Ok(())
     }
@@ -120,8 +130,20 @@ fn fixture(test: impl FnOnce(&mut Connection) -> io::Result<()>) -> io::Result<(
         socket.write_all(b"x")?;
         let mut marker = [0];
         socket.read_exact(&mut marker)?;
-        assert_eq!(marker, *b"y");
-        return Ok(());
+        match marker {
+            [b'y'] => return Ok(()),
+            [b'c'] => drop(socket),
+            [b'b'] => {
+                socket.write_all(b"z")?;
+                drop(socket);
+            }
+            [b'w'] => socket.shutdown(Shutdown::Write)?,
+            _ => panic!("unexpected test command"),
+        }
+        // Stay alive after the close. Synchronize out of band so the parent
+        // can check the stream even when there is unread data at EOF.
+        fs::write("closed", [])?;
+        return bounded(|| Ok(Path::new("release").try_exists()?.then_some(())));
     }
     test(&mut Connection::open()?)
 }
@@ -135,6 +157,41 @@ fn accepts_running_child_without_consuming_data_and_rejects_exit() -> io::Result
         assert_eq!(failure.kind(), io::ErrorKind::NotConnected);
         Ok(())
     })
+}
+
+fn disconnect(command: u8) -> io::Result<()> {
+    fixture(|peer| {
+        peer.read_marker()?;
+        // The client is waiting for a command and there is no pending byte.
+        verify_child(&mut peer.child.0, &peer.stream)?;
+        peer.stream.write_all(&[command])?;
+        let closed = peer.directory.path().join("closed");
+        bounded(|| Ok(closed.try_exists()?.then_some(())))?;
+        assert!(verify_child(&mut peer.child.0, &peer.stream).is_err());
+        assert!(peer.child.0.try_wait()?.is_none());
+        if command == b'b' {
+            let mut marker = [0];
+            peer.stream.read_exact(&mut marker)?;
+            assert_eq!(marker, *b"z");
+        }
+        fs::write(peer.directory.path().join("release"), [])?;
+        peer.wait()
+    })
+}
+
+#[test]
+fn accepts_idle_stream_but_rejects_disconnect_while_child_stays_alive() -> io::Result<()> {
+    disconnect(b'c')
+}
+
+#[test]
+fn rejects_disconnect_without_draining_buffered_data() -> io::Result<()> {
+    disconnect(b'b')
+}
+
+#[test]
+fn rejects_write_shutdown_even_though_client_can_still_read() -> io::Result<()> {
+    disconnect(b'w')
 }
 
 #[test]
