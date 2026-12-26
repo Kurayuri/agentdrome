@@ -170,7 +170,17 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("accounts", "provider.references")
         .allow("gateway", "provider.resolve")
         .allow("gateway", "proxy.resolve")
-        .group(&["proxy.configure", "proxy.status", "proxy.resolve"])
+        .allow("proxy", "routing.select")
+        .serialized_service("proxy.dispatch")
+        .serialized_service("proxy.finish")
+        .group(&[
+            "proxy.configure",
+            "proxy.status",
+            "proxy.resolve",
+            "proxy.history",
+            "proxy.dispatch",
+            "proxy.finish",
+        ])
         .target_owner("proxy.configure", "codex", "proxy")
         .target_owner("proxy.configure", "agy", "proxy")
         .application_group(&["gateway.local.responses"])

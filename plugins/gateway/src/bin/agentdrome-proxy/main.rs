@@ -1,14 +1,21 @@
 //! Local routing choices are owned by this small controller. It handles
 //! public catalog fields only. Request bytes go straight to the selected
 //! protocol implementation and leases live only in the running host.
-use agentdrome_plugin_sdk::{
-    Call, Capability, Context, Effect, Manifest, Phase, Visibility, serve,
-};
+mod attempts;
+mod config;
+mod dispatch;
+mod manifest;
+mod quota;
+
+use agentdrome_plugin_sdk::{Call, Context, Phase, serve};
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -19,7 +26,7 @@ struct Adapter {
     digest: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Route {
     app: String,
@@ -32,47 +39,26 @@ struct Route {
     model: String,
     base_url: String,
     adapter: Adapter,
+    #[serde(default, skip_serializing_if = "Uuid::is_nil")]
     generation: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing: Option<config::Routing>,
 }
 
-fn manifest() -> Manifest {
-    let mut m = Manifest::new(
-        "proxy",
-        "本机代理",
-        "显式选择本机代理，不覆盖客户端现有配置。",
-    )
-    .app("codex")
-    .app("agy")
-    .instance("default")
-    .requires("provider.get")
-    .requires("account.get")
-    .capability(
-        Capability::new("proxy.status", "本机代理状态", Effect::Read)
-            .visibility(Visibility::Local)
-            .input(json!({"type":"object","additionalProperties":false})),
-    )
-    .capability(
-        Capability::new("proxy.configure", "设置本机代理", Effect::Write)
-            .visibility(Visibility::Local)
-            .resource("proxy")
-            .description("只影响显式代理启动。修改会使旧会话失效。普通启动和中心固定转发不变。")
-            .input(
-                json!({"type":"object","additionalProperties":false,"required":["enabled"],
-                "properties":{"enabled":{"type":"boolean","title":"启用本机代理"},
-                  "provider_id":{"type":"string","title":"本机 API 供应商 ID"}}}),
-            ),
-    )
-    .capability(
-        Capability::new("proxy.resolve", "校验本次代理授权", Effect::Read)
-            .visibility(Visibility::Private)
-            .input(json!({"type":"object","additionalProperties":false,
-                "properties":{"generation":{"type":"string"}}})),
-    );
-    // Only inspect resolutions. Never ask a sender to make a test request.
-    for protocol in ["responses", "chat", "anthropic", "gemini"] {
-        m = m.requires(format!("gateway.local.{protocol}"));
+// Catalog and selector reads share the registry captured by the host.
+// This interface also lets tests exercise dispatch without a real account.
+trait Host {
+    fn call(&mut self, capability: &str, input: Value) -> Result<Value>;
+    fn resolutions(&self) -> Option<&Value>;
+}
+
+impl Host for Context {
+    fn call(&mut self, capability: &str, input: Value) -> Result<Value> {
+        self.call(capability, input)
     }
-    m
+    fn resolutions(&self) -> Option<&Value> {
+        self.resolutions()
+    }
 }
 
 fn string(value: &Value, field: &str) -> Result<String> {
@@ -83,7 +69,9 @@ fn string(value: &Value, field: &str) -> Result<String> {
         .to_owned())
 }
 
-fn plan(ctx: &mut Context, app: &str, id: &str, generation: Uuid) -> Result<Route> {
+fn plan(ctx: &mut impl Host, app: &str, id: &str, generation: Uuid) -> Result<Route> {
+    let key = Uuid::parse_str(id).context("供应商 ID 无效")?;
+    ensure!(!key.is_nil() && key.to_string() == id, "供应商 ID 无效");
     let p = ctx.call("provider.get", json!({"id":id}))?;
     let protocol = string(&p, "protocol")?;
     ensure!(
@@ -162,6 +150,7 @@ fn plan(ctx: &mut Context, app: &str, id: &str, generation: Uuid) -> Result<Rout
         base_url: string(&p, "base_url")?,
         adapter,
         generation,
+        routing: None,
     })
 }
 
@@ -202,7 +191,7 @@ fn open(dir: &Path, write: bool) -> Result<Connection> {
 }
 
 fn configure(
-    ctx: &mut Context,
+    ctx: &mut impl Host,
     call: &Call,
     db: &Connection,
     before: Option<Route>,
@@ -211,32 +200,30 @@ fn configure(
         .as_bool()
         .context("请明确选择启用或停用")?;
     let mut after = if enabled {
-        let id = string(&call.input, "provider_id")?;
         // Preview is run twice before Apply. Only a committed route has an epoch.
-        Some(plan(ctx, &call.app, &id, Uuid::nil())?)
+        Some(config::prepare(ctx, &call.app, &call.input)?)
     } else {
         ensure!(
-            call.input.get("provider_id").is_none(),
-            "停用时请勿指定供应商"
+            call.input
+                .as_object()
+                .is_some_and(|fields| fields.len() == 1),
+            "停用时请勿指定路由参数"
         );
         None
     };
     let mut report = json!({"app":call.app,"enabled":enabled,"before":before,"after":after,
     "message":if enabled {
-        "只影响显式代理启动。所选协议实现将收到完整请求、响应和本次供应商授权，可能产生上游费用。旧会话失效，不改写客户端配置，不发送测试请求。"
+        "只影响显式代理启动。所选协议实现将收到完整请求、响应和本次供应商授权，任一候选都可能接收请求，可能产生上游费用。旧会话失效，不改写客户端配置，不发送测试请求。"
     } else {
         "旧会话不再允许新请求，已提交的请求可能继续计费。普通启动和客户端原配置保持不变。"
     }});
-    if let Some(route) = report["after"].as_object_mut() {
-        route.remove("generation");
-    }
     if call.phase == Phase::Apply {
         ensure!(
             call.preview.as_ref() == Some(&report),
             "代理、协议实现、账号或供应商已改变，请重新预览"
         );
         if let Some(route) = &mut after {
-            route.generation = Uuid::new_v4();
+            route.assign_generation(Uuid::new_v4());
             report["after"] = json!(route);
             db.execute("INSERT INTO routes VALUES(?1,?2) ON CONFLICT(app) DO UPDATE SET body=excluded.body",
                 (&call.app,serde_json::to_string(route)?))?;
@@ -259,43 +246,54 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     let write = call.phase == Phase::Apply;
     let mut db = open(ctx.data_dir(), write)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    if call.capability == "proxy.configure" {
-        let tx = db.transaction_with_behavior(if write {
-            rusqlite::TransactionBehavior::Immediate
-        } else {
-            rusqlite::TransactionBehavior::Deferred
-        })?;
-        let before = load(&tx, &call.app)?;
-        let result = configure(ctx, call, &tx, before)?;
-        tx.commit()?;
-        return Ok(result);
+    let tx = db.transaction_with_behavior(if write {
+        rusqlite::TransactionBehavior::Immediate
+    } else {
+        rusqlite::TransactionBehavior::Deferred
+    })?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?;
+    let result = invoke(ctx, call, &tx, now)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+fn invoke(ctx: &mut impl Host, call: &Call, db: &Connection, now: i64) -> Result<Value> {
+    match (call.capability.as_str(), &call.phase) {
+        ("proxy.configure", Phase::Preview | Phase::Apply) => {
+            configure(ctx, call, db, load(db, &call.app)?)
+        }
+        ("proxy.dispatch", Phase::Apply) => dispatch::dispatch(ctx, call, db, now),
+        ("proxy.finish", Phase::Apply) => attempts::finish(db, call, now),
+        ("proxy.history", Phase::Query) => attempts::history(db, call),
+        ("proxy.resolve", Phase::Query) => {
+            let route = load(db, &call.app)?.context("本机代理未启用")?;
+            route.resolve(ctx, &call.input)
+        }
+        ("proxy.status", Phase::Query) => {
+            let route = load(db, &call.app)?;
+            let enabled = route.is_some();
+            let ready = route.as_ref().is_some_and(|r| r.verify(ctx).is_ok());
+            let candidates = match &route {
+                Some(r) if ready => dispatch::status(ctx, call, db, now, r)?,
+                _ => vec![],
+            };
+            Ok(
+                json!({"app":call.app,"enabled":enabled,"ready":ready,"route":route,"candidates":candidates,
+                "message":if ready {"本机路由已核实。仅显式代理启动会使用此路由，未探测上游。"}
+                else if enabled {"绑定已变化或依赖不可用，暂停代理。可重新确认或停用。"}
+                else {"本机代理未启用。原有直连和中心固定转发不受影响。"}}),
+            )
+        }
+        _ => anyhow::bail!("无效代理操作"),
     }
-    let route = load(&db, &call.app)?;
-    let ready = route.as_ref().is_some_and(|r| {
-        plan(ctx, &call.app, &r.provider_id, r.generation).is_ok_and(|live| &live == r)
-    });
-    if call.capability == "proxy.resolve" {
-        let route = route.context("本机代理未启用")?;
-        ensure!(
-            ready
-                && call
-                    .input
-                    .get("generation")
-                    .is_none_or(|g| *g == json!(route.generation)),
-            "本机代理授权已失效，请重新核对配置"
-        );
-        return Ok(json!(route));
-    }
-    ensure!(call.capability == "proxy.status", "无效代理操作");
-    let enabled = route.is_some();
-    Ok(
-        json!({"app":call.app,"enabled":enabled,"ready":ready,"route":route,
-        "message":if ready {"本机路由已核实。仅显式代理启动会使用此路由，未探测上游。"}
-            else if enabled {"绑定已变化或依赖不可用，暂停代理。可重新确认或停用。"}
-            else {"本机代理未启用。原有直连和中心固定转发不受影响。"}}),
-    )
 }
 
 fn main() -> Result<()> {
-    serve(manifest(), handle)
+    serve(manifest::manifest(), handle)
 }
+
+#[cfg(test)]
+mod tests;
