@@ -5,6 +5,8 @@ import { appName, record, type Action } from '../contracts'
 import { useDashboard } from '../dashboard'
 import { Notice, Pending, time } from '../ui'
 import { policyName, reasonName } from './routes'
+import { isStage, parseFilters } from './filterPlan'
+import { FilterSummary } from './Filters'
 
 const results: Record<string, string> = {
   pending: '进行中',
@@ -44,7 +46,13 @@ function page(data: unknown, offset: number) {
       !Object.hasOwn(results, entry.outcome)
     )
       throw new Error('invalid history entry')
+    const filters = parseFilters(entry.filters)
+    const failure = entry.filter_failure
+    if (!filters || (failure != null && (!isStage(failure) || !filters.some((f) => f.stage === failure))))
+      throw new Error('invalid filter history')
     return {
+      filters,
+      failure,
       at: entry.at,
       ended: typeof entry.finished_at === 'number' ? entry.finished_at : null,
       request: shortId(entry.request_id),
@@ -53,7 +61,7 @@ function page(data: unknown, offset: number) {
       revision: entry.provider_revision,
       policy: policyName(entry.policy),
       reason: reasonName(entry.reason),
-      result: results[entry.outcome],
+      result: failure ? '处理失败' : results[entry.outcome],
     }
   })
   return { items, more: data.has_more }
@@ -111,6 +119,7 @@ export function History({ action, providers }: { action: Action; providers: Prov
                     <small>
                       {item.policy} · {item.reason}
                     </small>
+                    <FilterSummary items={item.filters} failure={item.failure} />
                     <small>
                       请求 {item.request} · 第 {item.attempt} 次尝试
                     </small>

@@ -5,7 +5,8 @@ import { AgentName, Badge, Notice, Pending, translate } from './ui'
 import { command, Editor } from './proxy/Editor'
 import { History } from './proxy/History'
 import { RouteHealth, Selector } from './proxy/Policy'
-import { pinned, validStatus, type Status } from './proxy/routes'
+import { FilterSummary } from './proxy/Filters'
+import { pinned, pinnedFilters, validStatus, type Status } from './proxy/routes'
 
 export function availableProxy(actions: Action[], local: boolean) {
   return (
@@ -51,6 +52,7 @@ function RouteEditor({ status, people, items }: Directory & { status: Status }) 
   const fields = configure?.capability.input_schema?.properties
   const multiple = !!(fields?.alternatives && fields.allow_retry && fields.weight)
   const targets = pinned(route)
+  const filters = pinnedFilters(route)
   // An applied change creates a new draft. Periodic health updates leave edits intact.
   const version = JSON.stringify([
     app,
@@ -63,6 +65,7 @@ function RouteEditor({ status, people, items }: Directory & { status: Status }) 
     ]),
     route?.routing?.selector,
     route?.routing?.allow_retry,
+    filters,
   ])
   return (
     <section
@@ -96,8 +99,13 @@ function RouteEditor({ status, people, items }: Directory & { status: Status }) 
           </div>
         )
       })}
+      {filters ? (
+        <FilterSummary items={filters} />
+      ) : (
+        <Notice>无法核对所有候选的处理授权，请检查配置或停用代理。</Notice>
+      )}
       {status.message && <div className="helper [overflow-wrap:anywhere]">{status.message}</div>}
-      {enabled && ready && route && (
+      {enabled && ready && route && filters && (
         <div className="stack">
           <small>
             {['chat', 'anthropic'].includes(route.protocol)
@@ -114,6 +122,7 @@ function RouteEditor({ status, people, items }: Directory & { status: Status }) 
         status={status}
         options={options}
         multiple={multiple}
+        grants={filters}
         configure={canConfigure ? configure : undefined}
         compare={canCompare ? compare : undefined}
       />

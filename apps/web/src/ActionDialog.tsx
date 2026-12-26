@@ -11,6 +11,8 @@ import { ArchiveResult, archiveOperation, validArchive } from './LedgerBackups'
 import { MaintenanceDialog } from './ledger/MaintenanceDialog'
 import { maintenanceId } from './ledger/maintenance'
 import { Badge, Modal, Notice, Table, time, translate } from './ui'
+import { parseFilters, reviewFilters, type Filter, type Stage } from './proxy/filterPlan'
+import { FilterApproval, FilterSummary } from './proxy/Filters'
 
 function Field({
   name,
@@ -145,6 +147,8 @@ function Result({
   if (secret(name, schema)) return <>••••••</>
   if (value == null || value === '' || depth > 8) return <>—</>
   if (Array.isArray(value)) {
+    const filters = name === 'filters' && parseFilters(value)
+    if (filters && filters.length) return <FilterSummary items={filters} />
     if (!value.length) return <>无</>
     if (value.every(record) && (view === 'table' || (view !== 'cards' && value.length > 1))) {
       const columns = Array.from(new Set(value.flatMap((row) => Object.keys(row))))
@@ -341,12 +345,16 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     request.input ?? (capability.id === 'telemetry.sync' ? { usage: true, quota: false } : undefined)
   const isRead = capability.effect === 'read'
   const [reply, setReply] = useState<Reply>()
+  const [processorGrants, setProcessorGrants] = useState<Filter[] | null>([])
+  const [approved, setApproved] = useState<Stage[]>([])
   const [error, setError] = useState('')
   const [uncertain, setUncertain] = useState(false)
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
   const preview = reply?.status === 'preview'
   const done = reply?.status === 'ok'
+  const pendingGrant =
+    preview && (!processorGrants || processorGrants.some((item) => !approved.includes(item.stage)))
   const continuing =
     preview &&
     capability.id === 'plugin.bind' &&
@@ -409,7 +417,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (lock.current || !node.online || done || uncertain || blocked) return
+    if (lock.current || !node.online || done || uncertain || blocked || pendingGrant) return
     setBusy(true)
     lock.current = true
     setError('')
@@ -420,6 +428,8 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         const values = fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget))
         if (isLogin) setLoginAccount(values.account_id)
         response = await api.invoke(node.id, action, values)
+        if (capability.id === 'proxy.configure' && response.status === 'preview')
+          setProcessorGrants(reviewFilters(values, response.result, action.app))
       }
       if (
         (preview && !continuing) || isRead
@@ -552,10 +562,16 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
                 ? '正在采集并写入账本，首次同步可能需要几十秒。'
                 : continuing
                   ? '正在分段预演，尚未变更绑定。'
-                  : blocked
+                  : blocked || !processorGrants
                     ? '预演未通过，操作已暂停。'
                     : '请核对以下变更，确认后执行。'}
             </div>
+          )}
+          {preview && !uncertain && !processorGrants && (
+            <Notice>无法核对处理阶段与原文访问授权，请取消并在本机代理页面重新预览。</Notice>
+          )}
+          {preview && !uncertain && !!processorGrants?.length && (
+            <FilterApproval items={processorGrants} approved={approved} onChange={setApproved} />
           )}
           {done && incomplete && (
             <Notice>
@@ -570,6 +586,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
             </div>
           )}
           {reply &&
+            processorGrants &&
             (archive ? (
               <ArchiveResult reply={reply} id={capability.id} />
             ) : capability.id === 'plugin.bind' || capability.id === 'plugin.unbind' ? (
@@ -599,7 +616,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
             <button
               className="btn primary"
               type="submit"
-              disabled={busy || !node.online || !!blocked}
+              disabled={busy || !node.online || !!blocked || pendingGrant}
               key={label}
             >
               {busy ? <LoaderCircle className="spin" size={15} /> : preview && <Check size={16} />}

@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyProxy } from './proxy-browser.mjs'
+import { installFilters } from './filter-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
@@ -144,6 +145,7 @@ async function verify() {
     hub.json('plugin', 'install', weighted, '--trust')
     hub.json('plugin', 'enable', 'routing-weighted', '--apply')
   }
+  const hasFilters = installFilters(hub, dirname(exe))
   const center = await hub.serve('--peer-listen', peer)
   const edge = await node.serve()
   const online = () => hub.json('nodes').some((n) => n.id === node.id && n.online)
@@ -599,6 +601,7 @@ async function verify() {
     capture,
     verifyMobileTables,
     hasWeighted,
+    hasFilters,
   })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
   await verifyLocal({
