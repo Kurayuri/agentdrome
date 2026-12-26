@@ -595,6 +595,9 @@ fn legacy_registry_does_not_gain_audit_table_before_publish() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(unix, windows))]
+mod shared_files;
+
 #[cfg(unix)]
 #[test]
 fn unrelated_files_and_stage_aliases_are_never_written() -> Result<()> {
