@@ -1,6 +1,7 @@
 //! Local transcript collector. Nothing from a transcript except metering fields crosses IPC.
 mod agy;
 mod codex;
+mod extra;
 mod journal;
 mod read;
 mod settings;
@@ -11,6 +12,8 @@ use agentdrome_plugin_sdk::{Call, Capability, Context, Effect, Manifest, serve};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+
+pub use extra::run as run_extra;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scanner {
