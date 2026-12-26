@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Linux-only encrypted cold backups. Every node, credential and WAL is synthetic."""
 from contextlib import closing
+import base64
 import hashlib
 import json
 import os
@@ -158,6 +159,8 @@ class NodeRecovery(unittest.TestCase):
         restore = self.preview(self.restore)
         self.assertFalse(self.target.exists())
         result = self.apply(self.restore, restore)
+        self.assertEqual(result["restored_node"]["paired_count"], 1)
+        self.assertEqual(result["disabled_probe_plans"], 0)
         self.assertNotEqual(result["restored_sha256"], result["snapshot"]["cold_sha256"])
         self.assertEqual(marker.read_bytes(), before)
         self.assertEqual(digest_tree(self.home), original)
@@ -208,6 +211,89 @@ class NodeRecovery(unittest.TestCase):
         self.host.stop()
         self.assertFalse(self.target.exists())
         self.assertTrue(self.host.json(*self.verify)["result"]["verified"])
+
+    def test_restore_reports_archive_identity_and_local_lock_separately(self):
+        source = Host(self.root, "source", "hub")
+        args = self.backup
+        plan = source.json(*args)["result"]
+        source.json(*args, "--apply", "--expect", plan["plan_sha256"])
+        preview = self.preview(self.restore)
+        self.assertEqual(preview["lock_home"], str(self.home))
+        self.assertTrue(preview["lock_home_present"])
+        self.assertIn("--home", preview["home_notice"])
+        self.assertNotIn("source", preview)
+        self.assertNotIn("restored_node", preview)
+        result = self.apply(self.restore, preview)
+        cert = json.loads((source.home / "tls-identity.json").read_text())["certificate"]
+        self.assertEqual(result["restored_node"], {
+            "id": source.id, "role": "hub", "paired_count": 0,
+            "fingerprint": hashlib.sha256(base64.b64decode(cert)).hexdigest(),
+        })
+        self.assertNotIn(self.host.id, json.dumps(result))
+
+    def test_restore_disarms_paid_probes_without_losing_reservations(self):
+        lane = {"epoch": 9, "checked": 1800, "attempted": 1700, "day": 0,
+                "runs": 2, "reserved": 2000,
+                "windows": {"pool": [{"key": "weekly", "reset_at": 4000}]}}
+        plan = {
+            "config": {"kind": "kicker", "model": "synthetic-model", "every": 3600,
+                       "max_runs": 3, "cost_microusd": 1000, "daily_microusd": 3000},
+            "native": {"fingerprint": False, "codex_sha256": "0" * 64,
+                       "lmfpd_sha256": None, "environment_sha256": "1" * 64},
+            "revision": "2" * 64, "pool": "pool",
+        }
+        original = {
+            "lanes": {"kicker": dict(lane, plan=plan),
+                      "lmfpd": dict(lane, plan=None, epoch=2**64 - 1)},
+            "history": [{"id": "job", "kind": "kicker", "started_at": 1700,
+                         "finished_at": None, "status": "running",
+                         "reserved_microusd": 1000, "reason": ""}],
+        }
+        with closing(sqlite3.connect(self.home / "host.sqlite3")) as db:
+            db.execute("INSERT OR REPLACE INTO kv VALUES('probes.v1',?)", (json.dumps(original),))
+            db.commit()
+        self.backup_now()
+        result = self.apply(self.restore, self.preview(self.restore))
+        self.assertEqual(result["disabled_probe_plans"], 1)
+        self.assertNotIn("synthetic-model", json.dumps(result))
+        expected = json.loads(json.dumps(original))
+        expected["lanes"]["kicker"].update(plan=None, epoch=10)
+        for home, state in [(self.home, original), (self.target, expected)]:
+            with closing(sqlite3.connect(home / "host.sqlite3")) as db:
+                raw, = db.execute("SELECT v FROM kv WHERE k='probes.v1'").fetchone()
+                self.assertEqual(json.loads(raw), state)
+
+    def test_readonly_directories_survive_success_but_are_cleaned_on_failure(self):
+        relative = Path("data/frozen/snapshot")
+        frozen = self.home / relative
+        frozen.mkdir(parents=True)
+        private(frozen / "sample", b"synthetic-private")
+        for directory in (frozen, frozen.parent):
+            directory.chmod(0o500)
+            self.addCleanup(directory.chmod, 0o700)
+        self.backup_now()
+        self.apply(self.restore, self.preview(self.restore))
+        restored = self.target / relative
+        for directory in (restored, restored.parent):
+            self.addCleanup(directory.chmod, 0o700)
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o500)
+        self.assertEqual((restored / "sample").read_bytes(), b"synthetic-private")
+        for index, lane in enumerate([{"epoch": 2**64 - 1, "plan": {}},
+                                      {"epoch": "bad", "plan": {}}, {"epoch": 1, "plan": 1}]):
+            state = {"lanes": {"kicker": lane}, "history": []}
+            with closing(sqlite3.connect(self.home / "host.sqlite3")) as db:
+                db.execute("INSERT OR REPLACE INTO kv VALUES('probes.v1',?)", (json.dumps(state),))
+                db.commit()
+            archive = self.root / f"invalid-{index}.ad"
+            backup = ("recovery", "backup", archive, "--key-file", self.key)
+            self.apply(backup, self.preview(backup))
+            dest = self.root / "invalid"
+            args = ("recovery", "restore", archive, "--key-file", self.key, "--to", dest)
+            self.reject(*args, "--apply", "--expect", self.preview(args)["plan_sha256"])
+            self.assertFalse(dest.exists())
+            self.assertFalse(list(self.root.glob(".agentdrome-recovery-*")))
+            self.assertEqual(frozen.stat().st_mode & 0o777, 0o500)
+            self.assertEqual(restored.stat().st_mode & 0o777, 0o500)
 
     def test_stale_confirmation_and_output_collisions(self):
         plan = self.preview(self.backup)["plan_sha256"]
@@ -260,6 +346,7 @@ class NodeRecovery(unittest.TestCase):
         private(self.key, old)
         encrypted = self.archive.read_bytes()
         restore = self.preview(self.restore)
+        self.assertFalse(restore["lock_home_present"])
         for mutation in (encrypted[:-1], encrypted + b"trailing", encrypted[:45] +
                          bytes([encrypted[45] ^ 1]) + encrypted[46:]):
             private(self.archive, mutation)

@@ -9,7 +9,7 @@ use rustix::fs::Dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, Permissions},
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
@@ -186,7 +186,7 @@ enum Record {
 #[derive(Default)]
 struct Manifest {
     bounds: Bounds,
-    dirs: BTreeMap<String, u32>,
+    dirs: BTreeSet<String>,
     last: String,
     files: u64,
     wal_files: u64,
@@ -210,12 +210,12 @@ impl Manifest {
             INVALID
         );
         if let Some((parent, _)) = path.rsplit_once('/') {
-            ensure!(self.dirs.contains_key(parent), INVALID);
+            ensure!(self.dirs.contains(parent), INVALID);
         }
         self.last.clone_from(path);
         if entry.dir {
             ensure!(entry.size == 0 && entry.mode & 0o100 != 0, INVALID);
-            self.dirs.insert(path.clone(), entry.mode);
+            self.dirs.insert(path.clone());
         } else {
             self.files += 1;
             self.bytes = self.bytes.checked_add(entry.size).context(INVALID)?;
@@ -318,7 +318,7 @@ pub(super) fn scan(root: &File, mut writer: Option<Writer<'_>>) -> Result<Summar
 pub(super) fn unpack(
     input: &mut dyn Read,
     secret: &Secret,
-    root: Option<&File>,
+    mut stage: Option<&mut files::Stage>,
 ) -> Result<Summary> {
     let mut reader = Reader::new(input, secret)?;
     let mut manifest = Manifest::default();
@@ -329,15 +329,10 @@ pub(super) fn unpack(
             Record::Entry(entry) => entry,
             Record::End(end) => {
                 reader.finish()?;
-                if let Some(root) = root {
-                    for (path, mode) in manifest.dirs.iter().rev() {
-                        let dir = files::open(root, Path::new(path), true)?;
-                        dir.set_permissions(Permissions::from_mode(*mode))?;
-                        dir.sync_all()?;
-                    }
-                    root.sync_all()?;
-                }
                 ensure!(manifest.finish()? == end, INVALID);
+                if let Some(stage) = stage {
+                    stage.finish()?;
+                }
                 return Ok(end);
             }
         };
@@ -345,11 +340,14 @@ pub(super) fn unpack(
         let mut digest = Sha256::new();
         let path = Path::new(&entry.path);
         if entry.dir {
-            if let Some(root) = root {
-                files::mkdir(root, path)?;
+            if let Some(stage) = stage.as_deref_mut() {
+                stage.mkdir(path, entry.mode)?;
             }
         } else {
-            let mut output = root.map(|dir| files::create(dir, path)).transpose()?;
+            let mut output = stage
+                .as_deref()
+                .map(|s| files::create(&s.root, path))
+                .transpose()?;
             let mut left = entry.size;
             while left > 0 {
                 let data = reader.record(DATA)?;
