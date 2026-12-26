@@ -8,6 +8,8 @@ mod quota;
 #[cfg(target_os = "linux")]
 mod recovery;
 #[cfg(target_os = "linux")]
+mod rollout;
+#[cfg(target_os = "linux")]
 mod service;
 mod suite;
 
@@ -114,6 +116,12 @@ enum Command {
     Session {
         #[command(subcommand)]
         command: local::Session,
+    },
+    /// Stage a verified, offline update of one local Linux user service
+    #[cfg(target_os = "linux")]
+    Rollout {
+        #[command(subcommand)]
+        command: rollout::Rollout,
     },
     /// Manage the Linux user service for this home. Changes require --apply
     #[cfg(target_os = "linux")]
@@ -371,6 +379,13 @@ impl Cli {
             Some(p) => std::path::absolute(p)?,
             None => home_dir()?,
         };
+        #[cfg(target_os = "linux")]
+        if !matches!(
+            &self.command,
+            Command::Recovery { .. } | Command::Rollout { .. } | Command::Service { .. }
+        ) {
+            rollout::guard_cli(&dir, matches!(&self.command, Command::Serve { .. }))?;
+        }
         let view = display::renderer(&self.command);
         let quota_lookup = matches!(
             &self.command,
@@ -384,6 +399,8 @@ impl Cli {
             Command::Recovery { command } => command.run(&dir)?,
             #[cfg(target_os = "linux")]
             Command::Service { command } => command.run(&dir)?,
+            #[cfg(target_os = "linux")]
+            Command::Rollout { command } => command.run(&dir).await?,
             Command::Serve {
                 role,
                 name,
