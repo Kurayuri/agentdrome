@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useRead } from '../dashboard'
 import { DataState, Empty, Panel, number } from '../ui'
 import { Pages, pageSize } from '../UsagePages'
+import { PromptGroups } from '../SourceInfo'
 import { QueryInfo } from './Scope'
 import { PerformanceSummary, Rankings, Summary } from './Rankings'
 import { DisplaySettings } from './DisplaySettings'
@@ -60,6 +61,7 @@ export function UsageReport({
   return (
     <>
       <QueryInfo name="analysis.usage" input={input} />
+      <PromptGroups count={data?.performance?.prompt_model_groups} performance={performance} />
       {query.error && grain !== 'day' && (
         <button className="link" onClick={() => bucket('day')}>
           恢复按日统计
@@ -71,7 +73,7 @@ export function UsageReport({
             <PerformanceSummary data={data.performance} />
           ) : (
             <>
-              <Summary data={data.total} details={data.details} daily={data.daily} />
+              <Summary data={data.total} details={data.details} daily={data.daily} aggregate={!!data.performance?.prompt_model_groups} />
               <Trend
                 data={data}
                 input={input}

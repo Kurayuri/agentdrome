@@ -160,6 +160,8 @@ const names: Record<string, string> = {
   replace_secret: '更新密钥',
   quota: '采集配额',
   usage: '采集用量',
+  usage_collector: '用量采集器',
+  prompt_model_groups: '提示词 × 模型汇总条数',
   writes_ledger: '写入账本',
   queues_upload: '等待上报',
   interrupts_tasks: '中断任务',

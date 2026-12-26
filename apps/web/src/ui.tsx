@@ -81,6 +81,7 @@ const labels: Record<string, string> = {
   component_unpriced: '缺少分项费率',
   amount_unrepresentable: '金额超出精确表示范围',
   context_overflow: '上下文计数溢出',
+  aggregate_context_unknown: '逐轮汇总不足以核实单次请求的上下文计价门槛',
   request: '请求参数',
   response: '服务响应',
   usage_collect_failed: '用量采集失败',

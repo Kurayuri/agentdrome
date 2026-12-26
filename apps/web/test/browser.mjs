@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyProjects } from './projects-browser.mjs'
+import { verifyExtraUsage } from './extra-usage-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyProxy } from './proxy-browser.mjs'
 import { installFilters } from './filter-browser.mjs'
@@ -269,8 +270,15 @@ async function verify() {
   await button('打开导航').click()
   await modal.getByRole('link', { name: '节点管理' }).click()
   await page.getByRole('heading', { name: '节点管理' }).waitFor()
+  const capabilities = page.getByRole('region', { name: '应用能力' })
+  await capabilities.getByText('Grok Build', { exact: true }).waitFor()
   await verifyMobileTables()
   await capture('mobile-nodes')
+  await capabilities.getByText('安装与权限说明').click()
+  await capabilities.getByText(/agentdrome plugin install/).waitFor()
+  await verifyMobileTables()
+  await capture('mobile-node-capabilities')
+  await capabilities.getByText('安装与权限说明').click()
   const guide = page.getByText(/配对向导 · /)
   await guide.click()
   const pendingDownload = page.waitForEvent('download')
@@ -287,7 +295,7 @@ async function verify() {
   await capture('mobile-pair-review')
   await guide.click()
   await page.setViewportSize({ width: 1366, height: 900 })
-  assert.equal(await page.getByRole('row').count(), 3)
+  assert.equal(await page.getByRole('region', { name: '节点列表' }).getByRole('row').count(), 3)
   await capture('nodes')
   await nav('Agent 实例')
   await page.getByText('已停止', { exact: true }).first().waitFor()
@@ -675,11 +683,18 @@ async function verify() {
   checkpoint('Compare offline routing choices, quotas and costs against the CLI')
   await verifySimulation({ page, hub, nav, button, capture, verifyMobileTables })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
-  console.log('Passed. Screenshots in target/verification/web-*.png')
 }
 
 try {
-  await verify()
+  const onlyExtra = process.argv.includes('--extra-usage')
+  if (onlyExtra) browser = await chromium.launch({ args: ['--no-proxy-server'], headless: true })
+  else await verify()
+  const collector = join(dirname(exe), 'agentdrome-extra-usage')
+  if (onlyExtra || existsSync(collector)) {
+    checkpoint('Verify optional session collector in a separate disposable home')
+    await verifyExtraUsage(browser, host('standalone', 'Sources'), collector)
+  }
+  console.log(onlyExtra ? 'Passed optional session collector checks.' : 'Passed. Screenshots in target/verification/web-*.png')
 } catch (error) {
   const safe = String(error.message)
     .replace(/#token=[^\s"']+/g, '#token=…')

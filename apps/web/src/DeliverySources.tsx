@@ -1,10 +1,13 @@
 import { useId, useState, type FormEvent } from 'react'
 import { appName, type Fields } from './contracts'
+import { applicationIds } from './applications'
 import { useDashboard, useRead } from './dashboard'
 import { DataState, Notice, Table, number } from './ui'
 import { Pages, pageSize } from './UsagePages'
 
 interface Source {
+  request_unit?: string
+  proxy_matching?: string
   node: string
   app: string
   channel: 'sessions' | 'gateway' | 'quota'
@@ -85,7 +88,7 @@ function Filter({ change, busy }: { change: (value: Fields) => void; busy: boole
           <input name="app" list={appId} maxLength={256} placeholder="全部应用" />
         </label>
         <datalist id={appId}>
-          {[...new Set(actions.map((a) => a.app).filter(Boolean))].map((a) => (
+          {applicationIds(actions).map((a) => (
             <option key={a} value={a}>
               {appName(a)}
             </option>
@@ -149,6 +152,8 @@ export function DeliverySources() {
                     {appName(row.app)} · {channel[row.channel]}
                   </strong>
                   <span>{row.source}</span>
+                  {row.request_unit === 'prompt_model' && <small>提示词 × 模型 · 每轮可能含多次调用</small>}
+                  {row.proxy_matching === 'aggregate_only' && <small>只匹配相同总量，逐次代理记录可能重叠</small>}
                   <small>{authority[row.rank] ?? '历史来源'}</small>
                 </span>
               </td>

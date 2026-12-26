@@ -16,6 +16,7 @@ import { knownCost } from '../src/analysis/data'
 const host: Host = { id: 'home', name: 'Studio', role: 'hub', online: true, last_seen: 1 }
 function action(id: string): Action {
   const keys = ['from', 'to', 'channel', 'model', 'node', 'app', 'account_ref', 'provider', 'display', 'kind']
+  if (id === 'analysis.usage') keys.push('source')
   return {
     app: '',
     instance: 'default',
@@ -263,6 +264,21 @@ it('explains blocked presentations without running their declared query', async 
   await choose('合成视图 · unit')
   expect(await screen.findByText(/未获控制台自动读取/)).toBeTruthy()
   expect(calls.some((c) => c.capability === 'usage.collect')).toBe(false)
+})
+
+it('does not broaden a source-filtered report when the history reader is older', async () => {
+  const { calls, user } = setup()
+  await screen.findAllByText('50%')
+  await user.click(screen.getByRole('button', { name: '筛选报表' }))
+  const modal = within(screen.getByRole('dialog'))
+  await user.type(modal.getByLabelText('计量来源 ID'), 'grok_session')
+  const previous = calls.length
+  await user.click(modal.getByRole('button', { name: '应用筛选' }))
+  await screen.findByText(/当前账本不支持计量来源筛选/)
+  expect(calls.length).toBeGreaterThan(previous)
+  for (const call of calls.slice(previous)) {
+    expect(call).toMatchObject({ capability: 'analysis.usage', input: { source: 'grok_session' } })
+  }
 })
 
 it('uses the same filters for totals and history, keeping tier, outcome and effort filters local to drilldown', async () => {

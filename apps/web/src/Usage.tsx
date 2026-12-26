@@ -8,6 +8,8 @@ import { Pages, pageSize } from './UsagePages'
 import { UsageFilters, type UsageFilter } from './UsageFilters'
 import { Reconciliation } from './Reconciliation'
 import { appName, findAction } from './contracts'
+import { applicationIds, promptModel, sessionLabels, sourceName } from './applications'
+import { PromptGroups } from './SourceInfo'
 import { useDashboard, useRead, useReadEach } from './dashboard'
 import { GatewayStatus, Sync, type Health } from './UsageSync'
 import { Badge, DataState, Empty, Modal, Notice, Panel, Table, number, time, translate } from './ui'
@@ -27,6 +29,7 @@ interface Totals extends Counts {
   unknown_token_requests?: number
 }
 interface Summary extends Totals {
+  prompt_model_groups?: number
   mapped_accounts?: (Totals & { alias: string })[]
   groups: (Totals & { app: string; node: string; model: string })[]
 }
@@ -104,7 +107,9 @@ export function Measurement({
   const fields = [
     ['记录 ID', row.id],
     ['节点 ID', row.node],
-    ['数据来源', translate(row.source)],
+    ['数据来源', sourceName(row.source)],
+    ['来源 ID', row.source],
+    ['计数单位', promptModel(row) ? '提示词 × 模型（每轮可能包含多次调用）' : undefined],
     ['事件修订', row.revision?.toString()],
     ['来源引用', meta?.source_ref],
     ['客户端实例', meta?.instance],
@@ -152,13 +157,14 @@ export function Measurement({
 
 function PeriodSummary({ data }: { data: Summary }) {
   const models = new Map<string, number>()
+  const countLabel = data.prompt_model_groups ? '计量总数' : '请求数'
   for (const item of data.groups) models.set(item.model, (models.get(item.model) ?? 0) + item.requests)
   const rows = [...models.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
   return (
     <>
       <div className="counts">
         <div>
-          请求数<strong>{number(data.requests)}</strong>
+          {countLabel}<strong>{number(data.requests)}</strong>
         </div>
         <div>
           输入 / 输出 Token
@@ -183,8 +189,9 @@ function PeriodSummary({ data }: { data: Summary }) {
           </strong>
         </div>
       </div>
+      <PromptGroups count={data.prompt_model_groups} />
       {!!data.mapped_accounts?.length && (
-        <Table columns={['映射账号', '请求数', '已知费用', '费用未知']}>
+        <Table columns={['映射账号', countLabel, '已知费用', '费用未知']}>
           {data.mapped_accounts.map((a) => (
             <tr key={a.alias}>
               <td>{a.alias}</td>
@@ -199,13 +206,13 @@ function PeriodSummary({ data }: { data: Summary }) {
         {rows.map(([model, count]) => (
           <div key={model}>
             <span>{model || '未知模型'}</span>
-            <progress value={count} max={data.requests} aria-label={model + ' 请求占比'} />
+            <progress value={count} max={data.requests} aria-label={model + (data.prompt_model_groups ? ' 计量占比' : ' 请求占比')} />
             <b>{number(count)}</b>
           </div>
         ))}
       </div>
       <p className="panel-note">
-        按请求数显示前六个模型。
+        按{countLabel}显示前六个模型。
         {!!data.unknown_token_requests && (
           <>有 {number(data.unknown_token_requests)} 次请求未返回计量，Token 合计只含已测量记录。</>
         )}
@@ -215,7 +222,9 @@ function PeriodSummary({ data }: { data: Summary }) {
           <>
             已记录 <span title={data.recorded_usd}>{money(data.recorded_usd)}</span>，估算{' '}
             <span title={data.estimated_usd}>{money(data.estimated_usd)}</span>。
-            {data.unknown_requests > 0 && <>另有 {number(data.unknown_requests)} 次请求费用未知。</>}
+            {data.unknown_requests > 0 && (
+              <>另有 {number(data.unknown_requests)} {data.prompt_model_groups ? '条计量' : '次请求'}费用未知。</>
+            )}
           </>
         )}
       </p>
@@ -245,6 +254,7 @@ export function Usage() {
   const [quotaOffset, setQuotaOffset] = useState(0)
   const [app, setApp] = useState('')
   const [source, setSource] = useState('')
+  const [selectedSource, setSelectedSource] = useState('')
   const [detail, setDetail] = useState<Detail>()
   const start = new Date()
   start.setHours(0, 0, 0, 0)
@@ -262,19 +272,25 @@ export function Usage() {
   const supportsFilters = ['telemetry.history', 'telemetry.summary'].every(
     (id) => findAction(actions, id)?.capability.input_schema.properties?.account_map,
   )
+  const exactSource = !gateway && ['telemetry.history', 'telemetry.summary'].every(
+    (id) => findAction(actions, id)?.capability.input_schema.properties?.source,
+  )
+  const meter = exactSource ? selectedSource : ''
+  const lostSourceFilter = !!selectedSource && !gateway && !exactSource
+  const canReprice = !meter || !!reprice?.capability.input_schema.properties?.source
   const reportScope = JSON.stringify([snapshot.node.id, findAction(actions, 'telemetry.summary')?.plugin])
   const advanced = supportsFilters && saved?.scope === reportScope ? saved.fields : {}
-  const usageFilter = { ...filter, ...advanced, ...(canChoose && { channel }) }
+  const usageFilter = { ...filter, ...advanced, ...(canChoose && { channel }), ...(meter && { source: meter }) }
   const canAudit = Boolean(
     findAction(actions, 'telemetry.exclusions') || (canChoose && findAction(actions, 'telemetry.reconcile')),
   )
   const catalog = useRead<{ providers: Provider[] }>('provider.list', {}, gateway)
-  const summary = useRead<Summary>('telemetry.summary', usageFilter)
+  const summary = useRead<Summary>('telemetry.summary', usageFilter, !lostSourceFilter)
   const history = useRead<{ records: Detail[]; has_more: boolean }>('telemetry.history', {
     ...usageFilter,
     limit: pageSize,
     offset,
-  })
+  }, !lostSourceFilter)
   const [quotaSelection, setQuotaSelection] = useState<{ scope: string; fields: QuotaFilters }>()
   const quotaScope = JSON.stringify([snapshot.node.id, source, app])
   const quotaFilter = quotaSelection?.scope === quotaScope ? quotaSelection.fields : {}
@@ -297,7 +313,11 @@ export function Usage() {
   // Live pairings and installed applications can differ from imported history.
   // Retain the selected IDs while the next filtered result is loading or empty.
   const origins = [...(summary.data?.groups ?? []), ...entries, ...(gateway ? [] : observations)]
-  const apps = new Set([...actions.map((a) => a.app), ...origins.map((o) => o.app), app].filter(Boolean))
+  const apps = new Set([
+    ...(gateway ? actions.map((a) => a.app) : applicationIds(actions)),
+    ...origins.map((o) => o.app), app,
+  ].filter(Boolean))
+  const sourcesInView = new Set([...Object.keys(sessionLabels), ...entries.map((row) => row.source), meter].filter(Boolean))
   const sources = new Set([
     ...(snapshot.node.role === 'hub' ? nodes.map((n) => n.id) : [snapshot.node.id]),
     ...origins.map((o) => o.node),
@@ -322,6 +342,12 @@ export function Usage() {
     setOffset(0)
     setQuotaOffset(0)
   }
+  if (lostSourceFilter) return (
+    <Notice>
+      当前账本已不支持计量来源筛选，已暂停读取。
+      <button className="link" onClick={() => { setSelectedSource(''); setOffset(0) }}>清除计量来源筛选</button>
+    </Notice>
+  )
   return (
     <>
       <div className="toolbar">
@@ -356,6 +382,21 @@ export function Usage() {
           ))}
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
+          {exactSource && (
+            <select
+              aria-label="筛选计量来源"
+              value={meter}
+              onChange={(event) => {
+                setSelectedSource(event.target.value)
+                setOffset(0)
+              }}
+            >
+              <option value="">全部计量来源</option>
+              {[...sourcesInView].map((name) => (
+                <option key={name} value={name}>{sourceName(name)}</option>
+              ))}
+            </select>
+          )}
           {(source || sources.size > 1) && (
             <select
               aria-label="筛选来源节点"
@@ -390,6 +431,15 @@ export function Usage() {
           </select>
         </div>
       </div>
+      {!gateway && (
+        <div className="flex flex-wrap items-center gap-2 muted">
+          <a className="link" href="#nodes">查看节点应用能力</a>
+          <small>可查历史的应用不一定已安装采集器。</small>
+          {meter && (
+            <small>仅筛选用量与费用 · {meter}。配额与核账范围不变，已压缩的日汇总不再区分原始来源。</small>
+          )}
+        </div>
+      )}
       {gateway ? (
         <GatewayStatus health={health} source={source} />
       ) : current ? (
@@ -525,7 +575,7 @@ export function Usage() {
       <Panel
         title="请求记录"
         extra={
-          reprice &&
+          reprice && canReprice &&
           entries.some(
             (row) => !row.end && row.cost_kind === 'unknown' && row.metadata_v2?.tokens_known !== false,
           ) && (
@@ -545,13 +595,14 @@ export function Usage() {
           )
         }
       >
+        {reprice && !canReprice && <p className="panel-note">当前补价插件不支持计量来源筛选，已停用本页补价。</p>}
         <DataState query={history} empty={!entries.length ? '暂无请求记录' : ''}>
           <Table
             columns={[
               '时间',
               '应用 / 节点',
               '模型 / 供应商',
-              '请求数',
+              entries.some(promptModel) ? '计量总数' : '请求数',
               '输入 / 输出',
               '费用',
               '耗时 / 首 token',
@@ -568,6 +619,7 @@ export function Usage() {
                   <span className="stack">
                     <strong>{appName(row.app)}</strong>
                     <small>{nodeName(row.node)}</small>
+                    {!gateway && row.source && <small title={row.source}>{sourceName(row.source)}</small>}
                     {row.account_alias && <small>{row.account_alias}</small>}
                   </span>
                 </td>
@@ -592,6 +644,7 @@ export function Usage() {
                 </td>
                 <td>
                   {number(row.requests)}
+                  {promptModel(row) && <small className="block">提示词 × 模型</small>}
                   {row.success_count != null && (
                     <small className="block">成功 {number(row.success_count)}</small>
                   )}
