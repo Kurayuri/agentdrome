@@ -1,4 +1,6 @@
 //! A thin client. All plug-in actions take the same JSON input as the GUI.
+#[cfg(target_os = "linux")]
+pub(crate) mod catalog;
 mod display;
 mod ledger;
 mod local;
@@ -221,6 +223,12 @@ enum Command {
 #[derive(Subcommand)]
 enum PluginCommand {
     List,
+    /// List a local index or review a digest-pinned installation
+    #[cfg(target_os = "linux")]
+    Catalog {
+        #[command(subcommand)]
+        command: catalog::Catalog,
+    },
     /// Diagnose local implementations, conflicts, dependencies and pinned files
     Doctor,
     /// Run a trusted program's manifest probe without registering it
@@ -399,7 +407,14 @@ impl Cli {
         #[cfg(target_os = "linux")]
         if !matches!(
             &self.command,
-            Command::Recovery { .. } | Command::Rollout { .. } | Command::Service { .. }
+            Command::Recovery { .. }
+                | Command::Rollout { .. }
+                | Command::Service { .. }
+                | Command::Plugin {
+                    command: PluginCommand::Catalog {
+                        command: catalog::Catalog::List { .. }
+                    }
+                }
         ) {
             rollout::guard_cli(&dir, matches!(&self.command, Command::Serve { .. }))?;
         }
@@ -412,6 +427,10 @@ impl Cli {
         );
         let node = &self.node;
         let value = match self.command {
+            #[cfg(target_os = "linux")]
+            Command::Plugin {
+                command: PluginCommand::Catalog { command },
+            } => command.run(&dir).await?,
             #[cfg(target_os = "linux")]
             Command::Recovery { command } => command.run(&dir)?,
             #[cfg(target_os = "linux")]

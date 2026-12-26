@@ -150,7 +150,15 @@ pub async fn describe(exe: &Path, home: &Path) -> Outcome<Manifest> {
         p.send(json!({"jsonrpc":"2.0","method":"manifest","params":{},"id":1}))
             .await?;
         let msg = p.recv().await?;
-        serde_json::from_value(p.finish(msg).await?).map_err(|_| wire())
+        let manifest = p.finish(msg).await.map_err(|mut fault| {
+            // Discovery errors may be surfaced in the registry and CLI. The
+            // program's diagnostic can include a local path or private data.
+            if fault.code == "plugin_error" {
+                fault.message = "Plugin declined the manifest request".into();
+            }
+            fault
+        })?;
+        serde_json::from_value(manifest).map_err(|_| wire())
     })
     .await
     .map_err(|_| Fault::new("plugin_timeout", "Plugin discovery timed out"))?

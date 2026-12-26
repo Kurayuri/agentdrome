@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["apps/agentdrome", "crates/*", "plugins/*"]
+members = ["apps/agentdrome", "crates/*", "plugins/*", "examples/minimal/rust"]
 
 [workspace.package]
 version = "0.2.0"

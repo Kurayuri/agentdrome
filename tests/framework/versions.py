@@ -7,9 +7,11 @@ import unittest
 from host import probe
 from support import Host, http
 
+READER_ID = "fixture-version-reader"
+
 
 def program(version, **fields):
-    manifest = {"id": "reader", "protocol": 1, "version": version, "name": "Reader",
+    manifest = {"id": READER_ID, "protocol": 1, "version": version, "name": "Reader",
                 "capabilities": [{"id": "example.read", "title": "reader", "effect": "read"}],
                 "apps": ["example"], "requires": ["provider.references"], **fields}
     return probe(manifest).replace('"UNRELATED_SECRET" not in os.environ', repr(version))
@@ -25,9 +27,9 @@ class ReleaseTests(unittest.TestCase):
         self.file = h.root / "reader"
         self.file.write_text(program("1"))
         h.json("plugin", "install", self.file, "--trust")
-        h.json("plugin", "enable", "reader", "--apply")
-        h.json("plugin", "bind", "example.read", "reader", "--app", "example", "--apply")
-        self.upgrade = ["plugin", "upgrade", "reader", self.file, "--trust"]
+        h.json("plugin", "enable", READER_ID, "--apply")
+        h.json("plugin", "bind", "example.read", READER_ID, "--app", "example", "--apply")
+        self.upgrade = ["plugin", "upgrade", READER_ID, self.file, "--trust"]
         self.up = h.home / "installed" / hashlib.sha256(program("2").encode()).hexdigest()
 
     def version(self):
@@ -70,14 +72,14 @@ class ReleaseTests(unittest.TestCase):
         h.stop()
         h.start()
         self.assertIn("unavailable", h.invoke("example.read", app="example", fail=True))
-        h.json("plugin", "rollback", "reader", "--apply")
+        h.json("plugin", "rollback", READER_ID, "--apply")
         self.assertEqual(self.version(), "1")
-        h.run("plugin", "rollback", "reader", "--apply", fail=True)
+        h.run("plugin", "rollback", READER_ID, "--apply", fail=True)
         self.assertEqual(self.version(), "1")
 
     def test_rejected_upgrades_do_not_change_bindings_or_files(self):
         h = self.host
-        h.run("plugin", "upgrade", "reader", self.file, fail=True)
+        h.run("plugin", "upgrade", READER_ID, self.file, fail=True)
         for change in [{"protocol": 7}, {"id": "other"}, {"apps": ["other"]},
                        {"permissions": ["fs.read"]}, {"requires": []},
                        {"capabilities": [{"id": "example.read", "title": "reader", "effect": "write"}]}]:
@@ -91,18 +93,18 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.version(), "1")
         self.file.write_text(program("2"))
         h.json(*self.upgrade, "--apply")
-        h.json("plugin", "rollback", "reader", "--apply")
+        h.json("plugin", "rollback", READER_ID, "--apply")
         self.assertEqual(self.version(), "1")
-        self.assertTrue(h.json("plugin", "rollback", "reader")["result"]["in_place"])
+        self.assertTrue(h.json("plugin", "rollback", READER_ID)["result"]["in_place"])
 
     def test_diagnostics_are_local_and_informational(self):
         h = self.host
         token = h.endpoint["web"]
-        h.json("plugin", "disable", "reader", "--apply")
+        h.json("plugin", "disable", READER_ID, "--apply")
         status, _, body = http(h.base, "/api/v1/plugins/doctor", token)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), h.json("plugin", "doctor"))
-        codes = [row["code"] for row in json.loads(body)["issues"] if row.get("plugin") == "reader"]
+        codes = [row["code"] for row in json.loads(body)["issues"] if row.get("plugin") == READER_ID]
         self.assertIn("missing_grants", codes)
         self.assertIn("unavailable_binding", codes)
         self.assertEqual(http(h.base, "/api/v1/plugins/doctor?node=other", token)[0], 400)
@@ -110,8 +112,8 @@ class ReleaseTests(unittest.TestCase):
         for action in ("upgrade", "rollback", "inspect"):
             status = http(h.base, "/api/v1/invoke", token, {"capability": "plugin." + action})[0]
             self.assertIn(status, (400, 403))
-        h.json("plugin", "unbind", "example.read", "reader", "--app", "example", "--apply")
-        h.json("plugin", "enable", "reader", "--apply")
+        h.json("plugin", "unbind", "example.read", READER_ID, "--app", "example", "--apply")
+        h.json("plugin", "enable", READER_ID, "--apply")
         self.file.write_text(program("1", id="reader2"))
         h.json("plugin", "install", self.file, "--trust")
         h.json("plugin", "enable", "reader2", "--apply")

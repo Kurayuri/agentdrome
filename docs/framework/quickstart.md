@@ -200,6 +200,8 @@ agentdrome --node "$LAPTOP_ID" invoke runtime.restart --app agy
 
 ## 5. 保管数据
 
+开发插件可从 [Rust 与 Python 示例](../../examples/minimal/README.md)开始。在本机用 `"$AD" plugin catalog list INDEX` 读取[自建索引](plugins.md#从自建本机索引安装)，此时不会执行候选。安装前请独立核实来源、程序摘要和预演中的授权差异。安装后另行授权、启用和绑定。
+
 状态目录含本机身份、插件数据、独立原生配置、令牌和密钥文件。API Key 在账号库中加密保存，默认解密密钥位于同一私有目录。能读取整份目录的进程可以获得密钥。如果需要单独保管密钥，首次保存前请按[账号托管与转发](custody.md)配置 `AGENTDROME_VAULT_KEY_FILE`。只安装你信任的插件，进程边界不能限制同一系统用户的文件权限。备份请停止服务和写入者，整体保护数据库、相关 WAL 文件与密钥，恢复时避免让两台机器共用同一身份。
 
 更换受管实现请按[整组迁移](managed-transfer.md)操作，保留原生目录。需要[压缩或清理本机账本](ledger-retention.md)时，先做一致备份并核对范围。维护不可撤销。回退旧程序前请阅读[升级与恢复](upgrade-0.2.md)。

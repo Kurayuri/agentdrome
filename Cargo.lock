@@ -184,6 +184,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-example-rust"
+version = "1.0.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "serde_json",
+]
+
+[[package]]
 name = "agentdrome-filters"
 version = "0.2.0"
 dependencies = [

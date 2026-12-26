@@ -16,6 +16,15 @@ impl Registry {
         allow: &[String],
     ) -> Outcome<PluginInfo> {
         let candidate = Candidate::stage(store, exe, None).await?;
+        self.install_candidate(store, candidate, allow)
+    }
+
+    pub(super) fn install_candidate(
+        &mut self,
+        store: &Store,
+        candidate: Candidate,
+        allow: &[String],
+    ) -> Outcome<PluginInfo> {
         let manifest = candidate.manifest.clone();
         let hash = candidate.hash.clone();
         self.compatible(&manifest)?;

@@ -138,6 +138,8 @@ impl App {
         }
         if cli {
             match req.method.as_str() {
+                #[cfg(target_os = "linux")]
+                "catalog" => return crate::cli::catalog::handle(&self.core, req.params).await,
                 "inspect" => {
                     let path = req.params["path"].as_str().ok_or_else(invalid)?;
                     return self.core.inspect(Path::new(path)).await;

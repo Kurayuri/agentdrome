@@ -13,7 +13,7 @@ use agentdrome_contracts::*;
 use execute::Executor;
 pub use execute::Stream;
 pub use policy::Grants;
-pub use registry::{Member, Suite};
+pub use registry::{CatalogEntry, Member, Suite, check_manifest};
 use registry::{Registry, bad};
 use serde_json::Value;
 use std::{
