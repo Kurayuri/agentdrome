@@ -29,6 +29,8 @@
 ./scripts/check-native-example --offline
 ```
 
+还可在已构建的前端运行[独立浏览器流程](../../apps/web/README.md#浏览器联调)，核对账号表单、身份不匹配提示、实例启动指引和激活回执。
+
 脚本在独立的 `target/native-example` 中开启 `agentdrome-native-spec/example`，构建配套宿主、目录插件和 `crates/agent-adapter/examples/agentdrome-native-example.rs`。常规发行包不登记该应用，也不分发此示例程序。默认测试会确认未启用的程序无法启动。
 
 回归使用临时目录和合成客户端，过程可在 `tests/framework/native_example.py` 查看。
