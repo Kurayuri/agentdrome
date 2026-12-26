@@ -31,9 +31,12 @@ impl Attempt<'_> {
     /// After dispatch or reservation, client cancellation can only abort
     /// the stream. Always let both local transactions finish. On a host
     /// crash the next boot recovers pending attempts conservatively.
-    async fn finish(&self, outcome: &str, reserved: bool) -> bool {
+    async fn finish(&self, outcome: &str, reserved: bool, failure: Option<&str>) -> bool {
         let req = self.request;
-        let input = json!({"boot":req.boot,"attempt":self.id,"outcome":outcome});
+        let mut input = json!({"boot":req.boot,"attempt":self.id,"outcome":outcome});
+        if let Some(stage) = failure {
+            input["filter_failure"] = json!(stage);
+        }
         let dispatch = Invoke::new("proxy.finish", input).app(&req.app);
         let (result, released) = tokio::join!(self.host.local_service(&dispatch), async {
             if !reserved {
@@ -53,7 +56,7 @@ impl Attempt<'_> {
     async fn send(&self, choice: choice::Choice<'_>) -> Result<Option<StatusCode>, StatusCode> {
         let request = self.request;
         if self.tx.is_closed() {
-            self.finish("cancelled", false).await;
+            self.finish("cancelled", false, None).await;
             return Ok(None);
         }
         let route = choice.route;
@@ -70,7 +73,7 @@ impl Attempt<'_> {
                 )
                 .await
         {
-            self.finish("denied", false).await;
+            self.finish("denied", false, None).await;
             return Err(if error.code == "busy" {
                 StatusCode::TOO_MANY_REQUESTS
             } else {
@@ -95,18 +98,28 @@ impl Attempt<'_> {
         let result = tokio::select! {
             biased;
             _ = self.tx.closed() => {
-                self.finish("cancelled", scoped.is_some()).await;
+                self.finish("cancelled", scoped.is_some(), None).await;
                 return Ok(None);
             }
             result = stream => result,
         };
         let Ok(reply) = result else {
-            self.finish("unknown", scoped.is_some()).await;
+            self.finish("unknown", scoped.is_some(), None).await;
             // A null frame terminates an open body with an I/O error, or
             // produces a 502 if headers never arrived.
             let _ = self.tx.send(Value::Null).await;
             return Ok(None);
         };
+        if let Some(stage) = reply["filter_failure"].as_str() {
+            self.finish("denied", scoped.is_some(), Some(stage)).await;
+            // The adapter already sent the public request rejection. A
+            // refused event interrupts an open stream without appending a
+            // forged application event or a normal EOF.
+            if stage == "event" {
+                let _ = self.tx.send(Value::Null).await;
+            }
+            return Ok(None);
+        }
         let status = reply["status"].as_u64();
         let (outcome, fallback) = match (status, reply["disposition"].as_str()) {
             (Some(502), Some("unsubmitted")) if choice.retryable => {
@@ -125,7 +138,7 @@ impl Attempt<'_> {
             (Some(400..=499), _) => ("denied", None),
             _ => ("unknown", None),
         };
-        if !self.finish(outcome, scoped.is_some()).await
+        if !self.finish(outcome, scoped.is_some(), None).await
             && let Some(code) = fallback
         {
             return Err(code);
@@ -188,7 +201,7 @@ impl Request {
             let Some(choice) =
                 choice::validate(&self.primary, &decision, grants.as_deref(), &mut seen)
             else {
-                attempt.finish("denied", false).await;
+                attempt.finish("denied", false, None).await;
                 return Err(StatusCode::FORBIDDEN);
             };
             let Some(status) = attempt.send(choice).await? else {

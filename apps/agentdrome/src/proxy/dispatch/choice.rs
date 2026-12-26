@@ -31,9 +31,16 @@ pub(super) fn validate<'a>(
         || !matches!(policy, "fixed" | "ordered" | "weighted")
         || response["decision"] != if first { "send" } else { "retry" }
         || grants.is_some_and(|list| !list.iter().any(|g| g.id == id && g.revision == rev))
-        || ["app", "generation", "adapter", "protocol", "model"]
-            .iter()
-            .any(|key| route[*key] != primary[*key])
+        || [
+            "app",
+            "generation",
+            "adapter",
+            "protocol",
+            "model",
+            "filters",
+        ]
+        .iter()
+        .any(|key| route[*key] != primary[*key])
     {
         return None;
     }

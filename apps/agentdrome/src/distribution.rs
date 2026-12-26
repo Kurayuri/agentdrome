@@ -131,7 +131,7 @@ const CALLERS: &[&str] = &[
 ];
 
 pub fn grants(new_home: bool) -> Grants {
-    state::policy(Grants::default())
+    let grants = state::policy(Grants::default())
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
         .serialized_service("caller.check")
@@ -229,4 +229,17 @@ pub fn grants(new_home: bool) -> Grants {
         .child_timeout("sync", "usage.collect", 48)
         .child_timeout("sync", "quota.collect", 25)
         .child_timeout("sync", "pricing.quote", 10)
+        .stream_callback_limit("gateway", "gateway.filter.event", 4096);
+    const FILTERS: &[&[&str]] = &[
+        &["gateway.filter.request"],
+        &["gateway.filter.privacy"],
+        &["gateway.filter.event"],
+    ];
+    FILTERS.iter().fold(grants, |policy, family| {
+        policy
+            .application_group(family)
+            .allow("proxy", family[0])
+            .allow("gateway", family[0])
+            .child_timeout("gateway", family[0], 2)
+    })
 }

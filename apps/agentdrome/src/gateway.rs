@@ -146,6 +146,7 @@ impl App {
                 && route["adapter"]["digest"].is_null()
                 && req.input["allow_retry"] == true
                 && !possibly_billed
+                && result.get("filter_failure").is_none()
                 && (result["disposition"] != "rejected" || measured == Some("failed"))
                 && matches!(
                     (result["status"].as_u64(), result["disposition"].as_str()),
@@ -157,6 +158,20 @@ impl App {
             return Err(Fault::new("plugin_protocol", "Missing gateway response"));
         }
         let mut summary = json!({"status":result["status"]});
+        if let (Some(route), Some(stage)) = (local, result.get("filter_failure")) {
+            // Raw processor errors never leave the adapter. The only
+            // admissible diagnostic is an already approved stage name.
+            if route["adapter"]["id"] != "gateway"
+                || !route["adapter"]["digest"].is_null()
+                || !matches!(stage.as_str(), Some("request" | "privacy" | "event"))
+                || !route["filters"]
+                    .as_array()
+                    .is_some_and(|filters| filters.iter().any(|f| f["stage"] == *stage))
+            {
+                return Err(Fault::new("plugin_protocol", "Invalid processor result"));
+            }
+            summary["filter_failure"] = stage.clone();
+        }
         if local.is_some()
             && let Some(outcome) = measured
         {
