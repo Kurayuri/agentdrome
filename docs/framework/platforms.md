@@ -24,7 +24,7 @@ Windows 和 macOS 在给出默认目录前，检查旧的 XDG 和 `HOME/.local/s
 
 Windows 和 macOS 的 `host` 为 `unsupported_platform`。即使显式指定 `--home`，需要节点私有状态的命令也会在初始化或连接前失败。这一限制保护节点身份、私有令牌和持久授权。
 
-Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离线会话迁移、MCP、资源管理或项目配置，也不推荐两个原生客户端套件。单独运行 Codex 与 AGY 插件时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。另外五个插件在读取清单前即以 `unsupported_platform` 退出，不发布能力或申请权限。其他应用的会话采集器 `extra-usage` 同样需要 Linux，在所有平台都不默认启用。
+Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离线会话迁移、MCP、资源管理或项目配置，也不推荐两个原生客户端套件。单独运行 Codex 与 AGY 插件时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。另外五个插件在读取清单前即以 `unsupported_platform` 退出，不发布能力或申请权限。其他应用的[单应用采集器和组合版](../../plugins/usage/README.md)同样需要 Linux，在所有平台都不默认启用。
 
 原有的 `usage` 和 `usage-rescan` 仅在 Linux 声明 `runtime.transcripts` 依赖，用于发现受管目录。非 Linux 构建保留默认目录的解析代码，节点服务仍然关闭。
 

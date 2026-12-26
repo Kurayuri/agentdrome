@@ -17,7 +17,7 @@
 
 插件仅查找运行宿主的系统用户 `HOME` 下的固定位置。不会跟随目录或文件的符号链接、日志中提供的路径，也不读取客户端设置来推断其他目录。扫描会在本机解析可能含正文的会话文件，传出内容限于计量信息，包括事件和模型标识、时间、计数、可证实的档位与状态。部分事件 ID 含客户端原有的会话、消息或轮次标识。不会上传会话正文、错误原文、项目目录或账号凭据。历史账号和供应商归属保持未知。
 
-先核对二进制来源。`--trust` 允许程序以当前系统用户身份运行。只采集 Claude Code 时，在发行包根目录执行以下命令。开发构建可先在仓库根目录运行 `cargo build --locked -p agentdrome-usage --bins`，再进入 `target/debug`。
+先核对二进制来源。`--trust` 允许程序以当前系统用户身份运行。首次接入且只采集 Claude Code 时，在发行包根目录执行以下命令。已有组合版或其他 Claude 采集器时，请直接参阅下面的替换步骤。开发构建可先在仓库根目录运行 `cargo build --locked -p agentdrome-usage --bins`，再进入 `target/debug`。
 
 ```sh
 ./agentdrome plugin install "$PWD/agentdrome-usage-claude" --trust
@@ -28,7 +28,16 @@
 
 最后一行只预览同步，确认采集器和应用后追加 `--apply` 才执行这次手动同步。`./agentdrome plugin disable usage-claude --apply` 只停用该插件，已入账数据和已排队投递会保留。若同时有组合插件或第三方程序提供同一应用，务必核对剩余绑定和启用状态。
 
-每个实现使用独立的扫描缓存。同一应用的独立版和组合版使用相同的事件 ID。更换时先安装目标并保留禁用状态，按[更换采集器](../sync/README.md#只换-codex)的步骤核对目标应用，检查 `safe` 和按页比较结果。换掉一个应用的绑定不会停用组合版对其他应用的采集。要缩小扫描范围，还需核对其他绑定并停用组合版。
+### 从组合版替换单个应用
+
+每个实现使用独立的扫描缓存。同一应用的独立版和组合版使用相同的事件 ID。更换时先安装目标并保留禁用状态。以下命令预演将 Claude Code 的绑定切到独立版。
+
+```sh
+./agentdrome plugin install "$PWD/agentdrome-usage-claude" --trust
+./agentdrome plugin bind usage.collect usage-claude --app claude
+```
+
+按[更换采集器](../sync/README.md#只换-codex)的步骤核对目标应用、`safe` 和按页比较结果。确认后仅对第二行追加 `--apply`，宿主会一并启用目标插件。若要回退，先用 `extra-usage` 替换第二行的 `usage-claude` 重新预演。换掉一个应用的绑定不会停用组合版对其他应用的采集。要缩小扫描范围，还需核对其他绑定并停用组合版。
 
 ## 默认目录与受限格式
 
