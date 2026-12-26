@@ -230,6 +230,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-mcp"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "hex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml_edit 0.22.27",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-metrics"
 version = "0.2.0"
 dependencies = [
@@ -284,6 +301,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdrome-projects"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-platform",
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "agentdrome-providers"
 version = "0.2.0"
 dependencies = [
@@ -329,6 +361,21 @@ dependencies = [
  "sha2",
  "tempfile",
  "zstd",
+]
+
+[[package]]
+name = "agentdrome-resources"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

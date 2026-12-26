@@ -27,6 +27,12 @@ const BUNDLED: &[&str] = &[
     "kicker",
     "lmfpd",
     "reader",
+    #[cfg(target_os = "linux")]
+    "mcp",
+    #[cfg(target_os = "linux")]
+    "resources",
+    #[cfg(target_os = "linux")]
+    "projects",
     "telemetry",
     "analysis",
     "display",
@@ -135,6 +141,44 @@ const ACCOUNTS: &[&str] = &[
     "assignment.history",
 ];
 
+const MCP: &[&str] = &[
+    "mcp.list",
+    "mcp.save",
+    "mcp.remove",
+    "mcp.check",
+    "mcp.status",
+    "mcp.plan",
+    "mcp.sync",
+    "mcp.rollback",
+];
+
+const RESOURCES: &[&str] = &[
+    "resources.list",
+    "resources.get",
+    "resources.check",
+    "resources.save",
+    "resources.install",
+    "resources.plan",
+    "resources.set",
+    "resources.rollback",
+    "resources.detach",
+    "resources.remove",
+    "resources.recover",
+];
+
+const PROJECTS: &[&str] = &[
+    "projects.list",
+    "projects.save",
+    "projects.remove",
+    "projects.plan",
+    "projects.apply",
+    "projects.history",
+    "projects.rollback",
+    "projects.review",
+    "projects.export",
+    "projects.import",
+];
+
 const CALLERS: &[&str] = &[
     "caller.list",
     "caller.save",
@@ -150,6 +194,9 @@ pub fn grants(new_home: bool) -> Grants {
         .scoped(crate::library::OPERATIONS)
         .application_group(crate::library::OPERATIONS)
         .default_application_group("reader", crate::library::OPERATIONS, "codex")
+        .own("mcp", MCP)
+        .own("resources", RESOURCES)
+        .own("projects", PROJECTS)
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
         .serialized_service("caller.check")
@@ -191,6 +238,16 @@ pub fn grants(new_home: bool) -> Grants {
             "model.list",
             "model.alias",
         ])
+        .allow("projects", "provider.selection")
+        .allow("projects", "instance.list")
+        .allow("projects", "mcp.list")
+        .allow("projects", "mcp.plan")
+        .allow("projects", "mcp.sync")
+        .allow("projects", "mcp.rollback")
+        .allow("projects", "resources.list")
+        .allow("projects", "resources.plan")
+        .allow("projects", "resources.set")
+        .allow("projects", "resources.rollback")
         .allow("models", "provider.discovery")
         .allow("providers", "account.resolve")
         .allow("importer", "catalog.import")
