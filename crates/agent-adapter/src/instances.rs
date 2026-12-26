@@ -4,7 +4,8 @@
 mod check;
 pub use check::batch;
 
-use crate::{profile::Native, transcripts};
+use crate::{profile::Native, shared_keyring, spec, transcripts};
+use agentdrome_native_spec::OptionKind;
 use agentdrome_platform::{
     files::{atomic_json, read_owned},
     launch::{Project, Settings},
@@ -24,10 +25,28 @@ pub(crate) const INDEX: &str = "instances.json";
 const MAX_INSTANCES: usize = 256;
 
 pub fn edit_schema(app: &str) -> Value {
-    let hint = if app == "agy" {
-        "每项一个参数或值。支持 --model，--sandbox，--effort。示例：--effort, high"
+    let options = spec(app).map_or(&[][..], |s| s.options);
+    let hint = if options.is_empty() {
+        "此应用不支持预设启动参数。".to_owned()
     } else {
-        "每项一个参数或值。支持 --model，--no-alt-screen，--sandbox read-only。示例：--sandbox, read-only"
+        let flags = options
+            .iter()
+            .map(|option| match option {
+                OptionKind::ReadOnlySandbox => "--sandbox read-only",
+                _ => option.flag(),
+            })
+            .collect::<Vec<_>>();
+        let example = if options.contains(&OptionKind::ReadOnlySandbox) {
+            "--sandbox, read-only"
+        } else if options.contains(&OptionKind::Effort) {
+            "--effort, high"
+        } else {
+            "--model, example"
+        };
+        format!(
+            "每项一个参数或值。支持 {}。示例：{example}",
+            flags.join("，")
+        )
     };
     json!({"type":"object","additionalProperties":false,"required":["name","account_id"],
     "properties":{
@@ -139,7 +158,7 @@ fn list(ctx: &mut Context, call: &Call, instances: Vec<Instance>) -> Result<Valu
         .collect();
     Ok(
         json!({"instances":rows,"app":call.app,"scope":"managed_cli","limit":MAX_INSTANCES,
-        "system_keyring_may_be_shared":call.app=="agy"}),
+        "system_keyring_may_be_shared":shared_keyring(&call.app)}),
     )
 }
 
@@ -163,10 +182,11 @@ fn launch(ctx: &mut Context, call: &Call, instances: &[Instance]) -> Result<Valu
 }
 
 fn effects(call: &Call) -> Value {
+    let shared = shared_keyring(&call.app);
     json!({"app":call.app,"scope":"managed_cli","changes_default_login":false,
     "changes_new_threads":false,"changes_desktop":false,"interrupts_tasks":false,
-    "system_keyring_may_be_shared":call.app=="agy",
-    "message":if call.app=="agy" {
+    "system_keyring_may_be_shared":shared,
+    "message":if shared {
         "仅显式指定实例的下一次 CLI 启动使用此配置。同一账号共用配置目录，系统钥匙串可能被不同账号共享，请在客户端核实登录。"
     } else {
         "仅显式指定实例的下一次 CLI 启动使用此配置。同一账号共用配置目录。默认登录、新线程路由与当前桌面均保持原状。"
@@ -278,6 +298,7 @@ pub fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
 }
 
 fn local(call: &Call) -> Result<()> {
+    spec(&call.app)?;
     ensure!(
         call.instance == "default" && !call.node.is_empty() && call.node == call.local_node,
         "请在本机应用的默认实例操作"

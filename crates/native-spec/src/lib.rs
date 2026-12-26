@@ -83,6 +83,8 @@ pub struct Adapter {
     pub override_env: &'static str,
     pub home_env: &'static str,
     pub profile: Profile,
+    /// Optional single child directory within a managed home for transcript indexing.
+    pub transcript_subdir: Option<&'static str>,
     pub identity: Identity,
     pub login_args: &'static [&'static str],
     pub options: &'static [OptionKind],
@@ -176,6 +178,13 @@ mod tests {
                 spec.profile == Profile::UserHome,
                 spec.remove.contains(&spec.home_env)
             );
+            if let Some(child) = spec.transcript_subdir {
+                assert_eq!(
+                    std::path::Path::new(child).file_name(),
+                    Some(child.as_ref())
+                );
+                assert!(!child.contains(['/', '\\']));
+            }
             for opt in spec.options {
                 assert_eq!(spec.option(opt.flag()), Some(*opt));
             }

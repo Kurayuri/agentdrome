@@ -4,7 +4,7 @@
 use crate::transcripts;
 use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
 use agentdrome_plugin_sdk::Context;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -117,11 +117,7 @@ pub(super) fn publish(data: &Path, stage: impl FnOnce(&Path) -> Result<()>) -> R
 /// to this host. A snapshot cannot specify an absolute home or an alternate
 /// plugin directory. Test SDKs can run directly in a single private directory.
 pub fn profiles(ctx: &Context, app: &str) -> Result<PathBuf> {
-    let owner = match app {
-        "codex" => "codex",
-        "agy" => "antigravity",
-        _ => bail!("不支持此受管应用"),
-    };
+    let owner = crate::spec(app)?.owner;
     let data = ctx.data_dir();
     if data == ctx.home_dir() {
         return Ok(data.to_owned());
@@ -160,6 +156,7 @@ pub(super) fn anchor(ctx: &Context, app: &str) -> Result<(String, usize)> {
         );
         Ok((path.to_owned(), md.dev(), md.ino()))
     };
+    let child = crate::spec(app)?.transcript_subdir;
     let mut count = 0;
     for item in fs::read_dir(&root)? {
         let item = item?;
@@ -167,8 +164,9 @@ pub(super) fn anchor(ctx: &Context, app: &str) -> Result<(String, usize)> {
             let path = item.path();
             dirs.push(identity(&path, true)?);
             count += 1;
-            let nested = path.join(".gemini");
-            if app == "agy" && exists(&nested)? {
+            if let Some(nested) = child.map(|child| path.join(child))
+                && exists(&nested)?
+            {
                 dirs.push(identity(&nested, false)?);
             }
         }
@@ -192,7 +190,7 @@ mod tests {
         fs::write(&old, "initial").unwrap();
         let fail = |dir: &Path| -> Result<()> {
             fs::write(dir.join("active.json"), "incomplete")?;
-            bail!("cancel publication")
+            anyhow::bail!("cancel publication")
         };
         assert!(publish(data, fail).is_err());
         assert_eq!(state(data).unwrap(), data);

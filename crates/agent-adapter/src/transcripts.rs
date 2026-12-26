@@ -1,6 +1,7 @@
 //! The adapter owns the correspondence between managed directories and local
 //! selections. These are historical configuration facts, never proof of login.
-use crate::{managed, provider::Provider};
+use crate::{managed, provider::Provider, spec};
+use agentdrome_native_spec::Api;
 use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
 use agentdrome_plugin_sdk::Context;
 use anyhow::{Context as _, Result, ensure};
@@ -79,7 +80,7 @@ pub fn launch(ctx: &Context, app: &str, plan: Value, provider: Option<&Provider>
     Ok(plan)
 }
 
-/// A default Codex home is shared. Only an explicit provider alias in the
+/// A default helper profile is shared. Only an explicit provider alias in the
 /// corresponding session can link it to a verified configuration write.
 pub fn route(data: &Path, provider: &Provider, alias: &str) -> Result<()> {
     Binding::new(&provider.account_id, Some(provider), Some(alias))
@@ -99,6 +100,7 @@ impl Source {
     /// A transfer must preserve the original derivation, not just a hash
     /// consistent with an arbitrary directory supplied in the snapshot.
     pub(crate) fn validate(&self, app: &str) -> Result<()> {
+        let direct = spec(app)?.direct;
         let Self(key, b) = self;
         let valid_provider = match (&b.provider_ref, b.provider_revision) {
             (Some(id), Some(1..)) => uuid::Uuid::parse_str(id).is_ok(),
@@ -112,14 +114,14 @@ impl Source {
         let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
         let provider = b.provider_ref.as_deref().map(hash);
         let valid = if key.is_empty() {
-            app == "codex"
+            direct == Some(Api::ResponsesHelper)
                 && provider.is_some_and(|id| {
                     b.alias.as_ref() == Some(&format!("agentdrome_{}", &id[..20]))
                 })
         } else {
             b.alias.is_none()
                 && (*key == format!("account-{}", hash(&b.account_ref))
-                    || app == "agy"
+                    || direct == Some(Api::GeminiEnvironment)
                         && provider
                             .zip(b.provider_revision)
                             .is_some_and(|(id, revision)| {
@@ -132,6 +134,7 @@ impl Source {
 }
 
 pub(crate) fn sources(data: &Path, app: &str) -> Result<Vec<Source>> {
+    let aliases = spec(app)?.direct == Some(Api::ResponsesHelper);
     let mut entries = BTreeMap::new();
     let dir = data.join(INDEX);
     ensure!(!dir.is_symlink(), "invalid selection index");
@@ -150,7 +153,7 @@ pub(crate) fn sources(data: &Path, app: &str) -> Result<Vec<Source>> {
         ensure!(
             path.file_stem().and_then(|s| s.to_str()) == Some(&revision)
                 && (profile(&key, app) && binding.alias.is_none()
-                    || key.is_empty() && app == "codex" && binding.alias.is_some()),
+                    || key.is_empty() && aliases && binding.alias.is_some()),
             "inconsistent selection index"
         );
         entries.insert(revision, Source(key, binding));
@@ -171,12 +174,15 @@ fn history(data: &Path, app: &str) -> Result<History> {
 }
 
 pub(crate) fn profile(name: &str, app: &str) -> bool {
+    let Ok(adapter) = spec(app) else {
+        return false;
+    };
     let hash = |s: &str, n| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit());
     if let Some(id) = name.strip_prefix("account-") {
         return hash(id, 64);
     }
     // Gemini API profiles also have an independent home for each revision.
-    app == "agy"
+    adapter.direct == Some(Api::GeminiEnvironment)
         && name
             .strip_prefix("profile-")
             .and_then(|s| s.split_once('-'))
@@ -184,7 +190,7 @@ pub(crate) fn profile(name: &str, app: &str) -> bool {
 }
 
 pub fn list(ctx: &Context, app: &str) -> Result<Value> {
-    ensure!(matches!(app, "codex" | "agy"), "unsupported application");
+    let child = spec(app)?.transcript_subdir;
     let data = managed::profiles(ctx, app)?;
     let (mut entries, deferred) =
         match managed::state(ctx.data_dir()).and_then(|path| history(&path, app)) {
@@ -200,8 +206,8 @@ pub fn list(ctx: &Context, app: &str) -> Result<Value> {
             continue;
         }
         let mut root = entry.path();
-        if app == "agy" {
-            root.push(".gemini");
+        if let Some(child) = child {
+            root.push(child);
             if !root.is_dir() || root.is_symlink() {
                 continue;
             }

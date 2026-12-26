@@ -65,7 +65,7 @@ pub fn batch(
                 } else {
                     row["status"] = json!("unverified");
                 }
-                if call.app == "agy" {
+                if crate::shared_keyring(&call.app) {
                     row["message"] = json!("系统钥匙串可能共享，请在客户端核实当前实际账号。");
                 }
             }
