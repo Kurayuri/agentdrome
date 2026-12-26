@@ -20,6 +20,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) const INDEX: &str = "instances.json";
 const MAX_INSTANCES: usize = 256;
 
 pub fn edit_schema(app: &str) -> Value {
@@ -176,7 +177,7 @@ fn effects(call: &Call) -> Value {
 /// launch request and a configuration write.
 pub fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     local(call)?;
-    let path = crate::managed::state(ctx.data_dir())?.join("instances.json");
+    let path = crate::managed::state(ctx.data_dir())?.join(INDEX);
     let mut instances = read(&path)?;
     let mut plan = effects(call);
     let mut saved = None;

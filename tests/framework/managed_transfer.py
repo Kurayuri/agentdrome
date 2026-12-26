@@ -190,6 +190,98 @@ class ManagedTransfer(unittest.TestCase):
             self.assertEqual(h.json("launch", app, "--instance", after["id"])["project"], str(self.project))
             self.assertEqual(files(self.data / (app + "-managed")), saved)
 
+    def test_transfer_rechecks_profile_permissions_without_changing_client_files(self):
+        h = self.h
+        for app in OWNER:
+            self.install(app)
+            self.activate(app, "Private " + app, api=app == "agy")
+            original = h.json("launch", app)
+            home = Path(original["home"])
+            if app == "agy":
+                # Only the launched home has a mode restriction. Client-created
+                # subdirectories can have ordinary directory permissions.
+                (home / ".gemini").chmod(0o755)
+            for reverse in (False, True):
+                cmd = command(app, reverse)
+                plan = h.json(*cmd)
+                active = h.invoke("provider.selection", app=app)
+                bindings = h.json("capabilities")["bindings"]
+                before = files(home)
+                home.chmod(0o755)
+                extra = ["--overwrite"] if reverse else []
+                h.run(*cmd, "--expect", plan["plan_sha256"], *extra, "--apply", fail=True)
+                h.run(*cmd, fail=True)
+                self.assertEqual(home.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(files(home), before)
+                self.assertEqual(h.json("capabilities")["bindings"], bindings)
+                self.assertEqual(h.invoke("provider.selection", app=app), active)
+                home.chmod(0o700)
+                self.transfer(app, reverse=reverse, overwrite=reverse)
+                self.assertEqual(h.json("launch", app), original)
+
+    def test_profile_changed_after_publication_blocks_cutover_and_keeps_scan_cursor(self):
+        h = self.h
+        marker = h.root / "mode"
+        self.install("codex", marker=marker)
+        account, provider, _ = self.activate("codex", "Current")
+        home = Path(h.json("launch", "codex")["home"])
+        write_session("codex", home, "before", int(time.time()) + 2)
+        initial = h.invoke("usage.collect", app="codex")
+        cmd = command("codex")
+        plan = h.json(*cmd)
+        marker.write_text("pause")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            moving = pool.submit(h.run, *cmd, "--apply", "--expect", plan["plan_sha256"], fail=True)
+            try:
+                until(lambda: marker.read_text() == "held", "candidate publication")
+                home.chmod(0o755)
+            finally:
+                marker.write_text("release")
+            moving.result()
+        self.assertFalse(any(b["plugin"] == "codex-managed" for b in h.json("capabilities")["bindings"]))
+        home.chmod(0o700)
+        h.stop()
+        h.start()
+        self.assertEqual(Path(h.json("launch", "codex")["home"]), home)
+        self.transfer("codex", overwrite=True)
+        h.json("plugin", "disable", "codex-managed", "--apply")
+        write_session("codex", home, "missed", int(time.time()) + 4)
+        paused = h.invoke("usage.collect", {"cursor": initial["cursor"]}, app="codex")
+        self.assertEqual((paused["records"], paused["coverage"]), ([], "unavailable"))
+        h.json("plugin", "enable", "codex-managed", "--apply")
+        recovered = h.invoke("usage.collect", {"cursor": paused["cursor"]}, app="codex")
+        row, = recovered["records"]
+        self.assertEqual(row["provider"], provider["id"])
+        self.assertEqual(row["metadata_v2"]["account_ref"], account)
+        self.assertEqual(row["metadata_v2"]["source_ref"], initial["records"][0]["metadata_v2"]["source_ref"])
+        self.transfer("codex", reverse=True, overwrite=True)
+        self.assertEqual(h.invoke("usage.collect", {"cursor": recovered["cursor"]}, app="codex")["records"], [])
+
+    def test_incomplete_managed_generation_cannot_erase_instances_on_rollback(self):
+        h = self.h
+        self.install("codex")
+        original = self.instance("codex", "Kept in original")
+        self.transfer("codex")
+        added = self.instance("codex", "Added after cutover")
+        store = self.data / "codex-managed" / "managed-store"
+        current = store / json.loads((store / "current.json").read_bytes())
+        index = current / "instances.json"
+        missing = self.h.root / "omitted-index"
+        bindings = h.json("capabilities")["bindings"]
+        index.rename(missing)
+        try:
+            h.run(*command("codex", reverse=True), fail=True)
+            h.invoke("instance.list", app="codex", fail=True)
+            h.invoke("instance.save", {"account_id": added["account_id"], "name": "Unexpected"},
+                     app="codex", apply=True, fail=True)
+            self.assertFalse(index.exists())
+            self.assertEqual(h.json("capabilities")["bindings"], bindings)
+        finally:
+            missing.rename(index)
+        self.transfer("codex", reverse=True, overwrite=True)
+        ids = [i["id"] for i in h.invoke("instance.list", app="codex")["instances"]]
+        self.assertCountEqual(ids, [original["id"], added["id"]])
+
     def test_pages_interruption_independent_readback_and_restart(self):
         h = self.h
         marker = h.root / "mode"

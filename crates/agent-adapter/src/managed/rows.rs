@@ -30,7 +30,7 @@ pub(super) fn read(dir: &Path, app: &str) -> Result<Vec<Row>> {
     if let Some(binding) = Binding::read(dir)? {
         rows.push(Row::Active { binding });
     }
-    for item in instances::read(&dir.join("instances.json"))? {
+    for item in instances::read(&dir.join(instances::INDEX))? {
         rows.push(Row::Instance { item });
     }
     let history = dir.join(selection::FOLDER);
@@ -152,5 +152,7 @@ pub(super) fn stage(dir: &Path, rows: &[Row]) -> Result<()> {
             }
         }
     }
-    atomic_json(&dir.join("instances.json"), &instances)
+    // An empty array distinguishes an intentionally empty store from an
+    // incomplete copy. Every published generation carries this index.
+    atomic_json(&dir.join(instances::INDEX), &instances)
 }
