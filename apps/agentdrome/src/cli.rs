@@ -138,6 +138,11 @@ enum Command {
         #[command(subcommand)]
         command: quota::Quota,
     },
+    /// Issue or revoke temporary browser access to local conversations
+    Reader {
+        #[command(subcommand)]
+        command: crate::library::Command,
+    },
     /// Evaluate local evidence or explicitly authorize bounded Codex probes
     #[cfg(target_os = "linux")]
     Probes {
@@ -446,6 +451,13 @@ impl Cli {
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
                     Command::Fleet => client.rpc("fleet", json!({})).await?,
                     Command::Quota { command } => command.run(&client, node).await?,
+                    Command::Reader { command } => {
+                        ensure!(
+                            matches!(client, Client::Running(_)),
+                            "Start the local service first"
+                        );
+                        client.rpc("reader", json!(command)).await?
+                    }
                     #[cfg(target_os = "linux")]
                     Command::Probes { command } => client.rpc("probes", json!(command)).await?,
                     Command::Suite { command } => command.run(&client).await?,

@@ -106,6 +106,8 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 「本机设置」还可为当前浏览器开启低额度、授权到期、采集失败和节点离线提示。默认关闭，需浏览器允许，控制台页面关闭后不会在后台推送。读取的是已有状态。
 
+若需检索本机 Codex 会话，请先阅读[会话阅读器](../../plugins/reader/README.md)的范围说明。控制台会话还需要单独的访问码。在运行控制台的节点使用 `"$AD" reader allow --minutes 15 --apply` 签发，使用结束后执行 `"$AD" reader revoke --apply`。导出的 JSON 含明文对话，请单独保护。
+
 ### 额度与分析
 
 ```sh

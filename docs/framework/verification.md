@@ -30,6 +30,7 @@
 | 入口 | 核验内容 |
 | --- | --- |
 | `tests/framework/host.py` | 进程插件发现、授权、禁用与修复，组合绑定，角色变更，单写入者，预览和审计，控制台鉴权，独立密钥文件 |
+| `tests/framework/library.py`、`session_reader.py` | [会话阅读](../../plugins/reader/README.md)的本机访问边界、临时授权、撤销、检索、归档、导入导出、存储预览与用量隔离。只使用合成日志。 |
 | `tests/framework/callers.py`、`plugins/callers/src/tests.rs` | 本机调用方的供应商版本、撤权、预算、并发、重复尝试、重启与审计 |
 | `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
 | `tests/framework/probe_identity.py`、`checks.py`、`probes.py` | [本机模型探测](probes.md)的身份与路由核验、只读检查、计划确认、跨进程去重、断连、撤销与预扣。使用模拟程序，不调用模型。 |

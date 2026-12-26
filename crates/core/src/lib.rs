@@ -35,6 +35,13 @@ pub enum Origin {
     Cli,
     Local,
     Remote,
+    /// Local, separately approved access. The issuer provides a new ID for
+    /// every authorization, so previews cannot be confirmed after rotation.
+    Scoped {
+        id: Uuid,
+        generation: u64,
+        until: Instant,
+    },
 }
 
 struct Pending {
@@ -98,6 +105,9 @@ impl Core {
             .lock()
             .await
             .retain(|_, p| p.expires > Instant::now());
+    }
+    pub async fn forget_previews(&self, origin: Origin) {
+        self.pending.lock().await.retain(|_, p| p.from != origin);
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Audit> {
         self.events.subscribe()
@@ -250,6 +260,15 @@ impl Core {
 
     /// Callers cannot set effect, phase, or select an implementation.
     pub async fn invoke(&self, mut req: Invoke, from: Origin) -> Outcome<Reply> {
+        let scoped = self.grants.scoped.contains(req.capability.as_str());
+        if (scoped && matches!(from, Origin::Local | Origin::Remote))
+            || (!scoped && matches!(from, Origin::Scoped { .. }))
+        {
+            return Err(Fault::new(
+                "forbidden",
+                "Use the authorized local interface",
+            ));
+        }
         if req.instance.is_empty() {
             req.instance = "default".into();
         }
@@ -304,6 +323,17 @@ impl Core {
             let registry = self.registry.read().await;
             let p = registry.select(&req)?;
             let cap = p.capability(&req.capability)?;
+            if let Origin::Scoped {
+                generation, until, ..
+            } = from
+                && (generation != registry.generation
+                    || Instant::now() >= until
+                    || !p.info.builtin
+                    || cap.visibility != Visibility::Local
+                    || req.expected_plugin.as_deref() != Some(p.id()))
+            {
+                return Err(Fault::new("forbidden", "Local authorization has changed"));
+            }
             if cap.visibility == Visibility::Private
                 || from == Origin::Remote && cap.visibility != Visibility::Public
             {
@@ -350,6 +380,7 @@ impl Core {
             ));
         }
         self.record(&req, &plugin, "preview", "", Some(&trace))?;
+        let ttl = Instant::now() + Duration::from_secs(120);
         pending.insert(
             id.clone(),
             Pending {
@@ -360,7 +391,10 @@ impl Core {
                 from,
                 bytes,
                 trace,
-                expires: Instant::now() + Duration::from_secs(120),
+                expires: match from {
+                    Origin::Scoped { until, .. } => ttl.min(until),
+                    _ => ttl,
+                },
             },
         );
         Ok(Reply {
@@ -380,6 +414,11 @@ impl Core {
                 .ok_or_else(|| Fault::new("expired", "Preview expired or already confirmed"))?
         };
         let _lock = self.mutation.write().await;
+        if let Origin::Scoped { until, .. } = from
+            && Instant::now() >= until
+        {
+            return Err(Fault::new("forbidden", "Local authorization has expired"));
+        }
         if op.expires <= Instant::now() {
             return Err(Fault::new("expired", "Preview is no longer valid"));
         }

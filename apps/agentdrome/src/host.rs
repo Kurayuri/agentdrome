@@ -102,6 +102,16 @@ impl App {
 
     pub(crate) async fn dispatch_target(&self, req: Request, cli: bool) -> Outcome<Value> {
         let target = req.params["node"].as_str().unwrap_or("").to_owned();
+        // In particular, never forward conversation text to a peer even
+        // when the target is an older host without this policy.
+        if req.method == "invoke"
+            && req.params["capability"]
+                .as_str()
+                .is_some_and(|c| crate::library::OPERATIONS.contains(&c))
+            && (!cli || !self.local(&target))
+        {
+            return Err(forbidden());
+        }
         if !self.local(&target) {
             if self.core.node.role != Role::Hub
                 || !matches!(
