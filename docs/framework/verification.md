@@ -63,7 +63,7 @@
 | 无客户端第三方来源、断网补传、丢确认、原中心指纹和多节点隔离 | `pair_review.py`、`discovery.py`、`queue_transfer.py`、`network.py`、`gateway_measurements.py` |
 | [五种可选来源](../../plugins/usage/README.md)、跨批修订、计价边界、重复投递与停用后查询 | `extra_usage.py`、`extra_ingest.py`、`plugins/usage/src/extra/tests.rs` |
 | 新旧扫描代际、分段核对、重复别名、冲突和暂存恢复 | `replacement.py`、`review_pages.py`、`collector_guard.py`、`queue_fragments.py` |
-| 归属、改名、目标修订、限流、同池去重与批量查询 | `usage_attribution.py`、`quota_targets.py`、`quota_refresh.py`、`local_quota.py` |
+| 归属、改名、目标修订、限流、同池去重、批量查询、周期额度更新和离线失败补传 | `usage_attribution.py`、`quota_targets.py`、`quota_refresh.py`、`periodic_quota.py`、`local_quota.py` |
 | 估价、离线目录、展示与计价隔离、旧快照和合并恢复 | `pricing.py`、`pricing_transfer.py`、`analysis.py`、`identity_import.py`、`ledger_backup.py` |
 | 用户服务、授权浏览器、离线总览、任务退避、投递和展示 | `local.py`、`local_fleet.py`、`collection_jobs.py`、`schedule_isolation.py`、`local_delivery.py`、`local_views.py` |
 | Linux [桌面摘要](desktop.md)、托盘、通知、服务断开重连和 CLI 对账 | `desktop.py`，图形用例需 GTK 3、Xvfb、xauth 和私有 D-Bus |

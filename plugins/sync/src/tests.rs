@@ -30,6 +30,8 @@ fn ack() -> Value {
     json!({"inserted":1,"duplicates":0,"conflicts":0,"updated":0})
 }
 
+mod current_quota;
+
 #[test]
 fn no_side_effects_on_preview_and_no_remote_queue_on_standalone() {
     let dir = tempdir().unwrap();

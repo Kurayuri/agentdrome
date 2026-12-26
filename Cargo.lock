@@ -362,7 +362,6 @@ dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
  "anyhow",
- "chrono",
  "reqwest",
  "serde",
  "serde_json",

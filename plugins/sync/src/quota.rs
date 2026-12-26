@@ -6,7 +6,7 @@ use crate::{
     collect,
     queue::{Prepared, Queue},
 };
-use agentdrome_metrics::Observation;
+use agentdrome_metrics::{Observation, TargetRef};
 use agentdrome_plugin_sdk::{Call, Capability, Context, Effect, Phase};
 use anyhow::{Result, ensure};
 use chrono::Utc;
@@ -37,19 +37,38 @@ pub fn valid_lane(lane: &str) -> bool {
     })
 }
 
-fn checked(target: &Target, app: &str, reply: std::result::Result<Value, String>) -> Observation {
-    let failure = |status: &str| Observation {
-        id: Observation::new_id(),
-        at: Utc::now().timestamp(),
-        app: app.to_string(),
-        provider: target
-            .reference
-            .provider_ref
-            .clone()
-            .unwrap_or_else(|| target.kind.clone()),
-        status: status.into(),
-        metrics: vec![],
-        target: Some(target.reference.clone()),
+/// The automatic lane can record a failed reading only when it identifies
+/// this node's current native subscription. A collector cannot publish a
+/// failure for a selected account or provider via the periodic path.
+pub(super) fn check_current(queue: &Queue, sample: &Observation) -> Result<()> {
+    sample.validate()?;
+    ensure!(sample.app == queue.app, "wrong quota application");
+    if let Some(target) = &sample.target {
+        let expected = target.pool_ref.as_deref().map(|pool| {
+            TargetRef::current_native(&queue.node, &queue.app, pool, target.plan.as_deref())
+        });
+        ensure!(
+            sample.provider == "native"
+                && expected.as_ref() == Some(target)
+                && plan::known_status(&sample.status),
+            "invalid current quota target"
+        );
+    } else {
+        ensure!(
+            sample.status == "ok" && !sample.metrics.is_empty(),
+            "quota unavailable"
+        );
+    }
+    Ok(())
+}
+
+fn checked(
+    target: &Target,
+    app: &str,
+    reply: std::result::Result<Value, String>,
+) -> Result<Observation> {
+    let failure = |status: &str| {
+        Observation::for_target(app, target.reference.clone(), &target.kind, status, vec![])
     };
     if !target.available {
         return failure(&target.status);
@@ -74,7 +93,7 @@ fn checked(target: &Target, app: &str, reply: std::result::Result<Value, String>
                 && plan::known_status(&q.status)
                 && (q.status == "ok") != q.metrics.is_empty()
             {
-                q
+                Ok(q)
             } else {
                 failure("invalid_response")
             }
@@ -172,7 +191,7 @@ pub fn refresh(queue: &mut Queue, call: &Call, ctx: &mut Context) -> Result<Valu
                 r["retry_at"] = json!(at);
                 r
             } else if !target.available {
-                let sample = checked(target, &call.app, Err(target.status.clone()));
+                let sample = checked(target, &call.app, Err(target.status.clone()))?;
                 commit(queue, target, sample, ctx)?
             } else if seconds == 0 {
                 target.result("deferred")
@@ -180,7 +199,7 @@ pub fn refresh(queue: &mut Queue, call: &Call, ctx: &mut Context) -> Result<Valu
                 let reply = replies
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing target response"))?;
-                let sample = checked(target, &call.app, reply);
+                let sample = checked(target, &call.app, reply)?;
                 commit(queue, target, sample, ctx)?
             };
             results.push(row);

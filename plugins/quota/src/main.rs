@@ -5,7 +5,6 @@ mod catalog;
 use agentdrome_metrics::{Metric, Observation};
 use agentdrome_plugin_sdk::{Call, Capability, Context, Effect, Manifest, Phase, serve};
 use anyhow::{Result, ensure};
-use chrono::Utc;
 use serde_json::{Value, json};
 
 fn main() -> Result<()> {
@@ -67,24 +66,7 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             _ => ("binding_changed", vec![]),
         }
     };
-    let mut event = Observation {
-        app: call.app.clone(),
-        id: Observation::new_id(),
-        at: Utc::now().timestamp(),
-        provider: entry
-            .target
-            .provider_ref
-            .clone()
-            .unwrap_or_else(|| entry.kind.to_owned()),
-        target: Some(entry.target),
-        status: status.to_owned(),
-        metrics,
-    };
-    if event.validate().is_err() {
-        event.status = "invalid_response".into();
-        event.metrics.clear();
-        event.validate()?;
-    }
+    let event = Observation::for_target(&call.app, entry.target, entry.kind, status, metrics)?;
     Ok(json!(event))
 }
 
