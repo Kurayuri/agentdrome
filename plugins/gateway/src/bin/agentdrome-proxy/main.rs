@@ -98,9 +98,12 @@ fn plan(ctx: &mut Context, app: &str, id: &str, generation: Uuid) -> Result<Rout
         "请选择对应应用的本机 API 供应商"
     );
     let model = string(&p, "model")?;
+    let resource = model.strip_prefix("models/").unwrap_or(&model);
     ensure!(
         agentdrome_metrics::observed::model(&model).is_some()
-            && (protocol != "gemini" || !model.contains(['/', ':'])),
+            && (protocol != "gemini"
+                || (agentdrome_metrics::observed::model(resource).is_some()
+                    && !resource.contains(['/', ':']))),
         "请使用供应商支持的完整模型 ID"
     );
     let provider_revision = p["revision"]

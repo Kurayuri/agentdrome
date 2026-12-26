@@ -36,10 +36,11 @@ pub fn destinations(dir: &Path, call: &Call) -> Result<Value> {
         && let Some(db) = reader(&path)?
     {
         let mut stmt =
-            db.prepare("SELECT app,min(conflicts)<?1 FROM inbox GROUP BY app ORDER BY app")?;
-        for row in stmt.query_map([crate::gateway::CONFIRMED], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-        })? {
+            db.prepare("SELECT app,min(conflicts)<?1 FROM inbox WHERE (?2 IS NULL OR node=?2) GROUP BY app ORDER BY app")?;
+        for row in stmt.query_map(
+            (crate::gateway::CONFIRMED, crate::gateway::sender(call)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )? {
             let (product, retry) = row?;
             if retry {
                 let kind = if call.role == Role::Hub {

@@ -56,6 +56,8 @@ agentdrome serve
 
 ## 转发范围和诊断
 
+[本机模型代理](local-proxy.md)支持按应用单独启用，使用本机账号。原生 Codex 使用 Responses，AGY 使用 Gemini。Chat Completions 和 Anthropic Messages 由本机代理为兼容程序提供。下文描述中心固定转发。
+
 - 节点服务在 127.0.0.1 的同一端口提供私有 `/gateway/<provider-id>/...` 路由。它使用绑定到当前会话和修订号的本机凭据，不具备控制台权限。节点只在当前连接完成目录同步后发放该凭据。通常每 5 秒同步一次，目录连续 20 秒未刷新时暂时拒绝转发。
 - 客户端以 HTTP 向本机提交请求，节点把请求体交给已经配对的中心。中心按固定路由选择上游并附加真实密钥。个人中心能看到模型请求与响应内容，请只使用自己信任的中心。不会将完整请求头、查询凭据和上游错误正文转给对端。网关不跟随上游重定向，不重试推理。
 - Codex 支持 `POST /v1/responses`、`POST /v1/responses/compact` 和 `GET /v1/models`。Gemini 支持 v1、v1beta 的模型列表和生成、流式生成、Token 计数。支持 JSON 或 SSE 响应。节点 HTTP 请求体上限 4 MiB。未提供通用代理、任意路径、文件上传或上游 WebSocket 透传。

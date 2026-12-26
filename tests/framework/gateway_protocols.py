@@ -200,9 +200,11 @@ class Protocols(unittest.TestCase):
                 run = subprocess.run(**self.command(), input=self.rpc(wire, payload),
                                      capture_output=True, timeout=4, check=True)
                 replies = [json.loads(line) for line in run.stdout.splitlines()]
-                self.assertEqual(len(replies), 2)
-                self.assertEqual(replies[0]["params"]["capability"], "proxy.resolve")
-                self.assertIn("error", replies[1])
+                calls = [r["params"]["capability"] for r in replies if r.get("method") == "host.call"]
+                self.assertEqual(calls, ["proxy.resolve"])
+                self.assertEqual(replies[-1]["result"]["status"], 400)
+                self.assertEqual(replies[1]["params"]["status"], 400)
+                self.assertNotIn(b"other", b64decode(replies[2]["params"]["chunk"]))
         self.assertEqual(self.server.requests, [])
 
 

@@ -1,5 +1,6 @@
 //! Split local measurements from the application response. Only response
 //! frames cross the peer link. The host supplies the authenticated node ID.
+mod observation;
 use crate::host::App;
 use agentdrome_contracts::{Effect, Fault, Invoke, Outcome, Visibility};
 use agentdrome_transport::Events;
@@ -12,6 +13,7 @@ struct Observation<'a> {
     host: &'a App,
     app: &'a str,
     peer: &'a str,
+    route: Option<&'a Value>,
     pending: Option<Value>,
     complete: bool,
 }
@@ -23,11 +25,12 @@ impl Observation<'_> {
         }
         self.complete = true;
         self.pending = None;
-        if self.peer == self.host.core.node.id {
-            let Some(meta) = record.get_mut("metadata_v2").and_then(Value::as_object_mut) else {
+        if let Some(route) = self.route {
+            if !observation::local(&record, route) {
+                eprintln!("gateway accounting: invalid_measurement");
                 return;
-            };
-            meta.insert("source_ref".into(), json!("proxy:local"));
+            }
+            record["metadata_v2"]["source_ref"] = json!("proxy:local");
         }
         let observe = Invoke::new("telemetry.observe", json!({"record":record})).app(self.app);
         let core = self.host.core.clone();
@@ -91,6 +94,7 @@ impl App {
                 host: self,
                 app: &req.app,
                 peer,
+                route: local,
                 pending: None,
                 complete: false,
             };

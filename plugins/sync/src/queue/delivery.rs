@@ -47,7 +47,7 @@ impl Queue {
                     0
                 };
                 let remaining = limit + 1 - rows.len();
-                rows.extend(gateways(dir, &self.app, remaining, skip)?);
+                rows.extend(gateways(dir, call, remaining, skip)?);
             }
             let more = rows.len() > limit;
             rows.truncate(limit);
@@ -157,7 +157,7 @@ fn outbox_sql(bound: bool) -> String {
 // Gateway retries operate on measurements, not node upload batches. The
 // ledger can reject a page without identifying the disputed row, so these
 // counts represent suspect records, not confirmed individual conflicts.
-fn gateways(dir: &Path, app: &str, limit: usize, offset: usize) -> Result<Vec<Value>> {
+fn gateways(dir: &Path, call: &Call, limit: usize, offset: usize) -> Result<Vec<Value>> {
     let path = dir.join("gateway.db");
     let Some(db) = reader(&path)? else {
         return Ok(vec![]);
@@ -176,16 +176,19 @@ fn gateways(dir: &Path, app: &str, limit: usize, offset: usize) -> Result<Vec<Va
         "
         SELECT node,count(*),min(json_extract(measurement,'$.at')),
                sum(conflicts>0),{incompatible}
-        FROM inbox WHERE app=?1 GROUP BY node ORDER BY node LIMIT ?2 OFFSET ?3"
+        FROM inbox WHERE app=?1 AND (?4 IS NULL OR node=?4) GROUP BY node ORDER BY node LIMIT ?2 OFFSET ?3"
     ))?;
     let rows = stmt
-        .query_map(params![app, limit, offset], |r| {
-            Ok(json!({
-                "node":r.get::<_,String>(0)?,"lane":"gateway","pending":r.get::<_,usize>(1)?,
-                "first_pending_at":r.get::<_,Option<i64>>(2)?,"disputed":r.get::<_,usize>(3)?,
-                "incompatible":r.get::<_,usize>(4)?
-            }))
-        })?
+        .query_map(
+            params![call.app, limit, offset, crate::gateway::sender(call)],
+            |r| {
+                Ok(json!({
+                    "node":r.get::<_,String>(0)?,"lane":"gateway","pending":r.get::<_,usize>(1)?,
+                    "first_pending_at":r.get::<_,Option<i64>>(2)?,"disputed":r.get::<_,usize>(3)?,
+                    "incompatible":r.get::<_,usize>(4)?
+                }))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
