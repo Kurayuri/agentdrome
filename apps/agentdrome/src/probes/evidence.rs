@@ -4,6 +4,8 @@
 use super::*;
 use agentdrome_contracts::Effect;
 
+mod history;
+
 #[derive(Serialize)]
 pub(super) struct Target {
     pub pool: String,
@@ -18,7 +20,19 @@ pub(super) struct Decision {
     pub candidates: Vec<Window>,
     pub windows: Vec<Window>,
     #[serde(skip)]
-    pub observed_at: i64,
+    sample: history::Sample,
+}
+
+impl Decision {
+    pub fn observed_at(&self) -> i64 {
+        self.sample.at
+    }
+
+    pub async fn still_current(&self, app: &App, target: &Target, generation: u64) -> bool {
+        history::latest(app, target, generation)
+            .await
+            .is_ok_and(|current| current == self.sample)
+    }
 }
 
 fn verification() -> Invoke {
@@ -57,7 +71,7 @@ pub(super) async fn admit<T>(
                 Effect::Refresh,
             ),
             (
-                Invoke::new("telemetry.quota_status", json!({})),
+                Invoke::new("telemetry.quota", json!({})),
                 "telemetry",
                 Effect::Read,
             ),
@@ -134,42 +148,13 @@ pub(super) async fn check(
     previous: &[Window],
     generation: u64,
 ) -> Outcome<Decision> {
-    let node = &app.core.node.id;
-    let req = Invoke::new(
-        "telemetry.quota_status",
-        json!({"node":node,"app":"codex","target_id":"native:current","limit":2,
-            "from":now().saturating_sub(300)}),
-    );
-    let evidence = app
-        .core
-        .builtin_query(&req, "telemetry", generation)
-        .await?;
-    let row = &evidence["items"][0];
-    let stamp = &row["target_v2"];
-    let at = now();
-    if evidence["total"] != 1
-        || evidence["has_more"] != false
-        || row["node"] != *node
-        || row["app"] != "codex"
-        || row["status"] != "ok"
-        || row["last_success_at"] != row["at"]
-        || !row["at"]
-            .as_i64()
-            .is_some_and(|when| (at - 300..=at).contains(&when))
-        || stamp["id"] != "native:current"
-        || stamp["pool_ref"] != target.pool
-        || stamp["revision"] != target.revision
-        || !stamp["account_ref"].is_null()
-        || !stamp["provider_ref"].is_null()
-    {
-        return Err(unavailable("stale_sample"));
-    }
+    let sample = history::latest(app, target, generation).await?;
     let mut req = Kind::Kicker.action();
     req.input =
-        json!({"now":at,"observed_at":row["at"],"metrics":row["metrics"],"previous":previous});
+        json!({"now":now(),"observed_at":sample.at,"metrics":sample.metrics,"previous":previous});
     let assessed = app.core.builtin_query(&req, "kicker", generation).await?;
     let mut decision: Decision = serde_json::from_value(assessed).map_err(|_| invalid())?;
-    decision.observed_at = row["at"].as_i64().ok_or_else(invalid)?;
+    decision.sample = sample;
     if decision.status != "ok"
         || decision.network
         || decision.windows.is_empty()

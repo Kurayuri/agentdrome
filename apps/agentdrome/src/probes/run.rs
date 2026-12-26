@@ -146,20 +146,31 @@ impl Jobs {
         let approved = decision.ok_or_else(invalid)??;
         // Re-check the login after reading the ledger. Verify that no
         // scheduled reader was disabled or changed before the launch.
-        if evidence::verify(&app.core, &approved.target.pool, generation)
+        let changed = if evidence::verify(&app.core, &approved.target.pool, generation)
             .await
             .is_err()
         {
-            state.skip(store, kind, now(), "target_changed")?;
+            Some("target_changed")
+        } else if let Some(windows) = &approved.windows
+            && !windows
+                .still_current(app, &approved.target, generation)
+                .await
+        {
+            Some("stale_sample")
+        } else {
+            None
+        };
+        if let Some(reason) = changed {
+            state.skip(store, kind, now(), reason)?;
             return Ok(reply(
                 true,
-                json!({"status":"skipped","kind":kind,"reason":"target_changed"}),
+                json!({"status":"skipped","kind":kind,"reason":reason}),
             ));
         }
         let (id, child) = evidence::admit(app, kind, generation, || {
             let started = now();
             if let Some(w) = approved.windows {
-                if !(started.saturating_sub(300)..=started).contains(&w.observed_at)
+                if !(started.saturating_sub(300)..=started).contains(&w.observed_at())
                     || w.candidates.iter().any(|v| v.reset_at <= started)
                 {
                     return Err(unavailable("stale_sample"));
