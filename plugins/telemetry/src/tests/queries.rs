@@ -59,6 +59,41 @@ fn quota_is_ordered_by_sample_time_and_pools_require_proof() {
 }
 
 #[test]
+fn same_second_pool_uses_the_same_stable_id_tie_break_as_history() {
+    let temp = tempdir().unwrap();
+    let mut ctx = Context::for_test(temp.path());
+    // Replay order and the target's lexical order both disagree with the
+    // observation ID. A page boundary cannot change the selected balance.
+    for item in [
+        observation("q-2", 40, "ok", "z", "1", Some("shared"), 9.5),
+        observation("q-1", 40, "ok", "a", "1", Some("shared"), 3.5),
+    ] {
+        write(&mut ctx, "ingest", json!({"observations":[item]})).unwrap();
+    }
+    let page = read(&mut ctx, "quota_status", json!({"limit":1}));
+    let history = read(&mut ctx, "quota", json!({"limit":1}));
+    assert_eq!(page["items"][0]["target_v2"]["id"], "z");
+    assert_eq!(
+        page["items"][0]["target_v2"],
+        history["observations"][0]["target_v2"]
+    );
+    assert_eq!(page["balances"][0]["remaining"], 9.5);
+    assert_eq!(page["pools"], 1);
+
+    // A subsequent failure must move the target to the top without
+    // promoting its lower-ID successful sample above the other alias.
+    let failure = observation("q-3", 40, "timeout", "a", "1", Some("shared"), 0.);
+    write(&mut ctx, "ingest", json!({"observations":[failure]})).unwrap();
+    let page = read(&mut ctx, "quota_status", json!({"limit":1}));
+    assert_eq!(page["items"][0]["status"], "timeout");
+    assert_eq!(page["items"][0]["metrics"][0]["remaining"], 3.5);
+    assert_eq!(page["balances"][0]["remaining"], 9.5);
+    let next = read(&mut ctx, "quota_status", json!({"limit":1,"offset":1}));
+    assert_eq!(next["items"][0]["target_v2"]["id"], "z");
+    assert_eq!(next["balances"], page["balances"]);
+}
+
+#[test]
 fn only_explicit_scoped_account_mappings_can_group_nodes() {
     let temp = tempdir().unwrap();
     let mut ctx = Context::for_test(temp.path());

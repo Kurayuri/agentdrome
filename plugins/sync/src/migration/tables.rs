@@ -150,6 +150,13 @@ pub(super) fn collect(
         .prepare(&catalog)?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let has_sequences: bool = db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_schema WHERE name='sqlite_sequence')"
+        ),
+        [],
+        |r| r.get(0),
+    )?;
     ensure!(
         names
             .iter()
@@ -182,19 +189,34 @@ pub(super) fn collect(
             t.order
         ))?;
         let mut cursor = stmt.query([])?;
+        let mut last = None;
         while let Some(row) = cursor.next()? {
             let data = (0..columns.len())
                 .map(|i| from_sql(row.get_ref(i)?))
                 .collect::<Result<Vec<_>>>()?;
             t.check(&data, node)?;
+            if t.sequence {
+                last = data[0].as_i64();
+            }
             rows.push(json!({"table":name,"data":data}));
         }
         if t.sequence {
-            let seq: i64 = db.query_row(
-                &format!("SELECT COALESCE(max(seq),0) FROM {schema}.sqlite_sequence WHERE name=?1"),
-                [name],
-                |r| r.get(0),
-            )?;
+            // Pre-pairing outboxes used INTEGER PRIMARY KEY without
+            // AUTOINCREMENT. Such stores may have no sqlite_sequence table
+            // or only a sequence for a different table. Export without
+            // mutating the source and retain its highest surviving ID.
+            let saved: Option<i64> = if has_sequences {
+                db.query_row(
+                    &format!("SELECT max(seq) FROM {schema}.sqlite_sequence WHERE name=?1"),
+                    [name],
+                    |r| r.get(0),
+                )?
+            } else {
+                None
+            };
+            // A reverse migration may have written a sequence marker into
+            // an old table that does not maintain one after later inserts.
+            let seq = saved.max(last).unwrap_or(0);
             if seq > 0 {
                 rows.push(json!({"table":name,"sequence":seq}));
             }

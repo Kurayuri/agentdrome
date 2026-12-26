@@ -103,6 +103,7 @@ fn stable_mapping_and_conflict_pages_cover_whole_batch_and_replay() {
     assert_eq!(first["observations_before"], 0);
     assert_eq!(first["observations"], 1);
     assert_eq!(first["inserted"], 7);
+    assert_eq!(first["verified"], 7);
     assert_eq!(first["conflicts"], 1);
     let evidence = &first["decisions"]["items"][0];
     assert_eq!(evidence["source_index"], 1);
@@ -132,6 +133,7 @@ fn stable_mapping_and_conflict_pages_cover_whole_batch_and_replay() {
     assert_eq!(replay["decisions"]["items"][0]["reason"], "same_value");
     assert_eq!(replay["excluded_rows"]["next_offset"], 2);
     assert_eq!(replay["inserted"], 0);
+    assert_eq!(replay["verified"], 7);
     assert_eq!(replay["observations_before"], 1);
     assert_eq!(replay["before"], first["after"]);
     assert_eq!(replay["after"], first["after"]);
@@ -285,4 +287,48 @@ fn quota_conflicts_are_visible_and_generated_columns_do_not_enter_reports() {
     fixture(&local,"ALTER TABLE quota_metrics RENAME COLUMN metric_label TO private_value;
         ALTER TABLE quota_metrics ADD COLUMN metric_label TEXT GENERATED ALWAYS AS (private_value) VIRTUAL;");
     assert!(import(&db, "new", request, false).is_err());
+}
+
+#[test]
+fn a_late_change_to_hidden_cost_quota_or_projection_aborts_import_and_can_retry() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source.db");
+    fixture(&source, include_str!("../tests/v3.sql"));
+    fixture(
+        &source,
+        "INSERT INTO usage_events SELECT node_id,'covered',app_type,provider_id,model,
+        input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,input_token_semantics,
+        total_cost_usd,42,data_source,service_tier,service_tier_source,reasoning_effort,
+        status_code,first_token_ms,error_message FROM usage_events;",
+    );
+    let input = json!({"sources":[{"path":source}],"limit":1});
+    let mut ctx = Context::for_test(dir.path());
+    let preview = handle(&mut ctx, &request(input.clone(), Phase::Preview, None)).unwrap();
+    assert_eq!(preview["verified"], 4);
+    assert_eq!(preview["excluded"], 1);
+    let commit = request(input, Phase::Apply, Some(preview));
+    let db = Connection::open(dir.path().join("ledger.db")).unwrap();
+    ledger::init(&db).unwrap();
+    let before = ledger::stamp(&db).unwrap();
+    for mutation in [
+        "UPDATE entries SET body=json_set(body,'$.metric.quota.metrics[0].percent',88.0) WHERE kind='quota'",
+        "UPDATE entries SET body=json_set(body,'$.metric.usage.cost_usd','0.5') WHERE id='covered'",
+        "UPDATE entries SET provider='wrong' WHERE id='overlap'",
+        "UPDATE entries SET origin='changed' WHERE id='covered'",
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER damage AFTER INSERT ON entries WHEN NEW.kind='quota'
+            BEGIN {mutation}; END;"
+        ))
+        .unwrap();
+        let error = handle(&mut ctx, &commit).unwrap_err();
+        assert!(error.to_string().contains("readback"), "{error}");
+        assert!(!format!("{error:#}").contains("covered"));
+        assert_eq!(snapshot::export(&db, json!({})).unwrap()["total"], 0);
+        assert_eq!(ledger::stamp(&db).unwrap(), before);
+        db.execute_batch("DROP TRIGGER damage").unwrap();
+    }
+    let result = handle(&mut ctx, &commit).unwrap();
+    assert_eq!(result["inserted"], 4);
+    assert_eq!(result["verified"], 4);
 }

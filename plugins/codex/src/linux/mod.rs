@@ -17,7 +17,7 @@ pub(super) fn run() -> Result<()> {
             "codex",
             "Codex",
             "Responses 更新新会话的默认路由。原生账号仅配置 agentdrome launch codex 的独立 CLI，普通交互启动时指定所选模型。",
-        ),
+        ).capability(diagnostics::align::capability()),
         handle,
     )
 }
@@ -30,6 +30,9 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     if call.capability == "runtime.diagnostics" {
         return diagnostics::check(call);
     }
+    if call.capability == "runtime.align" {
+        return diagnostics::align::handle(call);
+    }
     if call.capability.starts_with("instance.")
         || call.capability == "runtime.launch" && call.input.get("instance_id").is_some()
     {
@@ -39,6 +42,14 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         return agentdrome_agent_adapter::instances::batch(ctx, call, |scoped, home| {
             quota::inspect(scoped, Some(home))
         });
+    }
+    if call.capability == "account.verify" {
+        return agentdrome_agent_adapter::login::verify(
+            ctx,
+            call,
+            account::verify,
+            account::verify_managed,
+        );
     }
     if let Some(profile) = agentdrome_agent_adapter::profile::Native::selected(ctx, call)? {
         return Ok(match call.capability.as_str() {
@@ -64,9 +75,10 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         "account.status" if call.input["quota"] == true => Ok(quota::inspect(call, None)),
         "account.status" => account::status(&call.instance),
         "quota.native" => quota::query(call, None),
-        "account.login" => {
-            Ok(json!({"status":"action_required","command":"codex login","app":"codex"}))
-        }
+        "account.login" => Ok(
+            json!({"status":"action_required","command":"codex login","app":"codex","scope":"current_login",
+                "message":"请在目标节点的终端使用与默认客户端相同的 CODEX_HOME，按官方浏览器提示登录。完成后在该节点核实默认登录。不会授权其他节点。"}),
+        ),
         "provider.activate" => provider::activate(ctx, call),
         "provider.selection" => agentdrome_agent_adapter::selection::history(ctx, call),
         "provider.rollback" => provider::rollback(ctx, call),

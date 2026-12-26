@@ -50,6 +50,46 @@ class Transfer(unittest.TestCase):
             return {name: sorted(db.execute(f"SELECT * FROM {name}").fetchall(), key=repr)
                     for (name,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
+    def test_pre_pairing_queue_without_sequence_is_never_adopted_by_new_hub(self):
+        h = self.node
+        identity = self.hub.json("pair", "export", self.hub.root / "hub-public.json")
+        binding = self.hub.id + ":" + identity["fingerprint"]
+        h.invoke("telemetry.health", app="sample")
+        legacy = json.dumps({"records": [{"id": "legacy", "app": "sample", "at": 1,
+            "model": "m", "provider": "p", "source": "session", "input": 10, "output": 2}]})
+        with closing(sqlite3.connect(self.original)) as db, db:
+            db.executescript("""CREATE TABLE lanes(node,app,lane,cursor,staged,last_success,
+                last_error,checked, PRIMARY KEY(node,app,lane));
+                CREATE TABLE outbox(id INTEGER PRIMARY KEY,node,app,lane,body);""")
+            db.execute("INSERT INTO outbox VALUES(19,?,'sample','usage',?)", (h.id, legacy))
+        original = self.original.read_bytes()
+        plan = h.json(*FORWARD)
+        self.assertEqual(plan["source_summary"]["outbox"], 1)
+        h.json(*FORWARD, "--apply", "--expect", plan["plan_sha256"])
+        self.assertEqual(self.original.read_bytes(), original)
+        with closing(sqlite3.connect(self.other)) as db:
+            self.assertEqual(db.execute("SELECT id,hub_id,body FROM outbox").fetchall(),
+                             [(19, None, legacy)])
+            self.assertEqual(db.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='outbox'").fetchone()[0], 19)
+        self.sync()
+        status = h.invoke("telemetry.health", {"diagnostics": True}, app="sample")
+        self.assertEqual((status["pending"], status["paused"]), (2, 1))
+        self.assertEqual(status["diagnostics"]["items"][0]["unbound"], 1)
+        h.json(*REVERSE, "--overwrite", "--apply")
+        # The legacy outbox has no automatic sequence maintenance, even
+        # after a reverse migration has restored the previous high-water mark.
+        sessions(h, count=1)
+        self.sync("codex")
+        h.json(*FORWARD, "--overwrite", "--apply")
+        with closing(sqlite3.connect(self.other)) as db:
+            rows = db.execute("SELECT id,hub_id,body FROM outbox ORDER BY id").fetchall()
+            self.assertEqual(rows[0], (19, None, legacy))
+            self.assertEqual([(n, hub) for n, hub, _ in rows[1:]],
+                             [(20, binding), (21, binding)])
+            self.assertEqual(db.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='outbox'").fetchone()[0], 21)
+
     def test_preflight_and_reverse_include_new_writes_and_interrupted_batches(self):
         h = self.node
         h.json("plugin", "bind", "telemetry.health", "sync", "--app", "sample", "--apply")

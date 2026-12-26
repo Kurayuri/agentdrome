@@ -16,6 +16,25 @@ agentdrome invoke account.check --app codex --input '{"ids":["ACCOUNT_ID","OTHER
 - `account.check` 每次选择同一应用的 1 至 32 个账号，仅在本机使用。API 账号的 `ready` 代表已有密钥登记，实际可用性需单独执行供应商检查。Codex 只有在该账号的独立目录里，已运行的客户端和本机登录标识一致时才标为已核实。不请求令牌刷新、配额或模型生成。无对应 daemon、身份不符或 AGY 钥匙串共享时无法证明指定登录。
 - 默认登录诊断与账号核对是两种视角。`agentdrome invoke account.status --app codex` 查看默认客户端，`account.login` 可指定 `account_id` 查看官方登录指引。选择一个账号目录不会把当前登录复制给它。
 
+## 本机官方登录与核实
+
+在「账号与供应商」的「原生登录」中打开默认客户端的「登录指引」，或在「托管账号」表中选择一个本机原生账号的「登录指引」。先核对目标节点和账号，再到目标节点的终端执行返回的命令。浏览器授权或输入授权码都在官方客户端完成。回到该节点的控制台，点击「我已完成，核实登录」。不要把密钥、授权码或登录链接粘贴到 Agentdrome。
+
+```sh
+agentdrome invoke account.login --app codex
+agentdrome invoke account.verify --app codex
+agentdrome invoke account.login --app agy --input '{"account_id":"ACCOUNT_ID"}'
+agentdrome invoke account.verify --app agy --input '{"account_id":"ACCOUNT_ID","account_revision":4}'
+```
+
+把示例中的账号 ID 和修订号换成登录指引返回的 `account_id` 与 `account_revision`。两种应用都支持默认与受管两种范围。查看指引不会自动登录。使用自定义配置目录时，请确保目标终端与目标节点服务使用相同的客户端配置。配对节点可以查看指引，核实操作仅限目标节点本机的 `default` 实例。桌面端请在应用内单独确认。
+
+- `login_status` 表示客户端报告的登录状态。省略账号时，`status=authenticated` 表示默认客户端已登录，`verified` 仍为 `false`。本机状态无法保证下一次上游请求成功。
+- [Codex 官方登录](https://developers.openai.com/codex/auth/)使用 `codex login`。受管账号在独立的 `CODEX_HOME` 中执行登录。核实时通过已运行的 [app-server](https://developers.openai.com/codex/app-server/) 调用 `account/read`，显式传入 `refreshToken=false`。只有受管目录内服务报告的工作区和该目录保存的工作区一致，才返回 `status=verified`。此结果不证明任意昵称、邮箱或个人身份。仅有 `codex login status` 成功、服务未运行或工作区不一致时均无法核实受管账号。
+- [AGY 官方 CLI](https://antigravity.google/docs/cli/reference/) 在支持的版本上使用 `agy login --status` 检查登录。系统钥匙串可能共享，即使 `login_status=authenticated`，指定账号也只能得到 `status=unverified`。须在客户端核对实际身份。旧版无此命令时显示未知。
+- `signed_out` 或 `auth_expired` 时按指引重新登录并再次核实。`login_mismatch` 表示本机记录和运行中客户端有分歧，应先核对目标实例。`binding_changed` 或 `binding_missing` 时刷新账号列表并重新选择。检查期间发生编辑或删除也会使旧结果失效。失败不会清空配置、自动重试、切换默认登录或启动服务。
+- 这两个适配器按节点独立登录，不转交登录材料或提供跨节点短期委托。测试使用 `tests/framework/login_verification.py` 中的临时模拟客户端与回环节点，未验证真实上游授权。
+
 ## 一次启动与持久选择
 
 ```sh

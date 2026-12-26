@@ -512,11 +512,19 @@ fn quarantine_replays_only_identified_conflicts_and_keeps_the_original_hub() {
     c.preview = Some(q.retry(1, &c, &mut |_, _| panic!()).unwrap());
     c.phase = Phase::Apply;
     assert!(q.retry(1, &c, &mut |_, _| anyhow::bail!("no ack")).is_err());
+    for invalid in [json!([0]), json!(null), json!({"position":0})] {
+        let mut receipt = ack();
+        receipt["conflict_indices"] = invalid;
+        assert!(q.retry(1, &c, &mut |_, _| Ok(receipt.clone())).is_err());
+        assert_eq!(q.count().unwrap(), 0);
+    }
     assert_eq!(q.health().unwrap()["quarantined"], 1);
     q.retry(1, &c, &mut |name, input| {
         assert_eq!(name, "telemetry.ingest");
         assert_eq!(input["records"][0]["id"], "s:2");
-        Ok(ack())
+        let mut receipt = ack();
+        receipt["conflict_indices"] = json!([]);
+        Ok(receipt)
     })
     .unwrap();
     assert_eq!(q.health().unwrap()["quarantined"], 0);
@@ -527,6 +535,69 @@ fn quarantine_replays_only_identified_conflicts_and_keeps_the_original_hub() {
         orig.pending("usage").unwrap()["batch"]["records"][0]["id"],
         "s:2"
     );
+}
+
+#[test]
+fn replay_and_conflict_may_overlap_without_dropping_other_uploads() {
+    let dir = tempdir().unwrap();
+    let mut c = target("sample", Role::Node);
+    let mut q = Queue::open(dir.path(), &c).unwrap();
+    q.can_compare = true;
+    let mut staged = Value::Null;
+    let result = collect::sync(&mut q, true, false, |name, input| {
+        Ok(match name {
+            "usage.collect" => {
+                let mut out = page("sample", 4, false);
+                out["records"] = Value::Array(
+                    (1..=4)
+                        .map(|n| page("sample", n, false)["records"][0].clone())
+                        .collect(),
+                );
+                out
+            }
+            "pricing.quote" => input,
+            "telemetry.compare" => json!({"replayed":[0,2],"unchanged":2}),
+            "telemetry.ingest" => {
+                staged = input;
+                json!({"inserted":1,"duplicates":1,"updated":0,
+                       "conflicts":2,"conflict_indices":[0,1]})
+            }
+            _ => panic!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(result["status"], "partial");
+    assert_eq!(q.state("usage").unwrap().0.as_deref(), Some("batch-4"));
+    let conflicts = q.conflicts(0).unwrap();
+    let conflicts = conflicts["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 2);
+    let pending = q.pending("usage").unwrap();
+    let expected = |pos: usize| json!({"records":[staged["records"][pos]]});
+    assert_eq!(pending["batch"], expected(3));
+    q.ack("usage", 1, pending["digest"].as_str().unwrap(), true)
+        .unwrap();
+    for pos in [0, 1] {
+        let conflict = conflicts.iter().find(|row| row["position"] == pos).unwrap();
+        let id = conflict["id"].as_i64().unwrap();
+        c.phase = Phase::Preview;
+        c.preview = Some(q.retry(id, &c, &mut |_, _| panic!()).unwrap());
+        c.phase = Phase::Apply;
+        q.retry(id, &c, &mut |name, batch| {
+            assert_eq!(name, "telemetry.ingest");
+            assert_eq!(batch, expected(pos as usize));
+            Ok(ack())
+        })
+        .unwrap();
+        // The former replay needs local reconciliation only. The other
+        // corrected row must still be sent to the original destination.
+        assert_eq!(q.count().unwrap(), pos);
+    }
+    assert_eq!(q.health().unwrap()["quarantined"], 0);
+    let retried = q.pending("usage").unwrap();
+    assert_eq!(retried["batch"], expected(1));
+    q.ack("usage", 2, retried["digest"].as_str().unwrap(), true)
+        .unwrap();
+    assert_eq!(q.count().unwrap(), 0);
 }
 
 #[test]

@@ -10,11 +10,16 @@ use std::path::PathBuf;
 pub struct Native {
     id: String,
     home: PathBuf,
+    revision: Option<u64>,
 }
 
 impl Native {
     pub fn home(&self) -> &std::path::Path {
         &self.home
+    }
+
+    pub(crate) fn revision(&self) -> Option<u64> {
+        self.revision
     }
 
     pub fn selected(ctx: &mut Context, call: &Call) -> Result<Option<Self>> {
@@ -58,6 +63,7 @@ impl Native {
         Ok(Self {
             id: id.into(),
             home,
+            revision: metadata["revision"].as_u64().filter(|v| *v > 0),
         })
     }
 
@@ -118,11 +124,15 @@ impl Native {
     pub fn login(&self, app: &str) -> Value {
         let args = if app == "codex" { " -- login" } else { "" };
         let command = format!("agentdrome launch {app} --account {}{args}", self.id);
-        json!({"app":app,"account_id":self.id,"status":"action_required","command":command,
+        let mut guide = json!({"app":app,"account_id":self.id,"status":"action_required","command":command,
         "scope":"managed_cli","message":if app=="codex" {
-            "请在本机终端执行，按官方提示完成登录。仅使用此账号的独立 CODEX_HOME。"
+            "在目标节点的终端执行命令，按官方提示登录此账号的独立 CODEX_HOME。完成后在同一节点核实工作区。不会切换默认登录。"
         } else {
-            "请在本机终端启动 agy，核对实际登录账号。此目录可能共享系统钥匙串。"
-        }})
+            "在目标节点的终端执行命令，在官方客户端中登录并核对实际账号。此目录可能共享系统钥匙串，登录可能影响其他 AGY 实例。"
+        }});
+        if let Some(revision) = self.revision {
+            guide["account_revision"] = json!(revision);
+        }
+        guide
     }
 }

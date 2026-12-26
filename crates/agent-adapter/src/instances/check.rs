@@ -50,11 +50,7 @@ pub fn batch(
                     && state["app"] == call.app
                     && state["instance"] == call.instance
                 {
-                    let confirmed = state["status"] == "authenticated"
-                        && state["quota"]["status"] == "ready"
-                        && state["quota"]["pool_ref"]
-                            .as_str()
-                            .is_some_and(|s| !s.is_empty());
+                    let confirmed = crate::login::verified_profile(&scoped, &state);
                     row["verified"] = json!(confirmed);
                     row["status"] = if confirmed {
                         json!("authenticated")

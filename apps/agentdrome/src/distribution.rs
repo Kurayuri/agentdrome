@@ -45,6 +45,9 @@ pub const LEDGER_OPTIONAL: &[&str] = &[
     "telemetry.reconcile",
     "telemetry.quota_status",
     "telemetry.sources",
+    "telemetry.backup",
+    "telemetry.backups",
+    "telemetry.recover",
 ];
 
 pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
@@ -129,6 +132,9 @@ pub fn grants(new_home: bool) -> Grants {
             "runtime.launch",
             "runtime.transcripts",
         ])
+        .serialized_service("runtime.launch")
+        .target_owner("runtime.launch", "codex", "codex")
+        .target_owner("runtime.launch", "agy", "antigravity")
         .application_group(&["account.suggest"])
         .application_group(&["quota.targets", "quota.query"])
         .application_group(SYNC)

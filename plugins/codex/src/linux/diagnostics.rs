@@ -1,11 +1,14 @@
 //! Compare the four shared TUI flags in the default home. Only the expected
-//! names and boolean values may leave the adapter, never arbitrary CLI or
+//! names, boolean values and version metadata leave the adapter, never arbitrary CLI or
 //! app-server output. A broken page invalidates the entire runtime sample.
+pub(super) mod align;
+
 use super::{daemon::Daemon, rpc::Rpc};
 use agentdrome_platform::{command::run, files::home};
 use agentdrome_plugin_sdk::{Call, Phase};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -20,6 +23,28 @@ const FLAGS: [&str; 4] = [
     "mcp_oauth_refresh_coordination",
 ];
 type Features = BTreeMap<String, bool>;
+
+fn valid_home() -> bool {
+    env::var_os("AGENTDROME_CODEX_HOME")
+        .or_else(|| env::var_os("CODEX_HOME"))
+        .is_none_or(|p| Path::new(&p).is_absolute())
+}
+
+fn version(raw: Option<String>) -> Option<String> {
+    let parsed = semver::Version::parse(raw?.trim_start_matches('v')).ok()?;
+    (parsed.pre.is_empty() && parsed.build.is_empty()).then(|| parsed.to_string())
+}
+
+/// Fingerprint only the four effective settings. Neither configuration files
+/// nor unrelated feature names or environment values enter this revision.
+fn revision(features: &Features) -> String {
+    let mut digest = Sha256::new();
+    for key in FLAGS {
+        digest.update(key);
+        digest.update([features.get(key).copied().map_or(2, u8::from)]);
+    }
+    format!("{:x}", digest.finalize())
+}
 
 fn local(bin: &Path) -> Result<Features> {
     let output = run(
@@ -55,6 +80,10 @@ fn parse(output: &[u8]) -> Result<Features> {
 }
 
 fn remote(client: &mut impl Rpc) -> Result<Features> {
+    list(client, None)
+}
+
+fn list(client: &mut impl Rpc, changing: Option<&str>) -> Result<Features> {
     let mut features = Features::new();
     let mut cursor = None::<String>;
     let mut seen = BTreeSet::new();
@@ -73,6 +102,15 @@ fn remote(client: &mut impl Rpc) -> Result<Features> {
         for item in rows {
             let name = item["name"].as_str().context("invalid feature name")?;
             let value = item["enabled"].as_bool().context("invalid feature value")?;
+            if changing == Some(name) {
+                ensure!(
+                    matches!(
+                        item["stage"].as_str(),
+                        Some("stable" | "beta" | "underDevelopment")
+                    ) && item["defaultEnabled"].is_boolean(),
+                    "feature is unavailable for changes"
+                );
+            }
             if FLAGS.contains(&name) {
                 ensure!(
                     features.insert(name.into(), value).is_none(),
@@ -141,10 +179,7 @@ pub(super) fn check(call: &Call) -> Result<Value> {
     let Some(bin) = daemon.0.as_deref() else {
         return Ok(compare(None, None, vec!["cli_unavailable"]));
     };
-    if env::var_os("AGENTDROME_CODEX_HOME")
-        .or_else(|| env::var_os("CODEX_HOME"))
-        .is_some_and(|p| !Path::new(&p).is_absolute())
-    {
+    if !valid_home() {
         return Ok(compare(None, None, vec!["invalid_home"]));
     }
     let config = local(bin).ok();
@@ -152,16 +187,26 @@ pub(super) fn check(call: &Call) -> Result<Value> {
     if config.is_none() {
         warnings.push("config_features_unavailable");
     }
+    let mut daemon_version = None;
     let runtime = match daemon.connect() {
-        Ok((mut client, _)) => remote(&mut client)
-            .map_err(|_| warnings.push("daemon_features_unavailable"))
-            .ok(),
+        Ok((mut client, raw)) => {
+            daemon_version = version(raw);
+            remote(&mut client)
+                .map_err(|_| warnings.push("daemon_features_unavailable"))
+                .ok()
+        }
         Err(_) => {
             warnings.push("daemon_unavailable");
             None
         }
     };
-    Ok(compare(config, runtime, warnings))
+    let config_revision = config.as_ref().map(revision);
+    let runtime_revision = runtime.as_ref().map(revision);
+    let mut report = compare(config, runtime, warnings);
+    report["daemon_version"] = json!(daemon_version);
+    report["config_revision"] = json!(config_revision);
+    report["runtime_revision"] = json!(runtime_revision);
+    Ok(report)
 }
 
 #[cfg(test)]

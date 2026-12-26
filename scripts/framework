@@ -201,6 +201,7 @@ def source(project):
                 files.extend(p for p in (manifest.parent / section).rglob("*")
                              if p.suffix in {".rs", ".sql", ".py", ".json"})
         files.extend((ROOT / "tests/framework").glob("*.py"))
+        files.extend((ROOT / "tests/framework/stress").glob("*.py"))
         files.extend(WEB / name for name in (
             ".gitignore", "package.json", "package-lock.json", "index.html",
             "tsconfig.json", "vite.config.ts", "public/mark.svg",

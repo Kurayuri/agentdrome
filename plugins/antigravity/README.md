@@ -6,6 +6,8 @@
 
 ## 实例与配额
 
+在本机执行 `agentdrome invoke runtime.diagnostics --app agy`，可核对文件槽位、运行版和已安装版。此操作不连接 Hub、不调用 CLI。详见[原生实例诊断](../../docs/framework/native-diagnostics.md)。
+
 ```sh
 agentdrome --home "$AD_HOME" status --app agy
 agentdrome --home "$AD_HOME" invoke runtime.start --app agy --instance default
@@ -16,7 +18,7 @@ agentdrome --home "$AD_HOME" invoke quota.collect --app agy
 
 启动、停止、重启、刷新和激活先预览，确认后追加 `--apply`。启动与重启可传 `{"proxy":"http://127.0.0.1:7890"}` 或 `{"no_proxy":true}`。重启可能中断当前任务。
 
-- `default` 管理工作区 `agy-hub-ssh` 的持久 SSH Hub。启动前检查 `~/.antigravity-hub-server/bin/<版本>/language_server`，选择适配本机架构的可用版本。安装和升级仍由官方客户端负责。进程、共享目录主机标记、发现记录或本地监听归属不一致时停止操作。
+- `default` 管理工作区 `agy-hub-ssh` 的持久 SSH Hub。首次受管安装前，启动时从 `~/.antigravity-hub-server/bin/<版本>/language_server` 选择适配本机架构的可用版本。也可以在本机分别执行 `hub.check`、`hub.install`、`hub.verify` 和 `hub.rollback`，详见[安装、核验和回退](../../docs/framework/native-diagnostics.md#agy-ssh-hub-安装核验和回退)。受管安装只改变下次受管启动，不会重启当前进程。进程、共享目录主机标记、发现记录或本地监听归属不一致时停止操作。
 - `desktop` 管理 `~/Application/antigravity/Antigravity-x64/antigravity`，排除 Electron 辅助进程。桌面的实际登录需在客户端确认。
 - `account.status` 优先读取现有 SSH Hub 的认证状态。CLI 仅在 `agy help login` 明确支持 `--status` 时才运行该检查。登录文件只报告槽位和是否存在。无法确认时显示 `unknown` 或 `unavailable`。
 - `quota.collect` 仅在已安装的 CLI 支持时调用 `agy usage --json`。刷新可能访问官方服务，报告默认原生账号的窗口已用百分比或剩余请求数。受管 Gemini API Key 的账单和配额应向其供应商查询。

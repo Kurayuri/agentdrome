@@ -1,6 +1,7 @@
 //! Linux persistent SSH workspace. The app's bundled language server is excluded.
 pub(super) mod diagnostics;
 mod install;
+pub(super) mod update;
 
 use agentdrome_agent_adapter::runtime::{Runtime, State};
 use agentdrome_platform::{
@@ -75,6 +76,7 @@ impl Running {
 pub struct Hub {
     root: PathBuf,
     discovery: PathBuf,
+    state: PathBuf,
 }
 
 fn flags_match(args: &[String]) -> bool {
@@ -104,7 +106,15 @@ impl Hub {
         let name = format!("{:x}", Sha256::digest(WORKSPACE));
         let discovery =
             super::gemini_dir()?.join(format!("antigravity/daemon/ls_{}.json", &name[..16]));
-        Ok(Self { root, discovery })
+        let state = env::var_os("AGENTDROME_PLUGIN_DATA")
+            .map(PathBuf::from)
+            .context("missing Hub plugin storage")?;
+        ensure!(state.is_absolute(), "invalid Hub plugin storage");
+        Ok(Self {
+            root,
+            discovery,
+            state,
+        })
     }
 
     fn read(&self) -> Result<Option<Discovery>> {
@@ -249,9 +259,13 @@ impl Hub {
 
 impl Runtime for Hub {
     fn preflight(&self, proxy: &Proxy) -> Result<()> {
-        let release =
-            install::latest(&self.root)?.context("install the Antigravity SSH Hub first")?;
+        let release = self
+            .selected(true)?
+            .context("install the Antigravity SSH Hub first")?;
         proxy.configure(&mut Command::new(release.binary), false)
+    }
+    fn launch_review(&self) -> Result<Option<Value>> {
+        self.launch_receipt().map(Some)
     }
     fn inspect(&self) -> Result<State> {
         if let Some(running) = self.discover()? {
@@ -262,7 +276,7 @@ impl Runtime for Hub {
             }
             return Ok(state);
         }
-        let Some(release) = install::latest(&self.root)? else {
+        let Some(release) = self.selected(false)? else {
             return Ok(State::new("hub", "unavailable"));
         };
         let mut state = State::new("hub", "stopped");
@@ -275,8 +289,9 @@ impl Runtime for Hub {
     }
 
     fn start(&self, proxy: &Proxy) -> Result<()> {
-        let release =
-            install::latest(&self.root)?.context("install the Antigravity SSH Hub first")?;
+        let release = self
+            .selected(true)?
+            .context("install the Antigravity SSH Hub first")?;
         self.launch(&release, proxy)
     }
 
@@ -306,6 +321,7 @@ mod tests {
         let hub = Hub {
             root: dir.path().into(),
             discovery: dir.path().join("ls.json"),
+            state: dir.path().into(),
         };
         fs::write(
             &hub.discovery,

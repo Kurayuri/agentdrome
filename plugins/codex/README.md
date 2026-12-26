@@ -6,6 +6,8 @@
 
 ## 日常操作
 
+本机执行 `agentdrome invoke runtime.diagnostics --app codex`，可在不启动 daemon 的情况下核对四项共享开关。需要调整时，`runtime.align` 只对齐单项运行值，必须确认 daemon 没有加载会话。详见[原生实例诊断及单项对齐](../../docs/framework/native-diagnostics.md)。
+
 以下命令假设 `AD_HOME` 已设置为当前 Agentdrome 数据目录。操作远端设备时，登录和启动命令要在目标设备的交互终端执行。
 
 服务运行时，`launch codex` 按服务环境查找程序，默认配置目录依次取 `AGENTDROME_CODEX_HOME`、`CODEX_HOME` 或客户端默认目录。无常驻服务时按当前终端环境查找。指定程序或目录时请使用绝对路径。通过中心查看远端的登录指引时，请在目标终端设置 `export AGENTDROME_HOME="$AD_HOME"`。

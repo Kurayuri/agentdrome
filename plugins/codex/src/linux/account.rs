@@ -1,6 +1,12 @@
-use super::{daemon::Daemon, rpc::Rpc};
+use super::{
+    daemon::Daemon,
+    quota,
+    rpc::{Rejected, Rpc},
+};
 use agentdrome_agent_adapter::account;
+use agentdrome_agent_adapter::profile::Native;
 use agentdrome_platform::files::{home, read_owned};
+use agentdrome_plugin_sdk::Call;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{env, path::PathBuf};
@@ -30,6 +36,23 @@ pub fn check_profile(home: &std::path::Path) -> Option<bool> {
 }
 
 pub fn status(instance: &str) -> Result<Value> {
+    observe(instance, false)
+}
+
+pub fn verify(instance: &str) -> Result<Value> {
+    observe(instance, true)
+}
+
+pub fn verify_managed(call: &Call, profile: &Native) -> Value {
+    let mut state = quota::inspect(call, Some(profile.home()));
+    if state["status"] == "unknown" {
+        // A successful CLI status alone cannot establish the workspace.
+        state["status"] = profile.status(call, check_profile)["status"].clone();
+    }
+    state
+}
+
+fn observe(instance: &str, verify: bool) -> Result<Value> {
     let daemon = Daemon::installed();
     let root = env::var_os("AGENTDROME_CODEX_HOME")
         .or_else(|| env::var_os("CODEX_HOME"))
@@ -44,11 +67,36 @@ pub fn status(instance: &str) -> Result<Value> {
     if let Ok(data) = account_data {
         return Ok(describe(instance, &data, file.as_ref()));
     }
+    if verify
+        && let Err(error) = account_data
+        && error
+            .downcast_ref::<Rejected>()
+            .is_some_and(|e| e.0 == "auth_expired")
+    {
+        return Ok(account(
+            "codex",
+            instance,
+            "daemon",
+            "auth_expired",
+            "native",
+            vec![],
+        ));
+    }
     let mode = match file.as_ref() {
         Some(value) if value["tokens"].is_object() => "chatgpt",
         Some(value) if value["OPENAI_API_KEY"].is_string() => "api_key",
         _ => "unknown",
     };
+    if verify && root.is_dir() && check_profile(&root) == Some(true) {
+        return Ok(account(
+            "codex",
+            instance,
+            "cli",
+            "authenticated",
+            mode,
+            vec![],
+        ));
+    }
     let status = if file.is_none() && daemon.0.is_none() {
         "unavailable"
     } else {

@@ -22,10 +22,17 @@ impl Settings {
         {
             self.request_model = observed::model(model);
         }
-        if value.get("service_tier").is_some() || value.get("speed").is_some() {
+        if ["service_tier", "serviceTier", "speed"]
+            .iter()
+            .any(|k| value.get(k).is_some())
+        {
             self.request_tier = observed::request_tier(value);
         }
         self.effort = observed::effort(value);
+    }
+
+    pub fn different_response(&self, other: &Self) -> bool {
+        matches!((&self.request_id, &other.request_id), (Some(a), Some(b)) if a != b)
     }
 
     pub fn response(mut self, data: &Value) -> Self {

@@ -124,7 +124,7 @@ fn estimate(dir: &Path, policy: Policy, data: &Value) -> Result<Value> {
     for record in &mut request.records {
         book.quote(record)?;
     }
-    Ok(json!({"records":request.records}))
+    Ok(json!({"records":request.records,"rate_version":book.version}))
 }
 
 fn handle(ctx: &mut Context, call: &Call, policy: Policy) -> Result<Value> {

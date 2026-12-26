@@ -47,7 +47,7 @@ pub fn latest(root: &Path) -> Result<Option<Release>> {
 
 /// Reject truncated downloads and wrong-architecture executables before stopping
 /// a working instance. Inspect program headers without loading the full binary.
-fn compatible(path: &Path) -> Result<bool> {
+pub(super) fn compatible(path: &Path) -> Result<bool> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut head = [0u8; 64];

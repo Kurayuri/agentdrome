@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 pub mod instances;
 #[cfg(target_os = "linux")]
+pub mod login;
+#[cfg(target_os = "linux")]
 pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod provider;
@@ -83,8 +85,15 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
             .output(json!({"type":"object","required":["app","instance","status","source","warnings"]})))
         .capability(Capability::new("account.login", "官方登录指引", Effect::Read)
             .input(selector.clone()).resource("account")
-            .description("在本机交互终端完成登录，然后重新检查登录状态")
+            .description("请在目标节点的终端按官方提示登录。授权码只在官方客户端中输入，完成后在该节点核实登录。")
             .output(json!({"type":"object","required":["status","command"]})))
+        .capability(Capability::new("account.verify", "核实本机登录", Effect::Read)
+            .visibility(Visibility::Local).resource("account")
+            .description("仅检查本机默认实例或指定账号的 CLI。不会自动登录、刷新令牌、请求配额或切换账号。")
+            .input(json!({"type":"object","additionalProperties":false,"properties":{
+                "account_id":{"type":"string","minLength":1},
+                "account_revision":{"type":"integer","minimum":1}}}))
+            .output(json!({"type":"object","required":["app","instance","scope","status","login_status","verified","message"]})))
         .capability(Capability::new("provider.activate", "启用供应商", Effect::Write)
             .input(json!({"type":"object","required":["provider_id"],"additionalProperties":false,
                 "properties":{"provider_id":{"type":"string","minLength":1}}}))

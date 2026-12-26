@@ -9,6 +9,18 @@ use std::collections::BTreeSet;
 pub(super) enum Collection {
     /// Show saved and effective settings, last progress and errors. Does not scan
     Status,
+    /// Inspect local job attempts, retries and interrupted operations
+    Jobs,
+    /// Pause automatic collection. In-flight calls and pending deliveries continue
+    Pause {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Resume the configured schedule, preserving retry deadlines
+    Resume {
+        #[arg(long)]
+        apply: bool,
+    },
     /// Update one or more values. A running service applies the schedule immediately
     Set {
         /// Index local session logs
@@ -55,9 +67,22 @@ impl Session {
 
 impl Collection {
     pub async fn run(self, client: &Client) -> Result<Value> {
+        if matches!(self, Self::Jobs) {
+            return request(client, json!({"action":"jobs"}), false).await;
+        }
         let mut response = request(client, json!({"action":"collection"}), false).await?;
         let current = &mut response["result"];
         match self {
+            Self::Jobs => unreachable!(),
+            Self::Pause { apply } | Self::Resume { apply } => {
+                let paused = matches!(self, Self::Pause { .. });
+                request(
+                    client,
+                    json!({"action":"pause","paused":paused,"revision":current["revision"]}),
+                    apply,
+                )
+                .await
+            }
             Self::Status => {
                 current["progress"] = progress(client).await?;
                 Ok(response)

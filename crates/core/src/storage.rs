@@ -145,8 +145,22 @@ impl Store {
         Ok(())
     }
     pub fn append(&self, value: &Audit) -> Result<()> {
+        self.record(None, value)
+    }
+    /// Persist a local setting and its audit event in the same transaction.
+    /// Callers must serialize changes to each key.
+    pub fn set_with_audit<T: Serialize>(&self, key: &str, state: &T, event: &Audit) -> Result<()> {
+        self.record(Some((key, serde_json::to_string(state)?)), event)
+    }
+    fn record(&self, update: Option<(&str, String)>, value: &Audit) -> Result<()> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        if let Some((key, payload)) = update {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv VALUES(?1,?2)",
+                params![key, payload],
+            )?;
+        }
         let entry = serde_json::to_string(value)?;
         if let Some(operation) = value.operation.as_deref() {
             if value.status == "started" {

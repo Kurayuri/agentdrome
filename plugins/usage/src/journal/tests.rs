@@ -638,3 +638,169 @@ fn legacy_compaction_key_is_projected_without_reissuing_an_event() {
         1
     );
 }
+
+fn codex_file(root: &Path, name: &str, events: &[Value]) {
+    let dir = root.join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let lines = events
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(dir.join(format!("rollout-{name}.jsonl")), lines).unwrap();
+}
+
+fn standalone(at: i64, input: u64) -> Value {
+    let mut row = token(at, input);
+    let info = &mut row["payload"]["info"];
+    *info = json!({"last_token_usage":info["total_token_usage"]});
+    row
+}
+
+#[test]
+fn mixed_deltas_debit_already_measured_units_without_renumbering_the_journal() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    codex_file(
+        base,
+        "mix",
+        &[
+            json!({"type":"session_meta","payload":{"id":"mix"}}),
+            token(11, 100),
+            standalone(12, 20),
+            standalone(13, 30),
+            token(14, 180),
+            standalone(15, 20),
+            token(16, 200),
+            token(17, 210),
+        ],
+    );
+    let first = scan(base, "codex", None, 10);
+    let rows = first["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    let sum = |key: &str| rows.iter().map(|r| r[key].as_u64().unwrap()).sum::<u64>();
+    assert_eq!(
+        (sum("input"), sum("output"), sum("cache_read")),
+        (168, 105, 42)
+    );
+    assert_eq!(rows[0]["id"], "codex_session:thread-v1:mix:7");
+    assert_eq!(rows[0]["input"], 8);
+    assert_eq!(rows[1]["id"], "codex_session:thread-v1:mix:6");
+    assert_eq!(rows[1]["metadata_v2"]["tokens_known"], false);
+    assert!(rows[1]["cost_usd"].is_null());
+    assert_eq!(rows[3]["id"], "codex_session:thread-v1:mix:4");
+    assert_eq!(rows[3]["input"], 24);
+
+    // Restore one old measurement as it was recorded before this fix.
+    // The existing cursor must receive only a revision of that same key.
+    let db = Connection::open(
+        fs::read_dir(base.join("cache"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap();
+    let mut old = rows[3].clone();
+    old["input"] = json!(64);
+    old["output"] = json!(40);
+    old["cache_read"] = json!(16);
+    db.execute(
+        "UPDATE metering SET payload=?1,revision=12 WHERE id=?2",
+        params![old.to_string(), old["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    db.execute_batch("DELETE FROM inventory; UPDATE files SET version='5:old'")
+        .unwrap();
+    drop(db);
+    let next = scan(base, "codex", first["cursor"].as_str(), 10);
+    assert_eq!(next["generation"], first["generation"]);
+    assert_eq!(next["records"].as_array().unwrap().len(), 1);
+    assert_eq!(next["records"][0]["revision"], 13);
+    assert_eq!(next["records"][0]["id"], old["id"]);
+    assert_eq!(next["records"][0]["input"], 24);
+    assert_eq!(
+        scan(base, "codex", next["cursor"].as_str(), 10)["records"],
+        json!([])
+    );
+}
+
+#[test]
+fn inconsistent_or_overflowing_intermediate_readings_never_create_charges() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    let mut conflicting = token(12, 110);
+    conflicting["payload"]["info"]["total_token_usage"]["cached_input_tokens"] = json!(100);
+    codex_file(
+        base,
+        "bad",
+        &[
+            json!({"type":"session_meta","payload":{"id":"bad"}}),
+            token(11, 100),
+            conflicting,
+            standalone(13, 100),
+            token(14, 150),
+            standalone(15, 4),
+            standalone(16, u64::MAX),
+            token(17, 200),
+            token(18, 220),
+        ],
+    );
+    let page = scan(base, "codex", None, 10);
+    let rows = page["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for at in [12, 14, 17] {
+        let row = rows.iter().find(|r| r["at"] == at).unwrap();
+        assert_eq!(row["metadata_v2"]["tokens_known"], false);
+        assert!(row["cost_usd"].is_null());
+    }
+    assert_eq!(rows[0]["input"], 16);
+}
+
+#[test]
+fn distinct_response_ids_disprove_parent_replay_and_tier_aliases_override_earlier_settings() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    let with_response = |at, id| {
+        let mut row = token(at, 100);
+        row["payload"]["info"]["response_id"] = json!(id);
+        row
+    };
+    codex_file(
+        base,
+        "parent",
+        &[
+            json!({"type":"session_meta","payload":{"id":"parent"}}),
+            with_response(11, "resp_parent"),
+        ],
+    );
+    codex_file(
+        base,
+        "child",
+        &[
+            json!({"type":"session_meta","timestamp":12,"payload":{"id":"child","forked_from_id":"parent"}}),
+            json!({"type":"turn_context","payload":{"model":"demo","service_tier":"priority"}}),
+            with_response(13, "resp_child"),
+            json!({"type":"turn_context","payload":{"serviceTier":"default"}}),
+            token(14, 130),
+            json!({"type":"turn_context","payload":{"serviceTier":null}}),
+            token(15, 160),
+        ],
+    );
+    let page = scan(base, "codex", None, 10);
+    let rows = page["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[2]["id"], "codex_session:thread-v1:child:1");
+    assert_ne!(
+        rows[2]["metadata_v2"]["request_id"],
+        rows[3]["metadata_v2"]["request_id"]
+    );
+    assert!(!page.to_string().contains("resp_child"));
+    assert_eq!(rows[2]["tier"], "priority");
+    assert_eq!(rows[1]["id"], "codex_session:thread-v1:child:2");
+    assert_eq!(rows[1]["tier"], "default");
+    assert_eq!(rows[1]["metadata_v2"]["request_tier"], "default");
+    assert!(rows[0]["tier"].is_null());
+    assert!(rows[0]["metadata_v2"]["request_tier"].is_null());
+}

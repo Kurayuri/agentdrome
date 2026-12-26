@@ -134,6 +134,8 @@ impl Plugin {
 pub struct Registry {
     pub(crate) plugins: BTreeMap<String, Plugin>,
     config: Settings,
+    target_owners: BTreeMap<(&'static str, &'static str), &'static str>,
+    serialized: BTreeSet<&'static str>,
     direct: BTreeSet<&'static str>,
     stateful: BTreeSet<&'static str>,
     groups: Vec<Group>,
@@ -256,10 +258,25 @@ impl Registry {
                 }));
             }
         }
+        let mut target_owners = BTreeMap::new();
+        for &(member, app, id) in &policy.target_owners {
+            let Some(group) = policy.groups.iter().find(|g| g.members.contains(&member)) else {
+                return Err(bad("Missing protected target group"));
+            };
+            if group.scope != Scope::Target
+                || !valid_id(app)
+                || !valid_id(id)
+                || target_owners.insert((group.members[0], app), id).is_some()
+            {
+                return Err(bad("Invalid or duplicate protected target owner"));
+            }
+        }
         suite::validate(policy.suites)?;
         let mut registry = Self {
             plugins: BTreeMap::new(),
             config,
+            target_owners,
+            serialized: policy.serialized.clone(),
             stateful,
             direct: policy.direct.clone(),
             suites: policy.suites,
@@ -358,7 +375,7 @@ impl Registry {
         verify(m)?;
         if m.capabilities
             .iter()
-            .any(|c| self.direct.contains(c.id.as_str()) && c.visibility != Visibility::Private)
+            .any(|c| self.host_only(&c.id) && c.visibility != Visibility::Private)
         {
             return Err(bad("Host-managed migration operations must be private"));
         }
@@ -438,6 +455,14 @@ impl Registry {
     /// Use one owner for the entire family, including members added since
     /// the last binding. Never fall back to a different store on upgrade.
     fn owner(&self, req: &Invoke, group: Option<Group>) -> Outcome<Option<&str>> {
+        self.owner_in(&self.config, req, group)
+    }
+    fn owner_in<'a>(
+        &'a self,
+        config: &'a Settings,
+        req: &Invoke,
+        group: Option<Group>,
+    ) -> Outcome<Option<&'a str>> {
         let scope = group.map_or(Scope::Target, |g| g.scope);
         if scope == Scope::Application && (req.app.is_empty() || req.instance != "default") {
             return Err(bad("此能力组需要指定应用并使用 default 实例"));
@@ -445,7 +470,7 @@ impl Registry {
         let mut owner = None;
         let mut best = 0;
         let mut conflict = false;
-        for b in &self.config.bindings {
+        for b in &config.bindings {
             if !group.map_or(b.capability == req.capability, |g| {
                 g.members.contains(&b.capability.as_str())
             }) {
@@ -486,7 +511,10 @@ impl Registry {
                 "同一能力组绑定了不同实现，请重新绑定整组能力",
             ));
         }
-        Ok(owner)
+        Ok(owner.or_else(|| {
+            let key = (*group?.members.first()?, req.app.as_str());
+            self.target_owners.get(&key).copied()
+        }))
     }
     pub(crate) fn has_binding(&self, req: &Invoke) -> bool {
         self.owner(req, self.group(&req.capability))
@@ -539,7 +567,7 @@ impl Registry {
         Ok(())
     }
     pub(crate) fn host_only(&self, id: &str) -> bool {
-        self.direct.contains(id)
+        self.direct.contains(id) || self.serialized.contains(id)
     }
     pub(crate) fn migration_required(&self, id: &str) -> bool {
         self.stateful.contains(id)

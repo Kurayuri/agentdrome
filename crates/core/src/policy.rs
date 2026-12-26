@@ -33,6 +33,8 @@ impl Group {
 /// Policies are provided by the application composition root.
 #[derive(Default)]
 pub struct Grants {
+    pub(crate) target_owners: Vec<(&'static str, &'static str, &'static str)>,
+    pub(crate) serialized: std::collections::BTreeSet<&'static str>,
     pub(crate) direct: std::collections::BTreeSet<&'static str>,
     pub(crate) suites: &'static [crate::registry::Suite],
     pub(crate) groups: Vec<Group>,
@@ -45,6 +47,23 @@ pub struct Grants {
     pub(crate) owners: Vec<(&'static str, Vec<&'static str>)>,
 }
 impl Grants {
+    /// A target has durable local data owned by this entire implementation.
+    /// An explicit pre-existing route has precedence over the default owner.
+    pub fn target_owner(
+        mut self,
+        member: &'static str,
+        app: &'static str,
+        owner: &'static str,
+    ) -> Self {
+        self.target_owners.push((member, app, owner));
+        self
+    }
+    /// This private service reads a plan and may record its provenance. Keep
+    /// its v1 query contract but exclude it from callbacks and concurrent writes.
+    pub fn serialized_service(mut self, id: &'static str) -> Self {
+        self.serialized.insert(id);
+        self
+    }
     /// Only the host may address these private endpoints on a particular
     /// implementation. Ordinary plugin callbacks and bindings cannot.
     pub fn direct(mut self, id: &'static str) -> Self {

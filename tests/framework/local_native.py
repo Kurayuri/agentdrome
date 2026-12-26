@@ -52,10 +52,31 @@ esac
         offered = {cap["id"] for p in remote["plugins"] for cap in p["manifest"]["capabilities"]}
         self.assertIn("runtime.status", offered)
         self.assertNotIn("runtime.diagnostics", offered)
+        self.assertNotIn("runtime.align", offered)
         self.assertNotIn("telemetry.sources", offered)
+        self.assertFalse({"hub.check", "hub.install", "hub.rollback", "hub.verify"} & offered)
         for name, app in [("runtime.diagnostics", "codex"), ("runtime.diagnostics", "agy"),
-                          ("telemetry.sources", None)]:
+                          ("runtime.align", "codex"),
+                          ("hub.check", "agy"), ("hub.install", "agy"), ("hub.rollback", "agy"),
+                          ("hub.verify", "agy"), ("telemetry.sources", None)]:
             self.assertIn("forbidden", self.hub.invoke(name, app=app, target=self.node.id, fail=True))
+        self.assertFalse(self.calls.exists())
+
+    def test_publication_is_never_attempted_by_offline_reads_or_previews(self):
+        node = self.node
+        plan = node.json("invoke", "hub.check", "--app", "agy")
+        self.assertEqual(plan["status"], "preview")
+        self.assertTrue(plan["result"]["network"])
+        self.assertFalse(plan["result"]["vendor_signature"])
+        self.assertFalse(plan["result"]["restarts"])
+        info = node.invoke("hub.verify", app="agy")
+        self.assertEqual(info["integrity"], "missing")
+        self.assertFalse(info["network"])
+        self.assertIsNone(info["candidate"])
+        node.invoke("hub.install", app="agy", fail=True)
+        node.invoke("hub.rollback", app="agy", fail=True)
+        node.invoke("hub.check", {"url": "https://invalid.example/"}, app="agy", fail=True)
+        self.assertFalse((node.root / ".antigravity-hub-server").exists())
         self.assertFalse(self.calls.exists())
 
 

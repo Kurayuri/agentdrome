@@ -54,6 +54,12 @@ pub trait Runtime {
     /// Evaluate launch requirements before interrupting a running instance.
     fn preflight(&self, proxy: &Proxy) -> Result<()>;
 
+    /// If a runtime supports version selection, bind each start or restart
+    /// confirmation to the executable that passed preflight.
+    fn launch_review(&self) -> Result<Option<Value>> {
+        Ok(None)
+    }
+
     /// Acquire any application-native lock *before* reading the current state.
     fn lock(&self) -> Result<impl Sized> {
         Ok(())
@@ -84,6 +90,9 @@ pub trait Runtime {
             self.preflight(&proxy)?;
         }
         let mut preview = state.render(call)?;
+        if starting && let Some(receipt) = self.launch_review()? {
+            preview["launch"] = receipt;
+        }
         preview["interrupts_tasks"] = json!(state.status != "stopped" && action != "runtime.start");
         preview["action"] = json!(action);
         if matches!(call.phase, Phase::Preview) {

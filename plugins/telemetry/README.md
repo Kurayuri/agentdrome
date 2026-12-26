@@ -103,6 +103,7 @@ agentdrome invoke telemetry.import --input '{
 | `sources` | 按优先级排列。`source_index` 为提交时的序号，从 1 起算。每个来源列出计量投影版本、日界线依据、原始总量、配额观测数和合并结果。 |
 | `mappings.items` | 核对原节点、目标节点、应用、代表 ID 与起止时间。未匹配的映射标记为 `unused`，中心未指定映射的节点保留旧 ID。日界线按 `source_utc`、`fixed_offset`、`local_zone` 分别统计。 |
 | `before`、`after` | 全账本会话视图的请求数、四项 Token、历史金额、估算金额和未知数。配额观测前后数量在 `observations_before` 和 `observations`。 |
+| `verified` | 本次迁入涉及并回读核对的不同账本记录数。检查完整记录及报表索引，包含隐藏明细、配额样本和冲突时保留的原记录。任意一项不符会中止整批。 |
 | `decisions.items` | 默认列出冲突与高优先级替换。核对 `incoming`、`prior`、`changed_fields` 和 `reason`。配额差异展示一个发生变化的窗口。 |
 | `excluded_before`、`excluded`、`excluded_rows.items` | 核对前后有多少记录仍在账本但未计入会话报表，以及一条具体覆盖依据 `witness`。网关始终分列。 |
 
@@ -132,3 +133,44 @@ python3 -B tests/framework/telemetry.py --bin "$PWD/target/debug/agentdrome" -v
 ```
 
 测试使用临时目录和合成夹具。`isolated.py` 启动四个真实插件进程，由测试程序代理依赖调用，模拟断线、拒绝、重复投递和网关积压恢复。`tests/framework/telemetry.py` 通过真实 CLI 验证 235 行账本双向切换、损坏快照拒绝、并发读取、重叠历史和更换中心时的队列暂停与恢复。并发读取测试需允许本机监听 `127.0.0.1`。测试均不连接真实 Hub 或查询真实账户。
+
+## 备份与安全恢复本机账本
+
+Unix 上的内置账本提供三个本机能力。备份覆盖当前账本中所有节点的会话、网关、日汇总和配额，包含被报表规则遮盖的原始记录、既有金额、计价版本和归属依据。它不含采集游标、投递队列、迁移暂存页、节点密钥或账号凭据。正在等待投递的批次仍由同步插件保管。
+
+### 生成与查看
+
+先预演，确认记录数量和来源后再执行。备份名只接受 1 至 64 个英文字母、数字、下划线和连字符。同名文件不会被覆盖。
+
+```sh
+agentdrome invoke telemetry.backup --input '{"name":"before-upgrade_1"}'
+agentdrome invoke telemetry.backup --input '{"name":"before-upgrade_1"}' --apply
+agentdrome invoke telemetry.backups --input '{"limit":50,"offset":0}'
+```
+
+备份保存在当前状态目录下的 `data/telemetry/backups/before-upgrade_1.jsonl`。写入时先同步并回读私有临时文件，核对通过后原子发布。列表只读取文件名、字节数和修改时间，按时间倒序排列，同秒按名称升序。每页最多 100 项，返回 `has_more` 为真时增加 `offset` 继续。列出的文件要到恢复预演时才会校验内容。
+
+**备份是明文计量数据，可能含历史原始请求标识。** 请妥善保护离线副本。跨主机恢复时先在目标主机运行一次 `telemetry.backups`，将可信的备份文件复制到其 `data/telemetry/backups/`。目录和文件应由当前用户拥有，权限分别为 `0700` 和 `0600`。系统拒绝符号链接、多重硬链接、公开文件以及任意外部路径。摘要用于检查完整性，不能证明文件由可信来源生成。
+
+### 恢复与核对
+
+```sh
+agentdrome invoke telemetry.recover --input '{"name":"before-upgrade_1"}'
+agentdrome invoke telemetry.recover --input '{"name":"before-upgrade_1"}' --apply
+agentdrome invoke telemetry.summary --input '{}'
+agentdrome invoke telemetry.quota --input '{"limit":50}'
+```
+
+恢复保留原始节点归属和本机新增数据，不重新定价，也不会再次采样或发起上报。预演按节点、记录类型、应用和事件 ID 比较，识别旧版 Codex 补充事件的等价标识。
+
+| 返回字段 | 核对内容 |
+| --- | --- |
+| `source_node`、`snapshot`、`ledger_snapshot` | 生成备份的节点、备份时的账本版本和当前目标版本。 |
+| `records`、`counts` | 原始行数与节点、明细、网关、日汇总、配额、金额来源和 v2 记录数。日汇总按行计，记录数可能大于报表可见行数。 |
+| `inserted`、`duplicates`、`conflicts` | 待新增行数、相同记录数和冲突数。同键的金额、修订、配额或其他字段不一致时 `safe=false`，整批拒绝写入。 |
+| `sha256`、`receipt`、`merged_sha256` | 备份内容摘要、预演回执和拟合并后全部原始记录的摘要。 |
+| `verified` | 确认执行并成功回读后为真。重复恢复同一备份不会再次入账。 |
+
+恢复确认时重新核对备份、目标账本和预演回执。所有新增记录与已有记录在同一事务中回读并核对合并摘要，任何差异都会回滚。发生冲突时请分别保留两份数据，先核对原始节点和来源，不要删除当前账本。恢复工具不会压缩或清理历史。
+
+文件采用逐行 JSON 格式。首行为 `agentdrome-ledger-v1` 格式标识、来源节点、账本版本和记录总数。随后每行是一条按主键排序的账本记录，末行保存分类计数和之前所有行（含换行符）的 SHA-256。单行上限为 3 MiB，截断、尾部多余内容、重复或乱序键、未知版本都会拒绝恢复。可用 `python3 -B tests/framework/ledger_backup.py -v` 在临时目录中演练。

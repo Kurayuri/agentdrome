@@ -1,6 +1,6 @@
 //! Hub-only inbox for locally observed responses. No session cursor, prompts,
 //! client credentials or upstream payloads enter this database.
-use super::collect::{Invoke, check_ack, price};
+use super::collect::{Invoke, price, receipt_conflicts};
 use agentdrome_metrics::{CostKind, Evidence, Usage, text};
 use agentdrome_plugin_sdk::{Call, Phase, Role};
 use anyhow::{Result, ensure};
@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 const LIMIT: usize = 50;
+// Old aggregate receipts incremented every row in a mixed batch from 0
+// to 1. A second conflict could only come from an isolated retry. Preserve
+// that encoding across upgrades and queue migrations.
+pub(crate) const CONFIRMED: i64 = 2;
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS inbox (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -168,14 +172,19 @@ fn pending(db: &Connection, req: &Call, record: Option<&Usage>) -> Result<Vec<Pe
     }
     let mut stmt = db.prepare(
         "SELECT seq,coalesce(quoted,measurement),quoted IS NOT NULL,conflicts FROM inbox
-         WHERE app=?1 AND node=?2 AND (?3 IS NULL OR id=?3)
+         WHERE app=?1 AND node=?2 AND ((?3 IS NULL AND conflicts<?5) OR id=?3)
          ORDER BY conflicts,seq LIMIT ?4",
     )?;
-    let mut rows = stmt.query(params![req.app, req.node, record.map(|r| &r.id), LIMIT])?;
+    let mut rows = stmt.query(params![
+        req.app,
+        req.node,
+        record.map(|r| &r.id),
+        LIMIT,
+        CONFIRMED
+    ])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
-        // The ledger reports a conflict count, not row IDs. Isolate a
-        // previously disputed batch on retries so viable rows can drain.
+        // Isolate each ambiguous row before accepting it or pausing it.
         if !items.is_empty() && row.get::<_, u64>(3)? > 0 {
             break;
         }
@@ -186,6 +195,47 @@ fn pending(db: &Connection, req: &Call, record: Option<&Usage>) -> Result<Vec<Pe
         });
     }
     Ok(items)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Delivered,
+    Recheck,
+    Conflict,
+}
+
+/// Do not act on any part of a malformed receipt. Older ledgers only
+/// identify a conflict by position when the entire batch was a single row.
+fn decisions(receipt: &Value, count: usize) -> Result<Vec<Decision>> {
+    let disputed = receipt_conflicts(receipt, count)?;
+    let mut actions = vec![Decision::Delivered; count];
+    if let Some(raw) = receipt.get("conflict_indices") {
+        let positions: Vec<usize> = serde_json::from_value(raw.clone())?;
+        ensure!(
+            positions.len() as u64 == disputed
+                && positions.windows(2).all(|w| w[0] < w[1])
+                && positions.last().is_none_or(|p| *p < count),
+            "invalid gateway conflict positions"
+        );
+        for position in positions {
+            actions[position] = Decision::Conflict;
+        }
+    } else if disputed > 0 {
+        actions.fill(if count == 1 {
+            Decision::Conflict
+        } else {
+            Decision::Recheck
+        });
+    }
+    Ok(actions)
+}
+
+fn count_pending(db: &Connection, req: &Call) -> Result<u64> {
+    Ok(db.query_row(
+        "SELECT count(*) FROM inbox WHERE app=?1 AND node=?2",
+        params![req.app, req.node],
+        |r| r.get(0),
+    )?)
 }
 
 fn prepare(db: &mut Connection, items: &mut [Pending], invoke: &mut Invoke<'_>) -> Result<()> {
@@ -238,11 +288,12 @@ pub fn deliver(
     let mut items = pending(&tx, req, single.as_ref())?;
     tx.commit()?;
     if items.is_empty() {
-        return Ok(json!({"status":"ok","attempted":0,"delivered":0,"pending":0}));
+        let remaining = count_pending(&db, req)?;
+        return Ok(json!({"status":if remaining == 0 {"ok"} else {"queued"},
+            "attempted":0,"delivered":0,"pending":remaining}));
     }
     prepare(&mut db, &mut items, &mut invoke)?;
     let records = items.iter().map(|item| &item.usage).collect::<Vec<_>>();
-    let mut disputed = false;
     // The quote can itself introduce v2 fields. Verify the final frozen batch,
     // including mixed v1/v2 retries, before trusting counts from a legacy sink.
     let batch = json!({"records":records});
@@ -251,37 +302,46 @@ pub fn deliver(
     let ack = invoke("telemetry.ingest", batch).and_then(|reply| {
         incompatible = version > 1 && reply["data_version"] != version;
         ensure!(!incompatible, "upgrade local ledger");
-        disputed = reply["conflicts"].as_u64().is_some_and(|count| count > 0);
-        check_ack(&reply, items.len())?;
-        Ok(reply)
+        let actions = decisions(&reply, items.len())?;
+        Ok((reply, actions))
     });
-    let accepted = ack.is_ok();
     let tx = db.transaction()?;
-    for item in &items {
-        let sql = if accepted {
-            tx.execute("DELETE FROM blocked_v2 WHERE seq=?1", [item.seq])?;
-            "DELETE FROM inbox WHERE seq=?1 AND node=?2 AND app=?3"
-        } else if incompatible {
+    let mut delivered = 0;
+    if incompatible {
+        for item in &items {
             tx.execute(
                 "INSERT OR IGNORE INTO blocked_v2(seq) VALUES(?1)",
                 [item.seq],
             )?;
-            continue;
-        } else if disputed {
-            "UPDATE inbox SET conflicts=conflicts+1 WHERE seq=?1 AND node=?2 AND app=?3"
-        } else {
-            break;
-        };
-        tx.execute(sql, params![item.seq, req.node, req.app])?;
+        }
+    } else if let Ok((_, actions)) = &ack {
+        for (item, decision) in items.iter().zip(actions) {
+            tx.execute("DELETE FROM blocked_v2 WHERE seq=?1", [item.seq])?;
+            let key = (item.seq, &req.node, &req.app);
+            let changed = match decision {
+                Decision::Delivered => {
+                    delivered += 1;
+                    tx.execute("DELETE FROM inbox WHERE seq=?1 AND node=?2 AND app=?3", key)?
+                }
+                Decision::Recheck | Decision::Conflict => {
+                    let state = if *decision == Decision::Recheck {
+                        1
+                    } else {
+                        CONFIRMED
+                    };
+                    tx.execute(
+                        "UPDATE inbox SET conflicts=?4 WHERE seq=?1 AND node=?2 AND app=?3",
+                        (item.seq, &req.node, &req.app, state),
+                    )?
+                }
+            };
+            ensure!(changed == 1, "gateway batch changed before acknowledgement");
+        }
     }
-    let remaining: u64 = tx.query_row(
-        "SELECT count(*) FROM inbox WHERE app=?1 AND node=?2",
-        params![req.app, req.node],
-        |r| r.get(0),
-    )?;
+    let remaining = count_pending(&tx, req)?;
     tx.commit()?;
-    let mut result = json!({"status":if accepted {"ok"} else {"queued"},
-        "attempted":items.len(),"delivered":if accepted {items.len()} else {0},"pending":remaining});
+    let mut result = json!({"status":if delivered == items.len() {"ok"} else {"queued"},
+        "attempted":items.len(),"delivered":delivered,"pending":remaining});
     if incompatible {
         result["error"] = json!("upgrade_local_ledger");
     }
@@ -289,7 +349,7 @@ pub fn deliver(
         for key in ["inserted", "updated", "duplicates", "conflicts"] {
             result[key] = ack
                 .as_ref()
-                .map(|a| a[key].clone())
+                .map(|(a, _)| a[key].clone())
                 .unwrap_or_else(|_| json!(0));
         }
     }

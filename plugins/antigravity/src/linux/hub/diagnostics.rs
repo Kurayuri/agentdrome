@@ -2,7 +2,7 @@
 //! unlock a keyring, open a login file, or infer identity from a slot name.
 mod storage;
 
-use super::{Hub, install};
+use super::{Hub, update};
 use agentdrome_plugin_sdk::{Call, Phase};
 use anyhow::{Result, ensure};
 use rustix::param::clock_ticks_per_second;
@@ -34,16 +34,12 @@ fn public_version(version: &Version) -> String {
 }
 fn binary_version(path: &Path) -> Option<Version> {
     let folder = path.parent()?.file_name()?.to_str()?;
-    let raw = folder
-        .strip_suffix("-x64")
-        .or_else(|| folder.strip_suffix("-arm64"))
-        .unwrap_or(folder);
-    Version::parse(raw).ok()
+    update::folder_version(folder)
 }
 
 fn inspect(hub: &Hub, root: &Path) -> Value {
     let mut warnings = vec![];
-    let release = match install::latest(&hub.root) {
+    let release = match hub.selected(false) {
         Ok(value) => value,
         Err(_) => {
             warnings.push("install_unverified");

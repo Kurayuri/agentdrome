@@ -221,9 +221,7 @@ impl Queue {
                 ],
             )?;
         }
-        if let Some(hub_id) = &item.hub_id
-            && item.count > rejected.len() + item.skip_upload.len()
-        {
+        if let (Some(hub_id), Some(accepted)) = (&item.hub_id, accepted) {
             tx.execute(
                 "INSERT INTO outbox(node,app,lane,body,hub_id) VALUES(?1,?2,?3,?4,?5)",
                 params![

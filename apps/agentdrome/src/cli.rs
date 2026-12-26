@@ -1,5 +1,6 @@
 //! A thin client. All plug-in actions take the same JSON input as the GUI.
 mod display;
+mod ledger;
 mod local;
 mod quota;
 #[cfg(target_os = "linux")]
@@ -89,6 +90,11 @@ enum Command {
     Collection {
         #[command(subcommand)]
         command: local::Collection,
+    },
+    /// Back up this host's ledger or merge missing entries from a local backup
+    Ledger {
+        #[command(subcommand)]
+        command: ledger::Ledger,
     },
     /// List or revoke browser sessions remembered on this host
     Session {
@@ -433,6 +439,7 @@ impl Cli {
                 let client = Client::open(&dir).await?;
                 match cmd {
                     Command::Collection { command } => command.run(&client).await?,
+                    Command::Ledger { command } => command.run(&client).await?,
                     Command::Session { command } => command.run(&client).await?,
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
                     Command::Fleet => client.rpc("fleet", json!({})).await?,
@@ -567,6 +574,8 @@ mod tests {
                 true,
             ),
             ("collection status", false),
+            ("ledger backups", false),
+            ("ledger recover example --apply", false),
             ("session list", false),
             ("confirm operation", true),
         ] {

@@ -81,7 +81,7 @@ impl Registry {
         Ok(advertised)
     }
     fn check_binding(&self, b: &Binding) -> Outcome<()> {
-        if self.host_only(&b.capability) || self.migration_required(&b.capability) {
+        if self.direct.contains(b.capability.as_str()) || self.migration_required(&b.capability) {
             return Err(bad(
                 "Use plugin replace to migrate the whole capability family",
             ));
@@ -150,6 +150,43 @@ impl Registry {
         }
         Ok(binding)
     }
+    /// Compare all scopes affected by a binding edit, including a wildcard.
+    /// A disabled owner or an incomplete adapter must never silently select
+    /// a different on-disk profile on a subsequent launch.
+    fn preserve_targets(&self, next: &Settings, binding: &Binding) -> Outcome<()> {
+        let Some(group) = self.group(&binding.capability) else {
+            return Ok(());
+        };
+        if group.scope != Scope::Target {
+            return Ok(());
+        }
+        for &(member, app) in self.target_owners.keys() {
+            if member != group.members[0] || !binding.app.is_empty() && binding.app != app {
+                continue;
+            }
+            // An exact default binding can mask a different wildcard owner.
+            // The empty instance matches only wildcards, so it represents
+            // every other instance without an explicit rule, including future ones.
+            let mut targets = std::collections::BTreeSet::from(["", "default"]);
+            for b in self.config.bindings.iter().chain(&next.bindings) {
+                if group.members.contains(&b.capability.as_str()) && !b.instance.is_empty() {
+                    targets.insert(&b.instance);
+                }
+            }
+            for instance in targets {
+                let mut req = Invoke::new(member, Value::Null).app(app);
+                req.instance = instance.to_owned();
+                let current = self.owner(&req, Some(group))?;
+                let after = self.owner_in(next, &req, Some(group))?;
+                if current != after {
+                    return Err(bad(
+                        "This target owns managed profiles. A binding alone cannot migrate them.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
     /// Calculate the exact next configuration once. The preview, ordinary
     /// bind and checker-backed draft all use this same typed change.
     fn binding_plan(&self, b: Binding) -> Outcome<(Settings, Binding, Value)> {
@@ -184,6 +221,7 @@ impl Registry {
             }
         });
         settings.bindings.extend_from_slice(&family);
+        self.preserve_targets(&settings, &b)?;
         let summary = json!({"binding":b,"bindings":family,"replaced":replaced,"missing_grants":missing,"migrates_data":false});
         Ok((settings, b, summary))
     }
@@ -280,8 +318,9 @@ impl Registry {
                 }
                 let mut family = self.family(&binding);
                 family.retain(|b| settings.bindings.contains(b));
+                settings.bindings.retain(|b| !family.contains(b));
+                self.preserve_targets(&settings, &binding)?;
                 if apply {
-                    settings.bindings.retain(|b| !family.contains(b));
                     self.persist(store, settings)?;
                 }
                 Ok(json!({"unbound":binding,"bindings":family}))

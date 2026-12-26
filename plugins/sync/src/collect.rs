@@ -180,7 +180,7 @@ fn confirm_page(value: &Value, item: &Prepared) -> Result<(u64, Vec<usize>)> {
     Ok((count, indices))
 }
 
-fn receipt_conflicts(value: &Value, count: usize) -> Result<u64> {
+pub(super) fn receipt_conflicts(value: &Value, count: usize) -> Result<u64> {
     let mut seen = 0u64;
     for key in ["inserted", "duplicates", "updated", "conflicts"] {
         seen = seen
@@ -199,6 +199,12 @@ fn receipt_conflicts(value: &Value, count: usize) -> Result<u64> {
 
 pub(super) fn check_ack(value: &Value, count: usize) -> Result<()> {
     ensure!(receipt_conflicts(value, count)? == 0, "ingestion conflict");
+    ensure!(
+        value
+            .get("conflict_indices")
+            .is_none_or(|positions| positions.as_array().is_some_and(Vec::is_empty)),
+        "invalid conflict positions"
+    );
     Ok(())
 }
 

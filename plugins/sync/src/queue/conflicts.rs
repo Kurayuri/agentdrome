@@ -19,10 +19,20 @@ pub(super) fn split(
     lane: &str,
     item: &Prepared,
     rejected: &[usize],
-) -> Result<Value> {
+) -> Result<Option<Value>> {
     let mut body = item.batch.clone();
     if rejected.is_empty() && item.skip_upload.is_empty() {
-        return Ok(body);
+        return Ok((item.count > 0).then_some(body));
+    }
+    // The comparisons happened before local ingest. While a staged page
+    // was interrupted, an authoritative import may have changed one of the
+    // original matches. Each list is strict, but their intersection is valid.
+    for positions in [rejected, item.skip_upload.as_slice()] {
+        ensure!(
+            positions.windows(2).all(|pair| pair[0] < pair[1])
+                && positions.last().is_none_or(|i| *i < item.count),
+            "invalid conflict positions"
+        );
     }
     let mut indices = rejected.to_vec();
     indices.extend_from_slice(&item.skip_upload);
@@ -36,27 +46,22 @@ pub(super) fn split(
     let rows = body[field]
         .as_array_mut()
         .context("missing batch records")?;
-    ensure!(
-        rows.len() == item.count
-            && indices.len() == rejected.len() + item.skip_upload.len()
-            && indices.last().is_some_and(|i| *i < item.count),
-        "invalid conflict positions"
-    );
+    ensure!(rows.len() == item.count, "invalid batch length");
     for index in indices.into_iter().rev() {
         let row = rows.remove(index);
-        if item.skip_upload.contains(&index) {
+        if rejected.binary_search(&index).is_err() {
             continue;
         }
+        // A formerly acknowledged event can require local reconciliation,
+        // but retrying it must never send it to a newly paired hub.
+        let hub = item
+            .hub_id
+            .as_deref()
+            .filter(|_| item.skip_upload.binary_search(&index).is_err());
         let isolated = serde_json::to_string(&json!({(field):[row]}))?;
         let digest = format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                node,
-                app,
-                lane,
-                &item.hub_id,
-                &isolated
-            ))?)
+            Sha256::digest(serde_json::to_vec(&(node, app, lane, hub, &isolated))?)
         );
         db.execute(
             "INSERT INTO quarantine
@@ -70,13 +75,13 @@ pub(super) fn split(
                 item.cursor,
                 index,
                 serde_json::to_string(&item.checkpoint)?,
-                item.hub_id,
+                hub,
                 isolated,
                 digest
             ],
         )?;
     }
-    Ok(body)
+    Ok((!rows.is_empty()).then_some(body))
 }
 
 impl Queue {
@@ -124,7 +129,11 @@ impl Queue {
             .context("conflict not found")?;
         let batch: Value = serde_json::from_str(&body)?;
         let preview = json!({"id":id,"digest":digest,"lane":lane,"original":batch,
-            "message":"只重试原始记录的本机入账。确认后按原配对关系继续补传，不再次扫描或查询配额。"});
+        "message":if hub.is_some() {
+            "只重试原始记录的本机入账。确认后按原配对关系继续补传，不再次扫描或查询配额。"
+        } else {
+            "仅重试原始记录的本机入账。不会向中心补传，也不再次扫描或查询配额。"
+        }});
         if req.phase == Phase::Preview {
             return Ok(preview);
         }

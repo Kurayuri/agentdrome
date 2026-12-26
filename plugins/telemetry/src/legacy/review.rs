@@ -200,6 +200,12 @@ impl Check {
             "duplicate"
         };
         pages.record(index, self.rows, action, &entry, prior.as_ref());
+        super::verify::remember(
+            db,
+            entry,
+            prior.as_ref(),
+            matches!(action, "inserted" | "updated"),
+        )?;
         Ok(())
     }
 

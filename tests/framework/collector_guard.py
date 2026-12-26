@@ -100,6 +100,42 @@ class CollectorGuard(unittest.TestCase):
         self.assertEqual(self.history(), previous)
         self.assertEqual(self.outbox(), original)
 
+    def test_authoritative_import_during_staged_replay_keeps_conflict_local(self):
+        self.sync()
+        original = self.outbox()
+        self.change_center()
+        self.host.json(*self.candidate(), "--apply")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("""CREATE TRIGGER hold BEFORE UPDATE OF cursor ON lanes
+                WHEN NEW.app='sample' BEGIN SELECT RAISE(ABORT,'interrupted'); END""")
+            self.sync(fail=True)
+            staged = json.loads(db.execute(
+                "SELECT staged FROM lanes WHERE app='sample' AND lane='usage'").fetchone()[0])
+            self.assertEqual(staged["skip_upload"], [0])
+            db.execute("DROP TRIGGER hold")
+
+        legacy = self.host.root / "legacy.db"
+        with closing(sqlite3.connect(legacy)) as db:
+            db.executescript("""CREATE TABLE usage_events(node_id,request_id,created_at,
+                app_type,model,provider_id,input_tokens,output_tokens,total_cost_usd);
+                INSERT INTO usage_events VALUES('old-node','example-1',1700000000,
+                'sample','fixture-model','offline',99,4,'0.2');""")
+        source = {"path": str(legacy), "node_map": {"old-node": self.host.id}}
+        result = self.host.invoke("telemetry.import", {"sources": [source]}, apply=True)
+        self.assertEqual(result["updated"], 1)
+        imported = self.history()
+        self.assertEqual(imported[0]["cost_usd"], "0.2")
+        self.assertEqual(self.failed_sync("sample")["status"], "partial")
+        status = self.health()
+        self.assertEqual((status["staged"], status["quarantined"]), (0, 1))
+        with closing(sqlite3.connect(self.db)) as db:
+            hub, pos, body = db.execute(
+                "SELECT hub_id,position,body FROM quarantine WHERE app='sample'").fetchone()
+            self.assertEqual((hub, pos, json.loads(body)), (None, 0, staged["batch"]))
+        self.assertEqual(self.sync()["status"], "ok")
+        self.assertEqual(self.history(), imported)
+        self.assertEqual(self.outbox(), original)
+
     def test_two_aliases_on_separate_pages_cannot_hide_a_missing_event(self):
         h = Host(self.host.root, "aliases", "node")
         legacy = "codex_session:thread-v1:s:usage:resp_42"

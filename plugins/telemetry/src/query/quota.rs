@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 struct Latest {
     target: TargetRef,
+    observation_id: String,
     provider: String,
     status: String,
     at: i64,
@@ -38,6 +39,7 @@ pub fn quota_status(db: &Connection, filter: &Filter) -> Result<Value> {
                 .entry((entry.node, q.app.clone(), target.id.clone()))
                 .or_insert_with(|| Latest {
                     target: target.clone(),
+                    observation_id: q.id.clone(),
                     provider: q.provider.clone(),
                     status: q.status.clone(),
                     at: q.at,
@@ -60,7 +62,14 @@ pub fn quota_status(db: &Connection, filter: &Filter) -> Result<Value> {
         .into_iter()
         .filter(|(_, v)| status.as_ref().is_none_or(|s| s == &v.status))
         .collect();
-    rows.sort_by_key(|(_, v)| std::cmp::Reverse(v.at));
+    // Match Filter::visit after regrouping by target. Within the same
+    // node, app and second, the ID is only a deterministic tie-breaker.
+    rows.sort_by(|((node, app, _), a), ((other_node, other_app, _), b)| {
+        b.at.cmp(&a.at)
+            .then_with(|| node.cmp(other_node))
+            .then_with(|| app.cmp(other_app))
+            .then_with(|| b.observation_id.cmp(&a.observation_id))
+    });
     let mut pools = BTreeSet::new();
     let mut samples = BTreeMap::new();
     let mut items = vec![];
@@ -77,7 +86,7 @@ pub fn quota_status(db: &Connection, filter: &Filter) -> Result<Value> {
         pools.insert(key);
         if let Some(q) = row.success.as_deref() {
             let best = samples.entry(key).or_insert(q);
-            if q.at > best.at {
+            if (q.at, &q.id) > (best.at, &best.id) {
                 *best = q;
             }
         }

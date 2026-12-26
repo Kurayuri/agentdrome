@@ -3,6 +3,7 @@
 mod audit;
 mod review;
 mod rows;
+mod verify;
 use crate::{
     ledger::{self, Report},
     query::{self, Filter},
@@ -175,7 +176,7 @@ pub fn capability() -> Capability {
              "mapping_offset":{"type":"integer","minimum":0,"default":0},
              "excluded_offset":{"type":"integer","minimum":0,"default":0}}}))
         .output(json!({"type":"object","required":["sources","before","after","mappings",
-            "decisions","excluded","excluded_rows","receipt","inserted","updated","duplicates","conflicts"]}))
+            "decisions","excluded","excluded_rows","receipt","inserted","updated","duplicates","conflicts","verified"]}))
 }
 
 #[derive(Deserialize)]
@@ -259,6 +260,7 @@ pub fn import(db: &Connection, host: &str, input: Value, dry_run: bool) -> Resul
     let stamp = ledger::stamp(db)?;
     let before = query::summary(db, &Filter::default(), false)?;
     let (observations_before, excluded_before) = counts(db)?;
+    let previous_rows = verify::begin(db)?;
     let mut report = Report::default();
     let mut pages = ReviewPages {
         decisions: Page::new(request.offset, limit),
@@ -276,11 +278,13 @@ pub fn import(db: &Connection, host: &str, input: Value, dry_run: bool) -> Resul
             })?,
         );
     }
+    report.finish(db)?;
+    let verified = verify::finish(db, previous_rows, report.inserted)?;
     let after = query::summary(db, &Filter::default(), false)?;
     let (observations, excluded) = counts(db)?;
     let excluded_rows = if request.excluded_offset < excluded {
         let mut rows = exclusions(db, json!({"limit":limit,"offset":request.excluded_offset}))?;
-        // The transaction acquires a new stamp only once it commits.
+        // Scratch imports and real writes receive different random stamps.
         rows.as_object_mut().unwrap().remove("stamp");
         rows
     } else {
@@ -288,6 +292,7 @@ pub fn import(db: &Connection, host: &str, input: Value, dry_run: bool) -> Resul
     };
     let mut result = json!(report);
     result["sources"] = json!(checks);
+    result["verified"] = json!(verified);
     result["review"] = json!(pages.review);
     result["decisions"] = pages.decisions.into_value();
     result["mappings"] = pages.mappings.into_value();
@@ -306,7 +311,6 @@ pub fn import(db: &Connection, host: &str, input: Value, dry_run: bool) -> Resul
     let receipt = Sha256::digest(serde_json::to_vec(&(&stamp, &input, &result))?);
     result["receipt"] = json!(format!("{receipt:x}"));
     result["dry_run"] = json!(dry_run);
-    report.finish(db)?;
     Ok(result)
 }
 

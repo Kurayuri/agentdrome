@@ -22,6 +22,129 @@ fn receipt(count: usize) -> Value {
     json!({"inserted":count,"duplicates":0,"updated":0,"conflicts":0})
 }
 
+fn queued(dir: &Path, count: usize) -> Result<Call> {
+    for position in 0..count {
+        let req = request("node", "codex", &position.to_string());
+        deliver(dir, &req, |op, data| {
+            ensure!(op == "pricing.quote", "temporarily offline");
+            Ok(data)
+        })?;
+    }
+    Ok(flush(&request("node", "codex", "unused")))
+}
+
+fn states(dir: &Path) -> Result<Vec<(String, String, i64)>> {
+    let db = Connection::open(dir.join("gateway.db"))?;
+    let mut query = db.prepare("SELECT id,quoted,conflicts FROM inbox ORDER BY seq")?;
+    Ok(query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn a_malformed_mixed_receipt_never_releases_or_pauses_any_row() -> Result<()> {
+    let dir = tempdir()?;
+    let flush = queued(dir.path(), 3)?;
+    let original = states(dir.path())?;
+    let mut valid =
+        json!({"inserted":1,"updated":0,"duplicates":0,"conflicts":2,"conflict_indices":[0,2]});
+    for (key, bad) in [
+        ("conflict_indices", json!([2, 0])),
+        ("conflict_indices", json!([1, 1])),
+        ("conflict_indices", json!([0, 3])),
+        ("conflict_indices", json!([0])),
+        ("conflict_indices", json!([0, 1, 2])),
+        ("conflict_indices", json!([-1, 2])),
+        ("conflict_indices", json!(null)),
+        ("conflict_indices", json!(["0", 2])),
+        ("inserted", json!(2)),
+        ("updated", json!(u64::MAX)),
+        ("duplicates", json!(null)),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[key] = bad;
+        let result = deliver(dir.path(), &flush, |op, _| {
+            assert_eq!(op, "telemetry.ingest");
+            Ok(invalid.clone())
+        })?;
+        assert_eq!(result["delivered"], 0);
+        assert_eq!(states(dir.path())?, original);
+    }
+    valid["inserted"] = json!(3);
+    valid["conflicts"] = json!(0);
+    let result = deliver(dir.path(), &flush, |_, _| Ok(valid.clone()))?;
+    assert_eq!(result["delivered"], 0);
+    assert_eq!(states(dir.path())?, original);
+    Ok(())
+}
+
+#[test]
+fn exact_positions_acknowledge_only_the_undisputed_measurements() -> Result<()> {
+    let dir = tempdir()?;
+    let flush = queued(dir.path(), 4)?;
+    let mut original = states(dir.path())?;
+    let result = deliver(dir.path(), &flush, |op, _| {
+        assert_eq!(op, "telemetry.ingest");
+        Ok(json!({"inserted":1,"updated":0,"duplicates":1,"conflicts":2,"conflict_indices":[0,2]}))
+    })?;
+    assert_eq!(result["delivered"], 2);
+    assert_eq!(result["pending"], 2);
+    original.retain(|row| row.0 == "gateway:0" || row.0 == "gateway:2");
+    for row in &mut original {
+        row.2 = CONFIRMED;
+    }
+    assert_eq!(states(dir.path())?, original);
+    assert_eq!(
+        crate::queue::destinations(dir.path(), &flush)?["targets"],
+        json!([])
+    );
+    let paused = deliver(dir.path(), &flush, |_, _| {
+        panic!("confirmed conflicts must not spin")
+    })?;
+    assert_eq!(paused["attempted"], 0);
+    assert_eq!(paused["pending"], 2);
+    Ok(())
+}
+
+#[test]
+fn aggregate_only_and_old_disputed_rows_are_rechecked_individually_once() -> Result<()> {
+    for old in [false, true] {
+        let dir = tempdir()?;
+        let flush = queued(dir.path(), 2)?;
+        if old {
+            Connection::open(dir.path().join("gateway.db"))?
+                .execute("UPDATE inbox SET conflicts=1", [])?;
+        } else {
+            let first = deliver(dir.path(), &flush, |_, _| {
+                Ok(json!({
+                "inserted":1,"updated":0,"duplicates":0,"conflicts":1}))
+            })?;
+            assert_eq!(first["delivered"], 0);
+            assert_eq!(first["pending"], 2);
+        }
+        assert!(states(dir.path())?.iter().all(|row| row.2 == 1));
+        for position in 0..2 {
+            let work = crate::queue::destinations(dir.path(), &flush)?;
+            assert_eq!(work["targets"][0]["kind"], "gateway");
+            let result = deliver(dir.path(), &flush, |op, input| {
+                assert_eq!(op, "telemetry.ingest");
+                assert_eq!(input["records"].as_array().unwrap().len(), 1);
+                assert_eq!(input["records"][0]["id"], format!("gateway:{position}"));
+                Ok(json!({"inserted":0,"updated":0,"duplicates":position,"conflicts":1-position}))
+            })?;
+            assert_eq!(result["delivered"], position);
+        }
+        let kept = states(dir.path())?;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].2, CONFIRMED);
+        assert_eq!(
+            crate::queue::destinations(dir.path(), &flush)?["targets"],
+            json!([])
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn discovery_never_initializes_empty_files_or_hides_disputed_apps() -> Result<()> {
     let dir = tempdir()?;

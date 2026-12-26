@@ -26,6 +26,8 @@ pub struct Entry {
     pub metric: Metric,
 }
 
+type Projection<'a> = (i64, Option<i64>, &'a str, &'a str, &'a str, String);
+
 impl Entry {
     pub fn key(&self) -> (&str, &str, &str, &str) {
         let (kind, app, id) = match &self.metric {
@@ -54,9 +56,8 @@ impl Entry {
             Metric::Quota(q) => q.validate(),
         }
     }
-    pub fn write(&self, db: &Connection) -> Result<()> {
-        let (node, kind, app, id) = self.key();
-        let (at, until, provider, model, origin, signature) = match &self.metric {
+    fn projection(&self) -> Projection<'_> {
+        match &self.metric {
             Metric::Usage(u) => {
                 let origin = match u.source.as_str() {
                     "gateway" if self.rank == 0 => "gateway",
@@ -78,7 +79,40 @@ impl Entry {
                 )
             }
             Metric::Quota(q) => (q.at, None, &q.provider, "", "", "".to_owned()),
-        };
+        }
+    }
+
+    /// Check the independently stored body and every SQL reporting column.
+    /// A hidden detail or a quota window cannot be verified from a total.
+    pub fn readback(row: &rusqlite::Row<'_>) -> Result<Self> {
+        let entry: Self = serde_json::from_str(row.get_ref("body")?.as_str()?)?;
+        entry.validate()?;
+        let key = (
+            row.get_ref("node")?.as_str()?,
+            row.get_ref("kind")?.as_str()?,
+            row.get_ref("app")?.as_str()?,
+            row.get_ref("id")?.as_str()?,
+        );
+        let actual = (
+            row.get("at")?,
+            row.get("until")?,
+            row.get_ref("provider")?.as_str()?,
+            row.get_ref("model")?.as_str()?,
+            row.get_ref("origin")?.as_str()?,
+            row.get("signature")?,
+        );
+        ensure!(
+            entry.key() == key
+                && entry.projection() == actual
+                && entry.rank == row.get::<_, u8>("rank")?,
+            "ledger reporting columns do not match record"
+        );
+        Ok(entry)
+    }
+
+    pub fn write(&self, db: &Connection) -> Result<()> {
+        let (node, kind, app, id) = self.key();
+        let (at, until, provider, model, origin, signature) = self.projection();
         db.prepare_cached("INSERT INTO entries(node,kind,app,id,at,until,provider,model,origin,signature,rank,body)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(node,kind,app,id) DO UPDATE SET at=excluded.at,until=excluded.until,

@@ -47,6 +47,7 @@ impl Sample {
             == parent.supplement.as_ref().map(|s| &s.fingerprint)
             && self.total == parent.total
             && self.last == parent.last
+            && !self.settings.different_response(&parent.settings)
             && (self.total.is_some() || self.at == parent.at)
     }
 }
@@ -109,11 +110,82 @@ fn counters(value: &Value) -> Option<Reading> {
     Some(Reading { counts, known })
 }
 
-fn difference(total: Counts, before: Counts) -> Counts {
-    if total[0] < before[0] || total[1] < before[1] {
-        return total;
+/// Keep the last reported total separate from individually measured calls.
+/// A later cumulative-only event includes those calls in its own counters.
+#[derive(Default)]
+struct Baseline {
+    total: Option<Reading>,
+    individual: Counts,
+    overflow: bool,
+}
+
+impl Baseline {
+    fn consume(&mut self, sample: &Sample) -> Option<Reading> {
+        if let Some(total) = sample.total {
+            let previous = std::mem::take(self);
+            self.total = Some(total);
+            return Some(sample.last.unwrap_or_else(|| previous.delta(total)));
+        }
+        let last = sample.last?;
+        if last.known {
+            for (sum, amount) in self.individual.iter_mut().zip(last.counts) {
+                if let Some(next) = sum.checked_add(amount) {
+                    *sum = next;
+                } else {
+                    self.overflow = true;
+                }
+            }
+        } else {
+            // No safe delta exists until the next reported total.
+            self.total = Some(last);
+        }
+        Some(last)
     }
-    std::array::from_fn(|i| total[i].saturating_sub(before[i]))
+
+    fn delta(&self, total: Reading) -> Reading {
+        let unknown = Reading {
+            counts: [0; 4],
+            known: false,
+        };
+        if !total.known || self.total.is_some_and(|v| !v.known) {
+            return unknown;
+        }
+        let previous = self.total.map_or([0; 4], |v| v.counts);
+        let reset = total.counts[0] < previous[0] || total.counts[1] < previous[1];
+        let mut counts = if reset {
+            total.counts
+        } else {
+            std::array::from_fn(|i| total.counts[i].saturating_sub(previous[i]))
+        };
+        // Keep the original event sequence: unchanged totals never acquired
+        // an ordinal. A formerly positive delta must retain its ID even if
+        // all its units have already been counted on standalone records.
+        if counts == [0; 4] {
+            return Reading {
+                counts,
+                known: true,
+            };
+        }
+        if self.overflow
+            || (reset && self.individual != [0; 4])
+            || (!reset && (total.counts[2] < previous[2] || total.counts[3] < previous[3]))
+        {
+            return unknown;
+        }
+        for (count, already_measured) in counts.iter_mut().zip(self.individual) {
+            let Some(left) = count.checked_sub(already_measured) else {
+                return unknown;
+            };
+            *count = left;
+        }
+        if counts == [0; 4] || counts[2] > counts[0] || counts[3] > counts[0] - counts[2] {
+            return unknown;
+        }
+        Reading {
+            counts,
+            known: true,
+        }
+    }
 }
 
 pub fn parse(path: &Path) -> Result<Segment> {
@@ -286,7 +358,7 @@ fn resolve<'a>(
     let result = (|| {
         let mut rows = Vec::new();
         let mut history: Vec<&Sample> = vec![];
-        let mut prior: Option<Reading> = None;
+        let mut baseline = Baseline::default();
         let mut pages = HashMap::new();
         for segment in group {
             if let Some(&other) = pages.get(&segment.page) {
@@ -328,35 +400,18 @@ fn resolve<'a>(
                 }
             }
             if !segment.continuation {
-                prior = None;
+                baseline = Baseline::default();
             }
             if segment.continuation
-                && prior.is_none()
+                && baseline.total.is_none()
+                && baseline.individual == [0; 4]
                 && segment.samples.first().is_some_and(|s| s.last.is_none())
             {
                 return None;
             }
             let mut index = 0;
             for (position, sample) in segment.samples.iter().enumerate() {
-                let reading = if let Some(last) = sample.last {
-                    last
-                } else {
-                    let total = sample.total?;
-                    Reading {
-                        counts: difference(
-                            total.counts,
-                            prior.map(|r| r.counts).unwrap_or_default(),
-                        ),
-                        known: total.known && prior.is_none_or(|r| r.known),
-                    }
-                };
-                if sample.total.is_some() {
-                    prior = sample.total;
-                } else if !reading.known {
-                    // The next cumulative-only delta spans an unmeasured
-                    // sample. Keep it unknown until a new baseline arrives.
-                    prior = Some(reading);
-                }
+                let reading = baseline.consume(sample)?;
                 history.push(sample);
                 if reading.known && reading.counts == [0; 4] {
                     continue;
@@ -375,8 +430,6 @@ fn resolve<'a>(
                 } else {
                     [0; 4]
                 };
-                counts[2] = counts[2].min(counts[0]);
-                counts[3] = counts[3].min(counts[0] - counts[2]);
                 counts[0] -= counts[2] + counts[3];
                 let mut row = detail("codex", id, sample.at, counts);
                 sample.settings.attach(&mut row);

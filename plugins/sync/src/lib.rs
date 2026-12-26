@@ -50,7 +50,7 @@ fn manifest(id: &str) -> Manifest {
             .input(json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}})))
         .capability(Capability::new("telemetry.review","核对候选采集进度",Effect::Read)
             .visibility(Visibility::Private)
-            .input(json!({"type":"object","required":["candidate"],"properties":{"candidate":{"type":"string"}}})))
+            .input(json!({"type":"object","x-review-rounds":1,"required":["candidate"],"properties":{"candidate":{"type":"string"},"validation":{"type":"string"},"after":{"type":"string"}}})))
         .capability(Capability::new("telemetry.destinations","发现持久队列",Effect::Read)
             .visibility(Visibility::Private))
         .capability(Capability::new("telemetry.resume","重试已暂存的入账",Effect::Write)
@@ -151,13 +151,10 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             call,
             &mut |name, input| ctx.call(name, input),
         ),
-        "telemetry.review" => review::review(
-            &queue,
-            call.input["candidate"]
-                .as_str()
-                .context("missing candidate")?,
-            &mut |name, input| ctx.call(name, input),
-        ),
+        "telemetry.review" => {
+            let dir = ctx.data_dir().to_owned();
+            review::review(&dir, &queue, call, &mut |name, input| ctx.call(name, input))
+        }
         "telemetry.health" => queue.report(ctx.data_dir(), call),
         "telemetry.pending" | "telemetry.ack" | "telemetry.resume" | "telemetry.blocked" => {
             let lane = call.input["lane"].as_str().context("missing lane")?;

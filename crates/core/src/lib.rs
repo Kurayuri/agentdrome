@@ -239,7 +239,7 @@ impl Core {
                     draft.release(&self.store, &req, None).await?,
                 )
             } else if let Some(checker) = self.checker(&req) {
-                let (draft, summary) = self.checked_binding(&req, checker).await?;
+                let (draft, summary) = self.checked_binding(&req, checker, false).await?;
                 ("host".to_string(), draft.generation, summary)
             } else {
                 let mut registry = self.registry.write().await;
@@ -361,7 +361,10 @@ impl Core {
             if self.generation().await != op.generation {
                 return Err(stale());
             }
-            let (draft, summary) = self.checked_binding(req, checker).await?;
+            if op.preview["review"]["safe"] != true {
+                return Err(bad("Complete a successful preflight before confirming"));
+            }
+            let (draft, summary) = self.checked_binding(req, checker, true).await?;
             if summary != op.preview {
                 return Err(stale());
             }
@@ -416,19 +419,47 @@ impl Core {
     /// trusted bundled implementation can share the gate with another lane.
     /// State migration, registry changes and user writes require exclusivity.
     pub async fn scheduled(&self, req: &Invoke, trusted: &str) -> Outcome<Value> {
-        {
-            let _gate = self.mutation.read().await;
-            let registry = self.registry.read().await;
-            let plugin = registry.select(req)?;
-            if plugin.info.builtin
+        self.scheduled_checked(req, trusted, |_| true).await
+    }
+
+    /// Revalidate the scheduler's admission decision after any wait for
+    /// registry changes, migration or other writers, before spawning a plugin.
+    pub async fn scheduled_checked(
+        &self,
+        req: &Invoke,
+        trusted: &str,
+        admit: impl FnOnce(u64) -> bool + Send,
+    ) -> Outcome<Value> {
+        let shared = self.mutation.read().await;
+        let mut registry = self.registry.read().await;
+        let concurrent = registry.select(req).is_ok_and(|plugin| {
+            plugin.info.builtin
                 && plugin.id() == trusted
-                && plugin.capability(&req.capability)?.effect == Effect::Refresh
-            {
-                let call = self.prepare(req, &self.node.id, Phase::Apply, None);
-                return self.executor(&registry).call(plugin, &call, None).await;
-            }
+                && plugin
+                    .capability(&req.capability)
+                    .is_ok_and(|c| c.effect == Effect::Refresh)
+        });
+        let _exclusive;
+        if !concurrent {
+            drop(registry);
+            drop(shared);
+            _exclusive = self.mutation.write().await;
+            registry = self.registry.read().await;
         }
-        self.service(req, &self.node.id, None).await
+        if !admit(registry.generation) {
+            return Err(Fault::new(
+                "schedule_cancelled",
+                "Schedule or source changed",
+            ));
+        }
+        let plugin = registry.select(req)?;
+        let phase = if plugin.capability(&req.capability)?.effect == Effect::Read {
+            Phase::Query
+        } else {
+            Phase::Apply
+        };
+        let call = self.prepare(req, &self.node.id, phase, None);
+        self.executor(&registry).call(plugin, &call, None).await
     }
     /// For trusted in-process adapters only. Do not expose this as a generic
     /// endpoint. Each ingress must have an explicit list of allowed operations.
@@ -469,7 +500,7 @@ impl Core {
             .capability(&req.capability)?
             .effect
             != Effect::Read;
-        let _gate = if writes {
+        let _gate = if writes || self.grants.serialized.contains(req.capability.as_str()) {
             Some(self.mutation.write().await)
         } else {
             None

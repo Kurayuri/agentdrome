@@ -4,6 +4,14 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 pub fn status(instance: &str) -> Result<Value> {
+    observe(instance, false)
+}
+
+pub fn verify(instance: &str) -> Result<Value> {
+    observe(instance, true)
+}
+
+fn observe(instance: &str, verify_cli: bool) -> Result<Value> {
     let gemini = gemini_dir()?;
     let mut warnings = vec![];
     let unified = gemini.join("antigravity-unified-session").exists();
@@ -32,7 +40,7 @@ pub fn status(instance: &str) -> Result<Value> {
     {
         warnings.push("cli_hub_disagree");
     }
-    let (source, observed) = if hub.is_some() {
+    let (source, observed) = if !verify_cli && hub.is_some() {
         ("hub", hub)
     } else if cli_status.is_some() {
         ("cli", cli_status)

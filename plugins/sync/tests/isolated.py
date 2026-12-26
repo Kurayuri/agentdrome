@@ -50,6 +50,25 @@ class Host:
 
 
 class Delivery(unittest.TestCase):
+    def test_mixed_gateway_receipt_retains_only_the_actual_conflict(self):
+        with tempfile.TemporaryDirectory() as temp:
+            hub = Host(Path(temp) / "hub", "hub")
+            def row(ident, count):
+                return dict(id="gateway:" + ident, at=500, app="codex", provider="p",
+                            model="demo", source="gateway", input=count, output=5, status_code=200)
+            hub.call("telemetry.ingest", {"records": [row("one", 99)]})
+            hub.reject_ingest = True
+            for key in ("one", "two"):
+                hub.call("telemetry.observe", {"record": row(key, 10)}, "sync")
+            hub.reject_ingest = False
+            self.assertEqual(len(hub.call("telemetry.destinations", {}, "sync")["targets"]), 1)
+            result = hub.call("telemetry.flush", {}, "sync")
+            self.assertEqual((result["delivered"], result["pending"]), (1, 1))
+            self.assertEqual(hub.call("telemetry.destinations", {}, "sync")["targets"], [])
+            self.assertEqual(hub.call("telemetry.flush", {}, "sync")["attempted"], 0)
+            history = hub.call("telemetry.summary", {"channel": "gateway"})
+            self.assertEqual((history["requests"], history["input"]), (2, 109))
+
     def test_observe_prices_actual_response_tier_and_keeps_sessions_separate(self):
         with tempfile.TemporaryDirectory() as temp:
             hub = Host(Path(temp) / "hub", "hub")

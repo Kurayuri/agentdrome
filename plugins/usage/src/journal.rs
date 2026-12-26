@@ -33,7 +33,7 @@ fn stamp(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(meta.is_file(), "invalid transcript file");
     Ok(format!(
-        "5:{}:{}",
+        "6:{}:{}",
         meta.len(),
         meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
     ))
@@ -324,10 +324,15 @@ pub fn collect(
             records.push(record);
         }
     }
+    // Sequence numbers are never reused within an epoch. A correction
+    // replaces the old row with a new sequence, even if the count is stable.
+    let tip: u64 = tx.query_row("SELECT coalesce(max(seq),0) FROM metering", [], |r| {
+        r.get(0)
+    })?;
     let remaining = available - records.len();
     tx.commit()?;
     Ok(
-        json!({"source_id":format!("{app}_session"),"generation":epoch,"cursor_version":1,
+        json!({"source_id":format!("{app}_session"),"generation":epoch,"cursor_version":1,"journal_snapshot":format!("{epoch}:{tip}:{deferred}"),
             "records":records,"has_more":remaining > 0,"remaining":remaining,
             "deferred":deferred,"cursor":format!("{epoch}:{seq}")}),
     )

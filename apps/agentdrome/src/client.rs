@@ -59,6 +59,32 @@ impl Client {
     pub async fn action(&self, mut req: Invoke, node: &str, apply: bool) -> Result<Value> {
         req.node = node.to_owned();
         let mut response = self.rpc("invoke", json!(req)).await?;
+        if req.capability == "plugin.bind" {
+            let start = std::time::Instant::now();
+            let mut previous = 0;
+            while response["status"] == "preview"
+                && response["result"]["review"]["continuable"] == true
+            {
+                if !apply {
+                    response["next"] = json!(
+                        "Repeat this preview to continue checking history. No binding has changed."
+                    );
+                    if matches!(self, Self::Direct(_)) {
+                        response.as_object_mut().unwrap().remove("operation_id");
+                    }
+                    return Ok(response);
+                }
+                let count = response["result"]["review"]["records"]
+                    .as_u64()
+                    .unwrap_or(0);
+                anyhow::ensure!(
+                    count > previous && start.elapsed().as_secs() < 300,
+                    "History changed or validation took too long. Binding retained. Preview again."
+                );
+                previous = count;
+                response = self.rpc("invoke", json!(req)).await?;
+            }
+        }
         if response["status"] == "preview" {
             if apply {
                 response = self

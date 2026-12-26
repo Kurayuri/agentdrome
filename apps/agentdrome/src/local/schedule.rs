@@ -70,6 +70,8 @@ impl Schedule {
 pub(super) struct Settings {
     revision: u64,
     saved: Schedule,
+    #[serde(default)]
+    paused: bool,
 }
 
 fn env(key: &str) -> Option<String> {
@@ -84,8 +86,14 @@ impl Settings {
     }
 
     pub fn effective(self) -> Schedule {
-        self.saved
-            .resolve(env(SECONDS).as_deref(), env(QUOTA).as_deref())
+        let mut policy = self
+            .saved
+            .resolve(env(SECONDS).as_deref(), env(QUOTA).as_deref());
+        if self.paused {
+            policy.usage = false;
+            policy.quota = false;
+        }
+        policy
     }
 
     pub fn view(self) -> Value {
@@ -93,7 +101,7 @@ impl Settings {
             .into_iter()
             .filter(|v| env(v).is_some())
             .collect();
-        json!({"revision":self.revision, "configured":self.revision > 0,
+        json!({"revision":self.revision, "configured":self.revision > 0,"paused":self.paused,
             "saved":self.saved, "effective":self.effective(), "overrides":overrides})
     }
 
@@ -108,7 +116,14 @@ impl Settings {
         Ok(Self {
             revision: revision.checked_add(1).ok_or_else(|| storage(()))?,
             saved: schedule,
+            paused: self.paused,
         })
+    }
+
+    pub fn paused(self, revision: u64, paused: bool) -> Outcome<Self> {
+        let mut next = self.changed(revision, self.saved)?;
+        next.paused = paused;
+        Ok(next)
     }
 
     pub fn save(self, store: &Store) -> Outcome<()> {
@@ -134,6 +149,8 @@ pub fn apply_schedule(
     row.insert("usage_available".into(), json!(has_usage));
     row.insert("quota_available".into(), json!(has_quota));
     row.insert("scheduled".into(), json!(policy.enabled()));
+    // "paused" is a queue counter owned by sync (batches for an old hub).
+    row.insert("schedule_paused".into(), json!(settings.paused));
     row.insert("scheduled_usage".into(), json!(policy.usage));
     row.insert("quota".into(), json!(policy.quota));
     row.insert("seconds".into(), json!(policy.seconds));

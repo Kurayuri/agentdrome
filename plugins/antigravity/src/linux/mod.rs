@@ -16,12 +16,12 @@ use std::{env, path::PathBuf, process::Command};
 
 pub(super) fn run() -> Result<()> {
     serve(
-        manifest(
+        hub::update::capabilities(manifest(
             "antigravity",
             "agy",
             "Antigravity",
             "配置独立的 Antigravity CLI，启动时使用 agentdrome launch agy。桌面和 SSH Hub 仍使用各自的原生登录。",
-        ),
+        )),
         handle,
     )
 }
@@ -58,6 +58,9 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
     if call.capability == "runtime.diagnostics" {
         return hub::diagnostics::check(call);
     }
+    if call.capability.starts_with("hub.") {
+        return hub::update::handle(call);
+    }
     if call.capability.starts_with("instance.")
         || call.capability == "runtime.launch" && call.input.get("instance_id").is_some()
     {
@@ -67,6 +70,14 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         return agentdrome_agent_adapter::instances::batch(ctx, call, |scoped, _| {
             shared_keyring(scoped)
         });
+    }
+    if call.capability == "account.verify" {
+        return agentdrome_agent_adapter::login::verify(
+            ctx,
+            call,
+            account::verify,
+            |call, profile| profile.status(call, |home| cli::check_login(Some(home))),
+        );
     }
     if let Some(profile) = Native::selected(ctx, call)? {
         return Ok(match call.capability.as_str() {
@@ -100,7 +111,8 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             Ok(cli::query())
         }
         "account.login" => Ok(
-            json!({"app":"agy","status":"action_required","command":"agy",
+            json!({"app":"agy","status":"action_required","command":"agy","scope":"current_login",
+            "message":"请在目标节点的终端使用与默认客户端相同的配置目录，打开 AGY 并按官方提示登录。请在客户端核对实际账号。登录可能影响共享钥匙串的其他实例。",
             "warnings":["system_keyring_may_be_shared"]}),
         ),
         "provider.activate" => profile::activate(ctx, call),

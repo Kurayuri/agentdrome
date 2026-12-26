@@ -52,6 +52,8 @@ impl Principal {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Collection {},
+    Jobs {},
+    Pause { revision: u64, paused: bool },
     Sessions {},
     Configure { revision: u64, schedule: Schedule },
     Remember { label: String, days: u16 },
@@ -94,6 +96,7 @@ impl Response {
 
 impl Controls {
     pub fn open(store: &Store) -> Outcome<(Arc<Self>, watch::Receiver<Schedule>)> {
+        crate::worker::recover_jobs(store)?;
         let settings = Settings::load(store)?;
         let devices = Devices::load(store)?;
         let (schedule, receiver) = watch::channel(settings.effective());
@@ -160,6 +163,23 @@ impl Controls {
         state.pending.retain(|_, job| job.expires > Instant::now());
         let (capability, result) = match &command {
             Command::Collection {} => return Ok(Response::ok(state.settings.view())),
+            Command::Jobs {} => {
+                return Ok(Response::ok(crate::worker::history(
+                    store,
+                    state.settings.effective(),
+                )?));
+            }
+            Command::Pause { revision, paused } => {
+                let next = state.settings.paused(*revision, *paused)?;
+                (
+                    if *paused {
+                        "collection.pause"
+                    } else {
+                        "collection.resume"
+                    },
+                    next.view(),
+                )
+            }
             Command::Sessions {} => return Ok(Response::ok(state.devices.list(&principal))),
             Command::Configure { revision, schedule } => {
                 let next = state.settings.changed(*revision, *schedule)?;
@@ -227,8 +247,16 @@ impl Controls {
 
     fn apply(&self, state: &mut State, store: &Store, command: Command) -> Outcome<Response> {
         let (result, cookie) = match command {
-            Command::Configure { revision, schedule } => {
-                let next = state.settings.changed(revision, schedule)?;
+            Command::Configure { .. } | Command::Pause { .. } => {
+                let next = match command {
+                    Command::Configure { revision, schedule } => {
+                        state.settings.changed(revision, schedule)?
+                    }
+                    Command::Pause { revision, paused } => {
+                        state.settings.paused(revision, paused)?
+                    }
+                    _ => unreachable!(),
+                };
                 next.save(store)?;
                 state.settings = next;
                 // A redundant save must not trigger another network query.
