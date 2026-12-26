@@ -8,6 +8,8 @@ import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
 import { NativeLogin } from './NativeLogin'
 import { ArchiveResult, archiveOperation, validArchive } from './LedgerBackups'
+import { MaintenanceDialog } from './ledger/MaintenanceDialog'
+import { maintenanceId } from './ledger/maintenance'
 import { Badge, Modal, Notice, Table, time, translate } from './ui'
 
 function Field({
@@ -309,7 +311,19 @@ function BindingResult({ reply, unbind }: { reply: Reply; unbind: boolean }) {
   )
 }
 
-export function ActionDialog({ request, onClose }: { request: Request; onClose: () => void }) {
+type DialogProps = { request: Request; onClose: () => void }
+
+// Commands and the plugin list must use the same scope and receipt checks
+// as local settings, even when the caller supplies fixed values.
+export function ActionDialog({ request, onClose }: DialogProps) {
+  return request.action.capability.id === maintenanceId ? (
+    <MaintenanceDialog action={request.action} onClose={onClose} />
+  ) : (
+    <CapabilityDialog request={request} onClose={onClose} />
+  )
+}
+
+function CapabilityDialog({ request, onClose }: DialogProps) {
   const {
     api,
     snapshot: { node },

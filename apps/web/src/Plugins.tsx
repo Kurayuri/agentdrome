@@ -69,6 +69,7 @@ const ledger = new Set(
     'backup',
     'backups',
     'recover',
+    'maintain',
   ].map((id) => 'telemetry.' + id),
 )
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { seedRetention, verifyRetention } from './retention-browser.mjs'
 
 // Uses the existing disposable Chromium profile. No user-service calls.
 export async function verifyLocal({ page, button, modal, nav, capture, verifyMobileTables, hub, restart }) {
@@ -35,6 +36,7 @@ export async function verifyLocal({ page, button, modal, nav, capture, verifyMob
   assert.equal(hub.json('invoke', 'hub.verify', '--app', 'agy').result.candidate, null)
   assert.deepEqual(checked, ['codex', 'agy'])
   page.off('request', observe)
+  seedRetention(hub)
   await nav('本机设置')
   await page.getByText('配置本机索引').waitFor()
   const source = hub.json('invoke', 'telemetry.sources').result
@@ -88,6 +90,7 @@ export async function verifyLocal({ page, button, modal, nav, capture, verifyMob
   await page.setViewportSize({ width: 1366, height: 900 })
   assert.equal(hub.json('invoke', 'telemetry.sources').result.stamp, source.stamp)
   await button('收起列表', archive).click()
+  await verifyRetention({ page, hub, modal, delivery, capture, verifyMobileTables, button })
   const before = hub.json('collection', 'status').result
   assert.equal(before.configured, false)
   assert.equal(await page.locator('input[name=quota]').isChecked(), false)

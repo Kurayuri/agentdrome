@@ -68,7 +68,7 @@ export function LedgerBackups() {
     <Panel title="账本备份与恢复" label="账本备份与恢复" extra={<small>{local.name} · 本机</small>}>
       <p className="panel-note">
         包含请求明细、日汇总和不可重建的配额样本。文件存放在账本插件的私有目录，未加密，请妥善保管。
-        恢复时只补入缺失记录，遇到金额、修订或配额冲突会停止整批合并。
+        恢复时只补入缺失记录，已清理的事件不能通过合并恢复。遇到金额、修订或配额冲突会停止整批合并。
       </p>
       <div className="local-row">
         {backup && (
@@ -120,16 +120,17 @@ export function validArchive(reply: Reply, id: string): boolean {
   )
     return false
   const nonnegative = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
-  const { details, gateway, days, observations, nodes } = r.counts
+  const { details, gateway, days, observations, nodes, retired = 0 } = r.counts
   if (
     !nonnegative(details) ||
     !nonnegative(gateway) ||
     !nonnegative(days) ||
     !nonnegative(observations) ||
+    !nonnegative(retired) ||
     !nonnegative(nodes) ||
     !nonnegative(r.records) ||
     nodes > r.records ||
-    details + gateway + days + observations !== r.records
+    details + gateway + days + observations + retired !== r.records
   )
     return false
   return (
@@ -177,6 +178,9 @@ export function ArchiveResult({ reply, id }: { reply: Reply; id: string }) {
           <dd>
             明细 {count(counts.details)} · 网关 {count(counts.gateway)} · 日汇总 {count(counts.days)} · 配额{' '}
             {count(counts.observations)}
+            {typeof counts.retired === 'number' && counts.retired > 0 && (
+              <> · 去重标记 {count(counts.retired)}</>
+            )}
           </dd>
         </div>
         {merged && (

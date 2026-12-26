@@ -25,7 +25,7 @@ interface Sources {
   has_more: boolean
 }
 const channel = { sessions: '会话', gateway: '网关', quota: '配额' }
-const authority = ['原生采集', '旧版 Switch', '旧版本机账本', '旧版中心账本']
+const authority = ['原生采集', '旧版 Switch', '旧版本机账本', '旧版中心账本', '账本压缩 · UTC 日汇总']
 
 export function observedAt(seconds?: number | null) {
   return seconds == null ? '—' : new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })
