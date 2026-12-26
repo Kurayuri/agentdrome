@@ -14,6 +14,7 @@ struct Mock {
     calls: Vec<Value>,
     advice: Option<Value>,
     quota: Value,
+    quota_reads: Vec<Value>,
     directory: Value,
 }
 
@@ -45,6 +46,7 @@ impl Mock {
                 "routing.select":{"id":"routing-ordered","version":"1","digest":"demo","bound":true},
                 "telemetry.quota_status":{},"quota.targets":{}}),
             quota: json!({"items":[]}),
+            quota_reads: vec![],
             directory: json!({"targets":[]}),
         }
     }
@@ -118,7 +120,15 @@ impl Host for Mock {
                     "candidates":eligible,"excluded":excluded}),
                 )
             }
-            "telemetry.quota_status" => Ok(self.quota.clone()),
+            "telemetry.quota_status" => {
+                let mut page = self.quota.clone();
+                page["items"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|q| q["target_v2"]["id"] == input["target_id"]);
+                self.quota_reads.push(input);
+                Ok(page)
+            }
             "quota.targets" => Ok(self.directory.clone()),
             _ => panic!("unexpected callback {capability}"),
         }
@@ -755,4 +765,5 @@ fn bounded_history_retains_inflight_attempts_and_exact_private_replay_receipts()
     assert_eq!(status["candidates"][0]["failures"], 0);
 }
 
+mod balance;
 mod filtering;

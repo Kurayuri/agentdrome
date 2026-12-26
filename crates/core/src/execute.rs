@@ -24,6 +24,19 @@ fn validate(schema: &Value, data: &Value) -> bool {
     schema.as_object().is_some_and(|s| s.is_empty())
         || jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(data))
 }
+
+// An optional input can be advertised without disclosing schema examples,
+// nested objects, defaults or values from an invocation.
+fn input_fields(schema: &Value) -> Vec<&str> {
+    schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.keys())
+        .map(String::as_str)
+        .filter(|name| valid_id(name))
+        .collect()
+}
+
 impl Executor<'_> {
     pub async fn call(
         &self,
@@ -88,6 +101,10 @@ impl Executor<'_> {
                         if plugin.info.builtin {
                             resolved[name]["requires"] = json!(provider.info.manifest.requires);
                             resolved[name]["effect"] = json!(dep.effect);
+                            if dep.effect == Effect::Read {
+                                resolved[name]["input_fields"] =
+                                    json!(input_fields(&dep.input_schema));
+                            }
                         }
                     }
                     if let Some(hash) = self.registry.installed_digest(provider.id()) {
@@ -210,5 +227,21 @@ impl Executor<'_> {
         } else {
             run.await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_only_valid_top_level_property_names() {
+        let schema = json!({"properties":{
+            "allowed_name":{"properties":{"inner":{}},"default":"example"},
+            "invalid name":{},"/":{},"":{}
+        },"required":["unlisted"]});
+        assert_eq!(input_fields(&schema), ["allowed_name"]);
+        assert!(input_fields(&json!({"properties": ["invalid"]})).is_empty());
+        assert!(input_fields(&Value::Null).is_empty());
     }
 }

@@ -32,6 +32,7 @@ pub fn input() -> Value {
         "allow_retry":{"type":"boolean","default":false},
         "attempts":{"type":"array","maxItems":LIMIT,"uniqueItems":true,"items":attempt},
         "session_hash":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+        "preferred":grant,
         "request_id":{"anyOf":[id,{"type":"null"}]}
     }})
 }

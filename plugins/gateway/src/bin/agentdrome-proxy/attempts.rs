@@ -170,6 +170,34 @@ pub(super) struct Previous {
     pub policy: String,
 }
 
+// This is a hint for a new request, never admission or replay evidence.
+// Only consult successful records still inside the bounded history. Order
+// by dispatch so a late reply cannot displace a newer successful request.
+pub(super) fn preferred(
+    db: &Connection,
+    app: &str,
+    request: &Dispatch,
+    mask: u8,
+) -> Result<Option<(String, u64, u64)>> {
+    Ok(db
+        .query_row(
+            "SELECT provider_id,provider_revision,account_revision FROM attempts
+         WHERE app=? AND generation=? AND boot=? AND session_hash=? AND authorized=?
+           AND request_id<>? AND policy='weighted' AND outcome='success'
+         ORDER BY seq DESC LIMIT 1",
+            params![
+                app,
+                request.generation.to_string(),
+                request.boot.to_string(),
+                request.session_hash,
+                mask,
+                request.request_id.to_string()
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
 // The mask indexes an immutable generation in configuration order. A
 // subsequent attempt must have exactly the same authorized intersection.
 pub(super) fn previous(
