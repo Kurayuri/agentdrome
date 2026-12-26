@@ -63,6 +63,15 @@ if mode.exists() and "result" in reply:
             mode.write_text("corrupt_once")
         if action == "diverge" and data["complete"]:
             mode.write_text("diverge_once")
+        if action == "drop_instance" and data["complete"]:
+            mode.write_text("drop_instance_once")
+    if cap == "managed.export" and action == "legacy" and "migration" in data:
+        data["migration"]["supports"].remove("managed-instance-ref-v1")
+    if cap == "managed.export" and action == "drop_instance_once":
+        for row in data["rows"]:
+            if row["kind"] == "source":
+                row["source"][1].pop("instance_ref", None)
+        mode.write_text("")
     if cap == "managed.export" and action == "corrupt_once":
         data["rows"][0]["item"]["name"] = "not the reviewed row"
         mode.write_text("")
@@ -189,6 +198,107 @@ class ManagedTransfer(unittest.TestCase):
             self.assertEqual(h.invoke("provider.selection", app=app)["active"], original["active"])
             self.assertEqual(h.json("launch", app, "--instance", after["id"])["project"], str(self.project))
             self.assertEqual(files(self.data / (app + "-managed")), saved)
+
+    def test_named_binding_requires_resolved_account_and_valid_stored_identity(self):
+        h = self.h
+        item = self.instance("codex", "Saved")
+        root = self.data / "codex"
+        catalog = root / "instances.json"
+        saved, = json.loads(catalog.read_bytes())
+        index = root / "transcript-bindings"
+        launch = ("launch", "codex", "--instance")
+        for change in [{"id": str(uuid.UUID(int=0))}, {"account_id": str(uuid.uuid4())}]:
+            invalid = dict(saved, **change)
+            catalog.write_text(json.dumps([invalid]))
+            h.run(*launch, invalid["id"], fail=True)
+            self.assertFalse(index.exists())
+        # Historical catalogs could spell a UUID without hyphens. Preserve
+        # compatibility at read time and write canonical references only.
+        saved["id"] = uuid.UUID(item["id"]).hex.upper()
+        catalog.write_text(json.dumps([saved]))
+        h.json(*launch, item["id"])
+        first = files(index)
+        entry, = first.values()
+        self.assertEqual(json.loads(entry)[1]["instance_ref"], item["id"])
+        changed = self.account("codex", "New account")
+        h.invoke("instance.save", {"id": item["id"], "name": "Rebound", "account_id": changed},
+                 app="codex", apply=True)
+        h.json(*launch, item["id"])
+        both = files(index)
+        self.assertTrue(first.items() <= both.items())
+        claims = [json.loads(row)[1] for row in both.values()]
+        self.assertEqual({r["instance_ref"] for r in claims}, {item["id"]})
+        self.assertEqual({r["account_ref"] for r in claims}, {item["account_id"], changed})
+
+    def test_named_launch_history_requires_compatible_target_after_preset_removal(self):
+        h = self.h
+        app = "codex"
+        cmd = command(app)
+        marker = h.root / "mode"
+        self.install(app, marker=marker)
+        item = self.instance(app, "Original preset")
+        h.json("launch", app, "--account", item["account_id"])
+        marker.write_text("legacy")
+        before = h.json(*cmd)
+        self.assertEqual(before["incompatible"], [])
+        self.assertEqual(before["source_summary"]["source_bindings"], 1)
+        # Reuse the existing home. Only the selection index changes.
+        h.json("launch", app, "--instance", item["id"])
+        stale = h.run(*cmd, "--expect", before["plan_sha256"], "--apply", fail=True)
+        self.assertIn("conflict", stale.stderr)
+        old_index = self.data / "codex" / "transcript-bindings"
+        expected = files(old_index)
+        self.assertEqual(len(expected), 2)
+        named, = [json.loads(row)[1] for row in expected.values() if b'"instance_ref"' in row]
+        self.assertEqual((named["instance_ref"], named["account_ref"]),
+                         (item["id"], item["account_id"]))
+        self.assertEqual(set(named), {"since", "account_ref", "instance_ref",
+                                      "provider_ref", "provider_revision", "alias"})
+        self.assertTrue(all(named[key] is None for key in ("provider_ref", "provider_revision", "alias")))
+        changed = {"name": "Updated", "id": item["id"], "account_id": item["account_id"],
+                   "args": ["--model", "changed"]}
+        h.invoke("instance.save", changed, app=app, apply=True)
+        actual = h.json("launch", app, "--instance", item["id"])
+        self.assertEqual(actual["args"], changed["args"])
+        h.invoke("instance.remove", {"id": item["id"]}, app=app, apply=True)
+        h.run("launch", app, "--instance", item["id"], fail=True)
+        h.invoke("account.remove", {"id": item["account_id"]}, apply=True)
+        self.assertEqual(files(old_index), expected)
+        incompatible = h.json(*cmd)
+        self.assertEqual(incompatible["incompatible"], ["managed-instance-ref-v1"])
+        self.assertEqual(incompatible["source_summary"]["instances"], 0)
+        self.assertEqual(incompatible["source_summary"]["source_bindings"], 2)
+        failed = h.run(*cmd, "--expect", incompatible["plan_sha256"], "--apply", fail=True)
+        self.assertIn("Destination cannot preserve", failed.stderr)
+        self.assertFalse((self.data / "codex-managed/managed-store").exists())
+
+        # Even a target declaring support must independently reproduce all
+        # history on readback. Failed publication cannot switch the owner.
+        marker.write_text("drop_instance")
+        plan = h.json(*cmd)
+        self.assertNotIn(item["id"], json.dumps(plan))
+        bindings = h.json("capabilities")["bindings"]
+        bad = h.run(*cmd, "--expect", plan["plan_sha256"], "--apply", fail=True)
+        self.assertIn("Destination rows differ", bad.stderr)
+        self.assertEqual(h.json("capabilities")["bindings"], bindings)
+        self.assertEqual(files(old_index), expected)
+
+        def published(owner):
+            store = self.data / owner / "managed-store"
+            current = store / json.loads((store / "current.json").read_bytes())
+            return files(current / "transcript-bindings")
+
+        self.transfer(app, overwrite=True)
+        self.assertEqual(published("codex-managed"), expected)
+        # Add a selection so reverse transfer cannot simply acknowledge the
+        # same snapshot already held by the original flat-layout owner.
+        second = self.instance(app, "Selected after cutover")
+        h.json("launch", app, "--instance", second["id"])
+        newer = published("codex-managed")
+        self.assertEqual(len(newer), 3)
+        self.assertTrue(expected.items() <= newer.items())
+        self.transfer(app, reverse=True, overwrite=True)
+        self.assertEqual(published("codex"), newer)
 
     def test_transfer_rechecks_profile_permissions_without_changing_client_files(self):
         h = self.h
