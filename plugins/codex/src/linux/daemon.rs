@@ -64,7 +64,7 @@ impl Daemon {
 
     /// Some client versions ignore the selected home when probing their
     /// daemon. Never send even an account request to the default socket.
-    pub fn profile(&self, home: &std::path::Path) -> Result<Client> {
+    pub(super) fn profile_socket(&self, home: &std::path::Path) -> Result<PathBuf> {
         ensure!(home.canonicalize()? == home, "invalid profile");
         let probe = self.probe_in(Some(home))?;
         ensure!(probe.status == "running", "profile daemon not running");
@@ -73,7 +73,11 @@ impl Daemon {
             .context("missing Codex socket")?
             .canonicalize()?;
         ensure!(socket.starts_with(home), "daemon is not scoped to profile");
-        Client::connect(&socket)
+        Ok(socket)
+    }
+
+    pub fn profile(&self, home: &std::path::Path) -> Result<Client> {
+        Client::connect(&self.profile_socket(home)?)
     }
 
     pub fn connect(&self) -> Result<(Client, Option<String>)> {

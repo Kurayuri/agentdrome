@@ -1,3 +1,5 @@
+pub(super) mod proof;
+
 use super::{
     daemon::Daemon,
     rpc::{Client, Rejected, Rpc},
@@ -43,10 +45,12 @@ fn identity(node: &str, data: &Value, home: Option<&Path>) -> Result<Option<Stri
             return Err("unverified");
         }
     }
-    Ok(running.map(|id| {
-        let digest = Sha256::digest(format!("codex\0{node}\0{id}").as_bytes());
-        format!("native:{digest:x}")
-    }))
+    Ok(running.map(|id| pool_ref(node, id)))
+}
+
+fn pool_ref(node: &str, id: &str) -> String {
+    let digest = Sha256::digest(format!("codex\0{node}\0{id}").as_bytes());
+    format!("native:{digest:x}")
 }
 
 struct Snapshot {

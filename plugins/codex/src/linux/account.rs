@@ -52,12 +52,16 @@ pub fn verify_managed(call: &Call, profile: &Native) -> Value {
     state
 }
 
-fn observe(instance: &str, verify: bool) -> Result<Value> {
-    let daemon = Daemon::installed();
-    let root = env::var_os("AGENTDROME_CODEX_HOME")
+pub(super) fn default_home() -> Result<PathBuf> {
+    Ok(env::var_os("AGENTDROME_CODEX_HOME")
         .or_else(|| env::var_os("CODEX_HOME"))
         .map(PathBuf::from)
-        .unwrap_or(home()?.join(".codex"));
+        .unwrap_or(home()?.join(".codex")))
+}
+
+fn observe(instance: &str, verify: bool) -> Result<Value> {
+    let daemon = Daemon::installed();
+    let root = default_home()?;
     let file = read_owned(&root.join("auth.json"), 512 * 1024)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());

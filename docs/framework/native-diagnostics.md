@@ -16,6 +16,22 @@ agentdrome invoke runtime.diagnostics --app agy
 | `unknown` | 证据不足，查看 `warnings` 及缺失项 |
 | `unavailable` | 当前实例没有可检查的程序或不支持该操作 |
 
+## 复核默认 Codex 登录
+
+在目标机执行以下只读检查。它只接受 Codex 默认实例，已配对的中心无法代查。不要指定受管账号或桌面实例。
+
+```sh
+agentdrome invoke account.verify_default --app codex --input '{"quota":true,"verify_default":true}'
+```
+
+只有 `status=authenticated`、`quota.status=ready` 和 `quota.verified_default=true` 同时出现时，本次检查才确认了默认 ChatGPT 工作区。`quota.pool_ref` 是包含节点身份的本地配额池摘要，可与同节点的当前原生配额目标比对。它不能用于登录或代发请求。普通 `account.status` 和 `account.verify` 保留原有行为，均不提供此标记。
+
+1. 宿主按 `AGENTDROME_CODEX_HOME`、`CODEX_HOME`、`$HOME/.codex` 的顺序确定目录。目录须归当前用户所有，使用绝对路径，不能经符号链接跳转或允许同组及其他用户写入。`auth.json` 须为该用户的单链接私有文件，权限为 `0600` 或 `0400`。若有 `config.toml`，它同样须为该用户的单链接文件，不能允许同组及其他用户写入。两个文件各限 512 KiB。
+2. 插件用 `codex app-server daemon version` 查找已运行的守护进程，只连接该目录内且对端属于当前用户的 Unix socket。它调用两次 `account/read`，均指定 `refreshToken=false`，并在两次读取之间重复核对 `config/read`。登录文件的工作区 ID 必须与服务报告一致，且本地配置、有效路由和启用的配置层都要符合原生登录要求。
+3. 证据不足时不会返回可用标记或配额池摘要。文件缺失、API Key 或外部令牌登录、自定义供应商定义、显式覆盖服务地址、选用其他配置档案、旧服务缺少所需字段，以及核对期间发现账号或配置变化，都会使检查失败。请先在同一台机器核对官方登录和默认目录，再重新检查。
+
+输入中的 `quota` 仅表示需要可比较的身份摘要。检查不刷新登录、不查询额度、不启动守护进程、不发送模型请求，响应中不包含令牌、明文身份、文件路径或原始 RPC 错误。它信任这台机器上选定的 Codex 可执行程序及同用户进程，无法证明上游授权尚未过期，也无法锁定其他客户端的后续操作。需要使用该身份的任务应在执行前再次核查并比对原先获准的配额池。
+
 ## Codex 共享开关
 
 插件用默认用户环境执行 `codex features list`，并用 `codex app-server daemon version` 发现已运行的 daemon。只有本机 Unix socket 通过同一用户的对端检查后，才会初始化连接并分页调用 `experimentalFeature/list`。此检查不会调用开关设置接口。项目工作目录和单次 CLI 覆盖参数可能产生不同的配置。
