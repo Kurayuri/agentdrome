@@ -1,4 +1,5 @@
 import { Suites } from './Suites'
+import { ManagedTransfers, pinnedSelection } from './ManagedTransfers'
 import { useState } from 'react'
 import { Box, ChevronDown, Puzzle, Search } from 'lucide-react'
 import {
@@ -260,6 +261,7 @@ export function Plugins() {
   return (
     <>
       {isLocal && <Suites />}
+      {isLocal && <ManagedTransfers />}
       {ledgerConflict && (
         <Notice>用量账本暂不可用。请在目标节点检查插件状态，并通过命令行整体切换账本。</Notice>
       )}
@@ -348,7 +350,7 @@ export function Plugins() {
                   </td>
                   {isLocal && (
                     <td>
-                      {locked.has(binding.capability) ? (
+                      {locked.has(binding.capability) || pinnedSelection(snapshot, binding) ? (
                         '整组绑定'
                       ) : (
                         <button

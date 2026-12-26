@@ -333,6 +333,18 @@ async function verify() {
   await confirm()
   await plugin.waitFor({ state: 'hidden' })
 
+  checkpoint('Preview the managed selection transfer using a disabled adapter')
+  hub.json('plugin', 'install', join(dirname(exe), 'agentdrome-codex-managed'), '--trust')
+  await button('刷新').click()
+  const transfer = 'plugin replace codex codex-managed --group managed --app codex'
+  const command = page.getByText('agentdrome ' + transfer, { exact: true })
+  await command.waitFor()
+  assert.deepEqual(hub.json(...transfer.split(' ')).incompatible, [])
+  await capture('managed-transfer')
+  assert.equal(hub.json('plugin', 'uninstall', 'codex-managed', '--apply').status, 'ok')
+  await button('刷新').click()
+  await command.waitFor({ state: 'hidden' })
+
   checkpoint('Configure a synthetic rate by model and service tier')
   await quick('设置模型费率')
   await field('model').fill('sample-model')

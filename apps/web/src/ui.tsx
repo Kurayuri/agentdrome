@@ -50,7 +50,7 @@ const labels: Record<string, string> = {
   'plugin.uninstall': '卸载插件',
   'plugin.bind': '绑定能力',
   'plugin.unbind': '解除绑定',
-  'plugin.replace': '迁移账本',
+  'plugin.replace': '迁移插件状态',
   sessions: '本地会话与导入',
   gateway: '网关实测',
   quota_unavailable: '未能获取配额',
