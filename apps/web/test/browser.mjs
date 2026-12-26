@@ -137,6 +137,13 @@ async function verify() {
   const demo = join(temp, 'demo')
   writeFileSync(demo, readFileSync(join(web, 'test/fixtures/demo-plugin.cjs')), { mode: 0o700 })
   hub.json('plugin', 'install', demo, '--trust')
+  // A local optional selector must leave both existing default bindings untouched.
+  const weighted = join(dirname(exe), 'agentdrome-routing-weighted')
+  const hasWeighted = existsSync(weighted)
+  if (hasWeighted) {
+    hub.json('plugin', 'install', weighted, '--trust')
+    hub.json('plugin', 'enable', 'routing-weighted', '--apply')
+  }
   const center = await hub.serve('--peer-listen', peer)
   const edge = await node.serve()
   const online = () => hub.json('nodes').some((n) => n.id === node.id && n.online)
@@ -580,7 +587,19 @@ async function verify() {
   checkpoint('Review two legacy snapshots and reprice only the selected historical page')
   await verifyMaintenance({ page, hub, temp, nav, button, quick, modal, field, preview, confirm, capture })
   checkpoint('Verify explicit local proxy setup, public evidence, revocation and mobile layout')
-  await verifyProxy({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
+  await verifyProxy({
+    page,
+    hub,
+    nav,
+    button,
+    modal,
+    field,
+    preview,
+    confirm,
+    capture,
+    verifyMobileTables,
+    hasWeighted,
+  })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
   await verifyLocal({
     page,
