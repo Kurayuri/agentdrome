@@ -223,7 +223,7 @@ impl Handler for App {
                 }
                 let invoke = Invoke::new(cap, req.params["input"].clone()).app(app);
                 if cap == "gateway.forward" {
-                    return self.gateway(&invoke, peer, events).await;
+                    return self.gateway(&invoke, peer, events, None).await;
                 }
                 self.core.service(&invoke, peer, None).await
             }

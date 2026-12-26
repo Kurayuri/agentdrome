@@ -32,17 +32,23 @@ pub fn destinations(dir: &Path, call: &Call) -> Result<Value> {
         }
     }
     let path = dir.join("gateway.db");
-    if call.role == Role::Hub
+    if (call.role == Role::Hub || call.node == call.local_node)
         && let Some(db) = reader(&path)?
     {
         let mut stmt =
-            db.prepare("SELECT app,min(conflicts)<?1 FROM inbox GROUP BY app ORDER BY app")?;
-        for row in stmt.query_map([crate::gateway::CONFIRMED], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-        })? {
+            db.prepare("SELECT app,min(conflicts)<?1 FROM inbox WHERE (?2 IS NULL OR node=?2) GROUP BY app ORDER BY app")?;
+        for row in stmt.query_map(
+            (crate::gateway::CONFIRMED, crate::gateway::sender(call)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )? {
             let (product, retry) = row?;
             if retry {
-                targets.push(json!({"kind":"gateway","app":product,"lane":"usage"}));
+                let kind = if call.role == Role::Hub {
+                    "gateway"
+                } else {
+                    "local_gateway"
+                };
+                targets.push(json!({"kind":kind,"app":product,"lane":"usage"}));
             }
             apps.insert(product);
         }

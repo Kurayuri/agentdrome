@@ -77,6 +77,12 @@ impl Executor<'_> {
                 {
                     resolved[name] = json!({"id":provider.id(),"version":provider.info.manifest.version,
                         "cursor_version":dep.output_schema["x-cursor-version"].as_u64()});
+                    // Let an authorized controller reject an unusable private
+                    // writer during preview, before any stream is submitted.
+                    if dep.effect == Effect::Write && dep.visibility == Visibility::Private {
+                        resolved[name]["permissions"] = json!(provider.info.manifest.permissions);
+                        resolved[name]["grants"] = json!(provider.info.grants);
+                    }
                     if let Some(hash) = self.registry.installed_digest(provider.id()) {
                         resolved[name]["digest"] = json!(hash);
                     }

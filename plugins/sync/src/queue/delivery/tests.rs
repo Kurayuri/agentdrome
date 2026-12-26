@@ -151,4 +151,23 @@ fn hub_inbox_is_app_scoped_paginated_and_can_precede_v2_markers() {
     assert_eq!(page["items"][0]["incompatible"], 1);
     call.role = Role::Standalone;
     assert_eq!(report(dir, &call)["diagnostics"]["items"], json!([]));
+    assert_eq!(report(dir, &call)["gateway_pending"], 0);
+    assert_eq!(
+        crate::queue::destinations(dir, &call).unwrap()["targets"],
+        json!([])
+    );
+    db.execute(
+        "INSERT INTO inbox VALUES(5,'n','codex','{\"at\":12}',0)",
+        [],
+    )
+    .unwrap();
+    call.input["offset"] = json!(0);
+    let result = report(dir, &call);
+    assert_eq!(result["gateway_pending_by_node"], json!({"n":1}));
+    assert_eq!(result["diagnostics"]["items"][1]["node"], "n");
+    assert_eq!(result["diagnostics"]["has_more"], false);
+    assert_eq!(
+        crate::queue::destinations(dir, &call).unwrap()["targets"],
+        json!([{"kind":"local_gateway","app":"codex","lane":"usage"}])
+    );
 }

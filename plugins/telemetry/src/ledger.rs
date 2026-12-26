@@ -338,12 +338,18 @@ struct Batch {
     observations: Vec<Observation>,
 }
 
-pub fn ingest(db: &Connection, node: &str, app: &str, hub: bool, input: Value) -> Result<Value> {
+pub fn ingest(
+    db: &Connection,
+    node: &str,
+    app: &str,
+    allow_gateway: bool,
+    input: Value,
+) -> Result<Value> {
     let version = agentdrome_metrics::data_version(&input);
     let batch: Batch = serde_json::from_value(input)?;
     ensure!(
-        hub || batch.records.iter().all(|row| row.source != "gateway"),
-        "only a hub can record gateway observations"
+        allow_gateway || batch.records.iter().all(|row| row.source != "gateway"),
+        "only an authorized sender can record gateway observations"
     );
     ensure!(
         batch.records.len() + batch.observations.len() <= 2000,

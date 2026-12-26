@@ -1,4 +1,4 @@
-//! Hub-only inbox for locally observed responses. No session cursor, prompts,
+//! Sender-local inbox for hub and on-device observations. No session cursor, prompts,
 //! client credentials or upstream payloads enter this database.
 use super::collect::{Invoke, price, receipt_conflicts};
 use agentdrome_metrics::{CostKind, Evidence, Usage, text};
@@ -23,14 +23,20 @@ pub(crate) const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS waiting ON inbox(app,node,conflicts,seq);
     CREATE TABLE IF NOT EXISTS blocked_v2 (seq INTEGER PRIMARY KEY);";
 
+// A hub groups observations by the requesting peer. Other roles may only
+// inspect and retry the current device's rows, even after a role change.
+pub(crate) fn sender(req: &Call) -> Option<&str> {
+    (req.role != Role::Hub).then_some(req.local_node.as_str())
+}
+
 pub fn health(dir: &Path, req: &Call, status: &mut Value) -> Result<()> {
     let path = dir.join("gateway.db");
     let mut counts = BTreeMap::new();
-    if req.role == Role::Hub
+    if (req.role == Role::Hub || req.node == req.local_node)
         && let Some(db) = crate::queue::reader(&path)?
     {
-        let mut query = db.prepare("SELECT node,count(*) FROM inbox WHERE app=?1 GROUP BY node")?;
-        let mut rows = query.query([&req.app])?;
+        let mut query = db.prepare("SELECT node,count(*) FROM inbox WHERE app=?1 AND (?2 IS NULL OR node=?2) GROUP BY node")?;
+        let mut rows = query.query((&req.app, sender(req)))?;
         while let Some(row) = rows.next()? {
             counts.insert(row.get::<_, String>(0)?, row.get::<_, u64>(1)?);
         }
@@ -42,10 +48,10 @@ pub fn health(dir: &Path, req: &Call, status: &mut Value) -> Result<()> {
         )?;
         if marked {
             let mut query = db.prepare(
-                "SELECT DISTINCT node FROM inbox JOIN blocked_v2 USING(seq) WHERE app=?1 ORDER BY node",
+                "SELECT DISTINCT node FROM inbox JOIN blocked_v2 USING(seq) WHERE app=?1 AND (?2 IS NULL OR node=?2) ORDER BY node",
             )?;
             let nodes = query
-                .query_map([&req.app], |row| row.get::<_, String>(0))?
+                .query_map((&req.app, sender(req)), |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if !nodes.is_empty() {
                 status["gateway_incompatible_nodes"] = json!(nodes);
@@ -270,13 +276,25 @@ pub fn deliver(
     req: &Call,
     mut invoke: impl FnMut(&str, Value) -> Result<Value>,
 ) -> Result<Value> {
+    let local = !req.node.is_empty() && req.node == req.local_node;
     ensure!(
-        req.role == Role::Hub && req.phase == Phase::Apply,
-        "gateway delivery requires a hub"
+        (req.role == Role::Hub || local) && req.phase == Phase::Apply,
+        "gateway delivery requires the actual sender"
     );
     text(&req.node)?;
     let single = match req.capability.as_str() {
-        "telemetry.observe" => Some(measurement(req)?),
+        "telemetry.observe" => {
+            let row = measurement(req)?;
+            let marked_local =
+                row.metadata.as_ref().and_then(|m| m.source_ref.as_deref()) == Some("proxy:local");
+            // The original hub-only v1 contract had no origin metadata.
+            let legacy_hub = req.role == Role::Hub && row.metadata.is_none();
+            ensure!(
+                legacy_hub || marked_local == local,
+                "incorrect gateway origin"
+            );
+            Some(row)
+        }
         "telemetry.flush" => None,
         _ => anyhow::bail!("invalid gateway operation"),
     };

@@ -7,6 +7,7 @@ mod host;
 mod http;
 mod local;
 mod native;
+mod proxy;
 mod relay;
 mod worker;
 

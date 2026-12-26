@@ -9,7 +9,7 @@ pub fn manifest() -> Manifest {
         "name":{"type":"string","minLength":1,"maxLength":256},
         "app":{"type":"string","enum":["codex","agy"]},
         "account_id":{"type":"string","minLength":1},
-        "protocol":{"type":"string","enum":["native","responses","gemini"]},
+        "protocol":{"type":"string","enum":["native","responses","gemini","chat","anthropic"]},
         "model":{"type":"string","minLength":1},
         "base_url":{"type":"string","description":"留空使用官方地址，原生账号必须留空"},
         "balance_method":{"type":"string","enum":["none","credit_grants","deepseek"],

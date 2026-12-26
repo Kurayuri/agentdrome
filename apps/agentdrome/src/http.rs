@@ -3,6 +3,7 @@
 use crate::{
     host::App,
     local::{Controls, Principal, token},
+    proxy::{self, Proxy},
     relay, worker,
 };
 use agentdrome_contracts::{Fault, Outcome};
@@ -199,9 +200,13 @@ async fn local(
 }
 async fn cli(
     State(app): State<Arc<App>>,
+    Extension(proxy): Extension<Arc<Proxy>>,
     Extension(controls): Extension<Arc<Controls>>,
     Json(req): Json<Request>,
 ) -> Response {
+    if req.method == "proxy.lease" {
+        return reply(proxy.lease(&app, req.params).await);
+    }
     if req.method == "local" {
         return reply(controls.cli(app.core.store(), req.params));
     }
@@ -269,6 +274,11 @@ pub async fn serve(
             "/gateway/:id/*path",
             get(relay::forward).post(relay::forward),
         )
+        .route(
+            "/proxy/:app/*path",
+            get(proxy::forward).post(proxy::forward),
+        )
+        .layer(Extension(Arc::new(Proxy::new(port))))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .with_state(app.clone());
     let web = match web {

@@ -27,6 +27,7 @@ const BUNDLED: &[&str] = &[
     "display",
     "sync",
     "gateway",
+    "proxy",
     "importer",
 ];
 pub const LEDGER: &[&str] = &[
@@ -170,6 +171,18 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("providers", "account.import")
         .allow("accounts", "provider.references")
         .allow("gateway", "provider.resolve")
+        .allow("gateway", "proxy.resolve")
+        .group(&["proxy.configure", "proxy.status", "proxy.resolve"])
+        .target_owner("proxy.configure", "codex", "proxy")
+        .target_owner("proxy.configure", "agy", "proxy")
+        .application_group(&["gateway.local.responses"])
+        .application_group(&["gateway.local.gemini"])
+        .application_group(&["gateway.local.chat"])
+        .application_group(&["gateway.local.anthropic"])
+        .allow("proxy", "gateway.local.responses")
+        .allow("proxy", "gateway.local.gemini")
+        .allow("proxy", "gateway.local.chat")
+        .allow("proxy", "gateway.local.anthropic")
         .allow("usage", "runtime.transcripts")
         .application_group(&["usage.collect"])
         .review_binding("usage.collect", "telemetry.review")
