@@ -702,7 +702,9 @@ fn a_new_host_retires_old_boot_across_apps_and_closes_only_abandoned_attempts() 
 #[test]
 fn bounded_history_retains_inflight_attempts_and_exact_private_replay_receipts() {
     let (mut ctx, db) = setup();
-    let route = apply(&mut ctx, &db, config());
+    let mut input = config();
+    input["filters"] = filtering::install(&mut ctx);
+    let route = apply(&mut ctx, &db, input);
     let pending = dispatch(&route);
     invoke(&mut ctx, &pending, &db, 10).unwrap();
     let fresh = || {
@@ -738,9 +740,13 @@ fn bounded_history_retains_inflight_attempts_and_exact_private_replay_receipts()
         invoke(&mut ctx, &reused, &db, 268).unwrap()["decision"],
         "stop"
     );
-    let delayed = finish(&pending, "cancelled");
+    let mut delayed = finish(&pending, "denied");
+    delayed.input["filter_failure"] = json!("event");
     let ack = invoke(&mut ctx, &delayed, &db, 269).unwrap();
     assert_eq!(invoke(&mut ctx, &delayed, &db, 270).unwrap(), ack);
+    delayed.input["filter_failure"] = json!("request");
+    assert!(invoke(&mut ctx, &delayed, &db, 270).is_err());
+    assert!(invoke(&mut ctx, &finish(&pending, "denied"), &db, 270).is_err());
     assert_eq!(
         invoke(&mut ctx, &history, &db, 270).unwrap()["items"],
         json!([])
@@ -748,3 +754,5 @@ fn bounded_history_retains_inflight_attempts_and_exact_private_replay_receipts()
     let status = invoke(&mut ctx, &request("proxy.status", json!({})), &db, 271).unwrap();
     assert_eq!(status["candidates"][0]["failures"], 0);
 }
+
+mod filtering;

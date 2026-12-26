@@ -1,7 +1,7 @@
 //! Preview and pin every candidate. The generation also covers the selector,
 //! weights, order and retry consent. A committed candidate is always returned
 //! to the sender as a plain G03 route, never a second set of alternatives.
-use super::{Adapter, Host, Route, plan, string};
+use super::{Adapter, Host, Route, filters, plan, string};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +61,7 @@ fn same_scope(primary: &Route, other: &Route) -> bool {
         && primary.protocol == other.protocol
         && primary.model == other.model
         && primary.adapter == other.adapter
+        && primary.filters == other.filters
         && primary.generation == other.generation
         && other.routing.is_none()
 }
@@ -78,6 +79,7 @@ pub(super) fn prepare(ctx: &mut impl Host, app: &str, input: &Value) -> Result<R
     };
     ensure!(extras.len() <= 7, "最多添加七个备选供应商");
     let mut primary = plan(ctx, app, &id, Uuid::nil())?;
+    primary.filters = filters::prepare(ctx, &primary, input)?;
     if extras.is_empty() {
         ensure!(!allow_retry, "请先指定备选供应商");
         return Ok(primary);
@@ -88,7 +90,8 @@ pub(super) fn prepare(ctx: &mut impl Host, app: &str, input: &Value) -> Result<R
     for item in extras {
         let id = string(item, "provider_id")?;
         ensure!(ids.insert(id.clone()), "供应商不能重复");
-        let route = plan(ctx, app, &id, Uuid::nil())?;
+        let mut route = plan(ctx, app, &id, Uuid::nil())?;
+        route.filters.clone_from(&primary.filters);
         ensure!(
             same_scope(&primary, &route),
             "候选的应用、协议实现和完整模型必须一致"
@@ -133,6 +136,7 @@ impl Route {
     }
 
     pub fn verify(&self, ctx: &mut impl Host) -> Result<()> {
+        filters::verify(ctx, self)?;
         if let Some(r) = &self.routing {
             ensure!(
                 (1..=7).contains(&r.alternatives.len())
@@ -144,10 +148,12 @@ impl Route {
         }
         let mut ids = HashSet::new();
         for (route, weight) in self.members() {
+            let mut live = plan(ctx, &self.app, &route.provider_id, self.generation)?;
+            live.filters.clone_from(&self.filters);
             ensure!(
                 (1..=1000).contains(&weight)
                     && ids.insert(&route.provider_id)
-                    && plan(ctx, &self.app, &route.provider_id, self.generation)? == route.single(),
+                    && live == route.single(),
                 "路由绑定已改变"
             );
         }
