@@ -6,6 +6,7 @@ import { AgentName, Badge, DataState, Empty, Panel, Table, translate } from './u
 import { ProviderTools } from './ProviderTools'
 import { AccountTools } from './AccountTools'
 import { AssignmentPanel } from './AssignmentPanel'
+import { Callers } from './callers/Callers'
 
 export type Account = {
   id: string
@@ -398,6 +399,7 @@ export function Accounts() {
         </DataState>
       </Panel>
       <ProviderTools key={node.id} people={people} items={items} add={saveProvider && providerForm} />
+      <Callers items={items} />
     </>
   )
 }
