@@ -11,15 +11,15 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 
 pub(super) fn run(standalone: bool) -> Result<()> {
-    serve(
-        managed::capabilities(manifest(
-            "codex",
-            "codex",
-            "Codex",
-            "Responses 更新新会话的默认路由。原生账号仅配置 agentdrome launch codex 的独立 CLI，普通交互启动时指定所选模型。",
-        ).capability(diagnostics::align::capability()), standalone),
-        handle,
+    let manifest = manifest(
+        "codex",
+        "codex",
+        "Codex",
+        "Responses 更新新会话的默认路由。原生账号仅配置 agentdrome launch codex 的独立 CLI，普通交互启动时指定所选模型。",
     )
+    .capability(diagnostics::align::capability())
+    .capability(quota::proof::capability());
+    serve(managed::capabilities(manifest, standalone), handle)
 }
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
@@ -52,6 +52,9 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
         return agentdrome_agent_adapter::instances::batch(ctx, call, |scoped, home| {
             quota::inspect(scoped, Some(home))
         });
+    }
+    if call.capability == "account.verify_default" {
+        return quota::proof::verify(call);
     }
     if call.capability == "account.verify" {
         return agentdrome_agent_adapter::login::verify(
