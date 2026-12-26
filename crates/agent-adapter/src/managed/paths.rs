@@ -50,6 +50,16 @@ pub(crate) fn state(data: &Path) -> Result<PathBuf> {
     let id: Uuid = serde_json::from_slice(&read_owned(&root.join(CURRENT), 128)?)?;
     let current = root.join(id.to_string());
     directory(&current, data)?;
+    // Legacy flat layouts can have no index yet. A published generation
+    // always has one, even after removing its final instance. Never export
+    // a partial restore as an intentional deletion of all named instances.
+    ensure!(
+        current
+            .join(crate::instances::INDEX)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file()),
+        "受管实例清单缺失或无效，请核对完整备份"
+    );
     Ok(current)
 }
 
@@ -136,11 +146,17 @@ pub(super) fn anchor(ctx: &Context, app: &str) -> Result<(String, usize)> {
     }
     let mut dirs = Vec::new();
     let owner = root.symlink_metadata()?.uid();
-    let identity = |path: &Path| -> Result<(PathBuf, u64, u64)> {
+    let identity = |path: &Path, profile: bool| -> Result<(PathBuf, u64, u64)> {
         let md = path.symlink_metadata()?;
         ensure!(
             md.is_dir() && md.uid() == owner && path.canonicalize()? == path,
             "请先核对受管目录归属和符号链接"
+        );
+        // Launch requires a private top-level home. Recheck it on every
+        // export, including readback. The client owns its nested directories.
+        ensure!(
+            !profile || md.mode() & 0o077 == 0,
+            "受管客户端目录必须仅允许当前用户访问"
         );
         Ok((path.to_owned(), md.dev(), md.ino()))
     };
@@ -149,15 +165,15 @@ pub(super) fn anchor(ctx: &Context, app: &str) -> Result<(String, usize)> {
         let item = item?;
         if transcripts::profile(&item.file_name().to_string_lossy(), app) {
             let path = item.path();
-            dirs.push(identity(&path)?);
+            dirs.push(identity(&path, true)?);
             count += 1;
             let nested = path.join(".gemini");
             if app == "agy" && exists(&nested)? {
-                dirs.push(identity(&nested)?);
+                dirs.push(identity(&nested, false)?);
             }
         }
     }
-    dirs.push(identity(&root)?);
+    dirs.push(identity(&root, false)?);
     dirs.sort();
     let hash = Sha256::digest(serde_json::to_vec(&dirs)?);
     Ok((format!("roots-{hash:x}"), count))
@@ -182,6 +198,7 @@ mod tests {
         assert_eq!(state(data).unwrap(), data);
         publish(data, |dir| {
             fs::write(dir.join("active.json"), "next")?;
+            fs::write(dir.join(crate::instances::INDEX), "[]")?;
             Ok(())
         })
         .unwrap();
@@ -206,7 +223,7 @@ mod tests {
         let ctx = Context::for_test(temp.path());
         let managed = temp.path().join(format!("account-{}", "a".repeat(64)));
         let other = temp.path().join("original");
-        fs::create_dir(&managed).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&managed).unwrap();
         let original = anchor(&ctx, "codex").unwrap();
         assert_eq!(original.1, 1);
         fs::write(managed.join("client"), "unchanged target").unwrap();
@@ -215,7 +232,7 @@ mod tests {
         symlink(&other, &managed).unwrap();
         assert!(anchor(&ctx, "codex").is_err());
         fs::remove_file(&managed).unwrap();
-        fs::create_dir(&managed).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&managed).unwrap();
         assert_ne!(anchor(&ctx, "codex").unwrap(), original);
         let journal = staging(temp.path()).unwrap();
         symlink(other.join("client"), journal.join("pages.jsonl")).unwrap();
