@@ -14,8 +14,8 @@ use tempfile::{NamedTempFile, TempPath};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Version {
-    hash: String,
-    manifest: Manifest,
+    pub(super) hash: String,
+    pub(super) manifest: Manifest,
 }
 
 pub(super) struct Candidate {

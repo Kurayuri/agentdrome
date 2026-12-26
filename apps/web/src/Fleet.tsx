@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, Clock3, RefreshCw } from 'lucide-react'
 import { appName, roleName, type Host } from './contracts'
 import { useDashboard } from './dashboard'
+import { ServiceHealth, ServiceHistory, serviceFor, type Service } from './FleetService'
 import { Badge, Modal, Notice, Panel, Pending, Table, time, translate } from './ui'
 import './fleet.css'
 
@@ -36,6 +37,7 @@ interface Row {
     partial: boolean
     host_version?: string | null
     public_targets?: number | null
+    service?: Service | null
   } | null
   comparison?: Comparison | null
 }
@@ -51,6 +53,37 @@ export function useFleet() {
     queryKey: ['fleet', local.id],
     queryFn: ({ signal }) => api.fleet<Report>(signal),
   })
+}
+
+function observed(row?: Row) {
+  return row?.mode === 'live' || row?.mode === 'historical' ? row.observation : undefined
+}
+
+// A single-device installation does not use the fleet overview. Keep its
+// service status next to the device facts without repeating the node table.
+export function LocalService() {
+  const { local } = useDashboard()
+  const query = useFleet()
+  const row = query.data?.nodes.find((item) => item.node.id === local.id)
+  const observation = observed(row)
+  const live = local.online && row?.mode === 'live' && row.node.online && !query.error && !!observation
+  const service = serviceFor(local.id, observation?.service)
+  if (query.isPending) return <Pending />
+  return (
+    <div className="fleet-local">
+      <div className="stack">
+        <strong>{live ? '本机服务' : observation ? '历史服务状态' : '本机服务状态未知'}</strong>
+        <ServiceHealth service={service} live={live} />
+        {observation && <small>观测于 {time(observation.at)}</small>}
+      </div>
+      {service && observation && (
+        <div className="stack">
+          <ServiceHistory host={local} service={service} live={live} at={observation.at} />
+        </div>
+      )}
+      {query.error && <Notice>无法刷新本机服务状态。{query.error.message}</Notice>}
+    </div>
+  )
 }
 
 function subject(entry: Entry) {
@@ -137,10 +170,11 @@ function Differences({ row, live }: { row: Row; live: boolean }) {
 export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
   const { local, nodes, switchTo } = useDashboard()
   const rows = query.data?.nodes ?? []
-  const apps = [...new Set(rows.flatMap((row) => row.observation?.entries.map((item) => item.app) ?? []))]
+  const apps = [...new Set(rows.flatMap((row) => observed(row)?.entries.map((item) => item.app) ?? []))]
   const label = query.isFetching ? '正在核实' : '最近检查 ' + time(query.data?.at)
   return (
     <Panel
+      className="fleet-panel"
       title="节点运行状态"
       extra={
         <small className="flex items-center gap-2">
@@ -156,9 +190,10 @@ export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
         <Table columns={['节点', '服务连接', '最近观测', ...apps.map(appName), '操作']}>
           {nodes.map((host) => {
             const row = rows.find((item) => item.node.id === host.id)
-            const observation = row?.observation
+            const observation = observed(row)
+            const service = serviceFor(host.id, observation?.service)
             const online = host.online && (row?.node.online ?? true)
-            const live = online && !query.error && row?.mode === 'live'
+            const live = online && !query.error && row?.mode === 'live' && !!observation
             const mode = live
               ? '实时'
               : observation
@@ -177,12 +212,13 @@ export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
                     <small>
                       {roleName(host.role)} · <span className="mono">{host.id.slice(0, 12)}</span>
                     </small>
-                    {row && <Differences row={row} live={live} />}
+                    {row && observation && <Differences row={row} live={live} />}
                   </span>
                 </td>
                 <td>
                   <span className="stack">
                     <Badge status={online ? 'online' : 'offline'} />
+                    {observation && <ServiceHealth service={service} live={live} />}
                     {observation && (
                       <small className="wrap">
                         {live ? '宿主' : '历史宿主'}
@@ -210,16 +246,21 @@ export function FleetPanel({ query }: { query: ReturnType<typeof useFleet> }) {
                   </td>
                 ))}
                 <td>
-                  <button
-                    className="link"
-                    disabled={!live || (host.id !== local.id && local.role !== 'hub')}
-                    onClick={() => {
-                      switchTo(host)
-                      location.hash = 'agents'
-                    }}
-                  >
-                    进入实例 <ArrowUpRight size={14} />
-                  </button>
+                  <div className="stack items-start">
+                    <button
+                      className="link"
+                      disabled={!live || (host.id !== local.id && local.role !== 'hub')}
+                      onClick={() => {
+                        switchTo(host)
+                        location.hash = 'agents'
+                      }}
+                    >
+                      进入实例 <ArrowUpRight size={14} />
+                    </button>
+                    {service && observation && (
+                      <ServiceHistory host={host} service={service} live={live} at={observation.at} />
+                    )}
+                  </div>
                 </td>
               </tr>
             )

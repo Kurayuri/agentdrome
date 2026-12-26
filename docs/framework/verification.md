@@ -33,6 +33,9 @@
 | `tests/framework/callers.py`、`plugins/callers/src/tests.rs` | 本机调用方的供应商版本、撤权、预算、并发、重复尝试、重启与审计 |
 | `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
 | `tests/framework/managed_usage.py` | 默认目录与独立账号、Gemini 供应商目录的会话合并、重复日志、增量游标及适配器恢复 |
+| `tests/framework/node_rollout.py` | [本机分批升级](node-rollout.md)、用户服务故障重试、预览失效、恢复后回退和批次记录 |
+| `tests/framework/node_recovery.py` | [停机加密备份和恢复](node-recovery.md)、一致快照、旧会话清理和损坏状态拒绝 |
+| `tests/framework/fleet_service.py` | [服务健康和升级记录](node-health.md)、中心权限、离线快照、旧版和损坏记录 |
 | `tests/framework/account_transfer.py` | [本机账号库交接](account-transfer.md)、独立密钥、旧表单失效、撤权、分页中断、读回异常和反向回退 |
 | `tests/framework/identity_import.py` | Auth Hub 和 Cockpit 摘要快照、过滤、待补录状态、已删除身份、拒绝详情与视图 |
 | `tests/framework/network.py` | 一中心双节点的授权、确认与账本隔离，真宿主双向 TLS、离线写入和补传、撤权、合成流响应和账本恢复 |
@@ -89,11 +92,14 @@ export AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.1.1-x86_64-unknown-linux-gnu/
 python3 -B tests/framework/stress/collector.py --bin "$PWD/target/debug/agentdrome"
 python3 -B tests/framework/stress/retention.py --bin "$PWD/target/debug/agentdrome"
 python3 -B tests/framework/stress/upgrade.py --bin "$PWD/target/debug/agentdrome"
+python3 -B tests/framework/stress/recovery.py --bin "$PWD/target/debug/agentdrome" \
+  --old-bin "$PWD/dist/agentdrome-0.1.0-x86_64-unknown-linux-gnu/agentdrome"
 ```
 
 - `collector.py` 对 40,001 条记录分段预演、重启、独立复核，再做两次重扫，确认请求数和费用不变。
 - `retention.py` 先确认 50,001 条超限会整体拒绝，再按两天分别压缩并重启，核对汇总不变、明细清空和快照版本。
 - `upgrade.py` 让两台旧节点离线积压，先升级中心，再逐台升级节点。逐行核对旧批次、金额和配额，检查新记录的 v2 元数据和报价，最终中心应有 8 条请求。
+- `recovery.py` 给每个版本的中心和节点建立临时目录、配对和私有数据。用新版加密备份，在隔离目录分别用原版和新版打开恢复结果。没有第二个旧版时可省略 `--old-bin`。
 
 ## 上线前仍需核对
 

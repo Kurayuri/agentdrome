@@ -1,0 +1,332 @@
+"""Single-node rollouts with disposable homes, a fake user manager and real hosts."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+from support import BIN, Host, port, until
+
+
+SYSTEMCTL = """#!/usr/bin/python3
+import json, os, socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.connect(os.environ["HOME"] + "/control")
+    sock.sendall(json.dumps(sys.argv[1:]).encode() + b"\\n")
+    code, output = json.loads(sock.makefile().readline())
+    print(output, end="")
+    sys.exit(code)
+"""
+
+
+class Request(socketserver.StreamRequestHandler):
+    def handle(self):
+        args = json.loads(self.rfile.readline())
+        result = self.server.manager.call(args)
+        self.wfile.write(json.dumps(result).encode() + b"\n")
+
+
+class Manager:
+    """Own and reap every process. No real systemd calls, including cleanup."""
+    def __init__(self, host, unit):
+        self.host = host
+        self.unit = unit
+        self.service = None
+        self.enabled = True
+        self.fail = None
+        self.calls = []
+        self.override = ""
+        self.server = socketserver.UnixStreamServer(str(host.root / "control"), Request)
+        self.server.manager = self
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        self.stop()
+
+    def stop(self):
+        if self.service:
+            self.service.terminate()
+            self.service.wait(timeout=10)
+            self.service = None
+
+    def call(self, args):
+        assert args[:2] == ["--user", "--no-pager"]
+        op = args[2]
+        assert op == "daemon-reload" or args[3] == self.unit.name
+        self.calls.append(op)
+        if op == self.fail:
+            return 1, ""
+        if op == "show":
+            running = self.service and self.service.poll() is None
+            return 0, (
+                f"LoadState=loaded\nFragmentPath={self.unit}\nDropInPaths={self.override}\n"
+                "NeedDaemonReload=no\n"
+                f"ActiveState={'active' if running else 'inactive'}\n"
+                f"SubState={'running' if running else 'dead'}\n"
+                f"MainPID={self.service.pid if running else 0}\n"
+                f"UnitFileState={'enabled' if self.enabled else 'disabled'}\n"
+            )
+        if op == "start":
+            assert not self.service
+            command = self.unit.read_text().split("ExecStart=:", 1)[1].splitlines()[0]
+            args = shlex.split(command.replace("%%", "%"))
+            assert Path(args[0]).is_relative_to(self.host.root.parent)
+            with (self.host.root / "service.log").open("wb") as log:
+                self.service = subprocess.Popen(
+                    args, env=self.host.env, cwd=self.host.root, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=log)
+        elif op == "stop":
+            self.stop()
+        elif op in ("enable", "disable"):
+            self.enabled = op == "enable"
+        else:
+            assert op == "daemon-reload"
+        return 0, ""
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def manifest(folder):
+    sums = folder / "SHA256SUMS"
+    sums.write_text("".join(
+        f"{digest(file)}  {file.relative_to(folder)}\n"
+        for file in sorted(folder.rglob("*")) if file.is_file() and file != sums))
+    return digest(sums)
+
+
+def packages(root, plugins):
+    old = root / "old release %h"
+    new = root / "new release %h"
+    (old / "web").mkdir(parents=True)
+    (old / "web/index.html").write_text("old")
+    # Exercise the actual host and its normal discovery protocol. Avoid
+    # rehashing gigabytes of debug symbols and launching native clients.
+    strip = shutil.which("strip", path="/usr/bin:/bin")
+    if strip:
+        subprocess.run([strip, "-o", old / "agentdrome", BIN], check=True,
+                       env={"HOME": str(root), "PATH": "/usr/bin:/bin"})
+    else:
+        shutil.copyfile(BIN, old / "agentdrome")
+    (old / "agentdrome").chmod(0o700)
+    for plugin in plugins:
+        if plugin["builtin"]:
+            description = plugin["manifest"]
+            result = json.dumps({"jsonrpc": "2.0", "id": 1, "result": description})
+            tool = old / ("agentdrome-" + description["id"])
+            tool.write_text("#!/bin/sh\nread -r frame\ncat <<'DONE'\n" + result + "\nDONE\n")
+            tool.chmod(0o700)
+    shutil.copytree(old, new)
+    (new / "web/index.html").write_text("new")
+    return old, new, manifest(old), manifest(new)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux user services only")
+class NodeRollout(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        h = self.host = Host(root, "node", "hub")
+        h.pair(Host(root, "peer", "node"))
+        snapshot = h.json("capabilities")
+        self.version = snapshot["host_version"]
+        self.enabled = next(p["manifest"]["id"] for p in snapshot["plugins"]
+                            if p["builtin"] and p["enabled"])
+        self.old, self.new, self.before, self.after = packages(root, snapshot["plugins"])
+        tools = h.root / "tools"
+        tools.mkdir()
+        (tools / "systemctl").write_text(SYSTEMCTL)
+        (tools / "systemctl").chmod(0o700)
+        h.env.update(PATH=str(tools), XDG_CONFIG_HOME=str(h.root / "config"))
+        # Only these standard helpers are needed by the manifest doubles.
+        (tools / "cat").symlink_to("/bin/cat")
+        self.port = port()
+        self.peer = port()
+        while self.peer == self.port:
+            self.peer = port()
+        args = ("service", "install", "--port", str(self.port), "--peer-listen",
+                f"127.0.0.1:{self.peer}", "--web-dir", str(self.old / "web"))
+        h.command[0] = str(self.old / "agentdrome")
+        self.unit = Path(h.json(*args)["path"])
+        self.manager = Manager(h, self.unit)
+        self.addCleanup(self.manager.close)
+        h.json(*args, "--apply")
+        h.command[0] = str(BIN)
+        self.unit_text = self.unit.read_text()
+        h.json("service", "start", "--apply")
+        def ready():
+            if self.manager.service.poll() is not None:
+                self.fail((h.root / "service.log").read_text()[:300])
+            return (h.home / "endpoint.json").is_file()
+        until(ready, "initial service")
+        self.target = ("--node-id", h.id, "--batch", "pilot-1")
+        self.switch = ("rollout", "switch", *self.target, "--release", str(self.new),
+                       "--sha256", self.after, "--version", self.version)
+        self.resume = ("rollout", "resume", *self.target)
+        self.rollback = ("rollout", "rollback", *self.target, "--sha256", self.before)
+        self.record = h.home / "rollouts.json"
+
+    def preview(self, *args):
+        result = self.host.json(*args)
+        self.assertEqual(result["status"], "preview")
+        return result["result"]["plan_sha256"]
+
+    def apply(self, *args):
+        digest = self.preview(*args)
+        return self.host.json(*args, "--apply", "--expect", digest)["result"]
+
+    def test_untrusted_release_or_changed_service_never_stops(self):
+        h = self.host
+        h.run("--node", h.id, *self.switch, fail=True)
+        h.run(*self.switch[:3], "another", *self.switch[4:], fail=True)
+        wrong = (*self.switch[:3], "30000000-0000-4000-8000-000000000000", *self.switch[4:])
+        h.run(*wrong, "--apply", "--expect", self.preview(*wrong), fail=True)
+        h.run(*self.switch[:-3], "0" * 64, *self.switch[-2:], fail=True)
+        lower = (*self.switch[:-1], "0.0.1")
+        h.run(*lower, "--apply", "--expect", self.preview(*lower), fail=True)
+        self.manager.override = "/not-managed.conf"
+        h.run(*self.switch, fail=True)
+        self.manager.override = ""
+        endpoint = h.home / "endpoint.json"
+        saved = h.root / "held-endpoint"
+        endpoint.rename(saved)
+        digest = self.preview(*self.switch)
+        self.assertFalse(endpoint.exists())
+        saved.rename(endpoint)
+        stale = (*self.switch[:5], "pilot-2", *self.switch[6:])
+        h.run(*stale, "--apply", "--expect", digest, fail=True)
+        self.record.symlink_to(h.home / "host.sqlite3")
+        h.run(*self.switch, "--apply", "--expect", digest, fail=True)
+        self.record.unlink()
+        plugin = self.new / ("agentdrome-" + self.enabled)
+        plugin.rename(h.root / "missing")
+        incomplete = (*self.switch[:-3], manifest(self.new), *self.switch[-2:])
+        h.run(*incomplete, "--apply", "--expect", self.preview(*incomplete), fail=True)
+        (h.root / "missing").rename(plugin)
+        self.assertEqual(manifest(self.new), self.after)
+        marker = h.root / "unexpected"
+        (self.new / "agentdrome").write_text(f"#!/bin/sh\n: > '{marker}'\n")
+        h.run(*self.switch, "--apply", "--expect", digest, fail=True)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.record.exists())
+        self.assertNotIn("stop", self.manager.calls)
+        self.assertTrue(self.manager.enabled)
+        self.assertEqual(self.unit_text, self.unit.read_text())
+
+    def test_failed_reload_can_resume_without_double_writes(self):
+        h = self.host
+        self.assertEqual(self.apply(*self.switch)["stage"], "stopped")
+        self.assertIsNone(self.manager.service)
+        self.assertFalse(self.manager.enabled)
+        h.run("service", "start", "--apply", fail=True)
+        h.run("capabilities", fail=True)
+        alias = h.root.parent / "alias"
+        alias.symlink_to(h.root)
+        h.command[2] = str(alias / "state")
+        h.run("capabilities", fail=True)
+        h.command[2] = str(h.root.parent / "peer/state")
+        self.assertNotEqual(h.json("capabilities")["node"]["id"], h.id)
+        h.command[2] = str(h.home)
+        self.assertFalse((h.home / "endpoint.json").exists())
+        h.run("rollout", "resume", "--node-id", h.id, "--batch", "other", fail=True)
+        with (h.home / "host.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            h.run(*self.resume, fail=True)
+        plan = self.preview(*self.resume)
+        self.manager.fail = "daemon-reload"
+        h.run(*self.resume, "--apply", "--expect", plan, fail=True)
+        self.assertEqual(self.unit_text, self.unit.read_text())
+        self.assertEqual(h.json("rollout", "status")["history"][-1]["status"], "failed")
+        self.assertIsNone(self.manager.service)
+        self.manager.fail = None
+        result = self.apply(*self.resume)
+        self.assertEqual(result["status"], "applied")
+        self.assertTrue(self.manager.enabled)
+        self.assertIn(f"serve --port {self.port} --peer-listen 127.0.0.1:{self.peer}", self.unit.read_text())
+        self.assertIn('new release %%h/web"', self.unit.read_text())
+        self.assertEqual(h.json("capabilities")["node"]["id"], h.id)
+        self.assertEqual(self.manager.calls.count("start"), 2)
+        self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(str(h.root.parent), self.record.read_text())
+        self.assertEqual(json.loads(self.record.read_text()), [result])
+
+    def test_version_mismatch_never_launches_candidate_and_preserves_disabled_startup(self):
+        h = self.host
+        self.manager.enabled = False
+        self.apply(*self.switch[:-1], "999.0.0")
+        h.run(*self.resume, "--apply", "--expect", self.preview(*self.resume), fail=True)
+        self.assertEqual(self.manager.calls.count("start"), 1)
+        self.assertEqual(self.unit_text, self.unit.read_text())
+        self.apply(*self.rollback)
+        self.assertEqual(self.apply(*self.resume)["status"], "rolled_back")
+        self.assertFalse(self.manager.enabled)
+
+    def test_interrupted_stop_can_be_cancelled_without_switching(self):
+        h = self.host
+        self.manager.fail = "stop"
+        h.run(*self.switch, "--apply", "--expect", self.preview(*self.switch), fail=True)
+        self.assertTrue(self.manager.enabled)
+        self.assertEqual(h.json("rollout", "status")["history"][-1]["status"], "failed")
+        self.manager.fail = None
+        self.apply(*self.rollback)
+        self.assertEqual(self.apply(*self.resume)["status"], "rolled_back")
+        self.assertEqual(self.unit_text, self.unit.read_text())
+        self.assertTrue(self.manager.enabled)
+
+    def test_rollback_requires_verified_old_data_and_preserves_newer_writes(self):
+        h = self.host
+        archive, key = str(h.root / "cold.archive"), str(h.root / "backup.key")
+        self.apply(*self.switch)
+        self.apply("recovery", "backup", archive, "--key-file", key, "--create-key")
+        self.assertEqual(self.apply(*self.resume)["status"], "applied")
+        latest = h.home / "data/after-upgrade"
+        latest.write_text("preserve this offline")
+        self.assertEqual(self.apply(*self.rollback)["stage"], "restoring")
+        h.run(*self.resume, fail=True)
+        self.assertIsNone(self.manager.service)
+        self.assertIn("new release", self.unit.read_text())
+        sealed = h.root / "sealed"
+        h.home.rename(sealed)
+        self.assertEqual(h.json("rollout", "status")["history"][-1]["stage"], "restoring")
+        self.assertFalse(h.home.exists())
+        h.command[2] = str(sealed)
+        self.apply("recovery", "restore", archive, "--key-file", key, "--to", str(h.home))
+        h.command[2] = str(h.home)
+        h.run(*self.resume, fail=True)
+        wrong = h.root / "wrong.key"
+        wrong.write_bytes(bytes(32))
+        h.run(*self.resume, "--key-file", str(wrong), fail=True)
+        data = h.home / "data/drift"
+        data.write_text("post-restore")
+        h.run(*self.resume, "--key-file", key, fail=True)
+        data.unlink()
+        self.assertEqual(self.apply(*self.resume, "--key-file", key)["status"], "rolled_back")
+        self.assertEqual(self.unit_text, self.unit.read_text())
+        self.assertTrue(self.manager.enabled)
+        self.assertEqual(h.json("capabilities")["node"]["id"], h.id)
+        self.assertEqual((sealed / "data/after-upgrade").read_text(), "preserve this offline")
+        self.assertEqual([r["status"] for r in json.loads(self.record.read_text())],
+                         ["applied", "rolled_back"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { actionKey, findAction, roleName, type Action } from './contracts'
-import { FleetPanel, useFleet } from './Fleet'
+import { FleetPanel, LocalService, useFleet } from './Fleet'
 import { useAudit, useDashboard, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Notice, Panel, Table, time, translate } from './ui'
 
@@ -429,6 +429,7 @@ export function Nodes() {
             </dd>
           </div>
         </dl>
+        {node.id === local.id && nodes.length === 1 && <LocalService />}
       </Panel>
       <Panel
         title="节点列表"

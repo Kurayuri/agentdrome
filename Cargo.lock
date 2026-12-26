@@ -18,6 +18,10 @@ dependencies = [
  "clap",
  "futures-util",
  "reqwest",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -26,6 +30,7 @@ dependencies = [
  "tokio",
  "tower-http",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -309,6 +314,21 @@ dependencies = [
  "sha2",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "agentdrome-reader"
+version = "0.2.0"
+dependencies = [
+ "agentdrome-plugin-sdk",
+ "anyhow",
+ "chrono",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]
