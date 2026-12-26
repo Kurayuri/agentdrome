@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useRead } from '../dashboard'
 import { DataState, Empty, Panel, number } from '../ui'
 import { Chart } from './Chart'
-import { knownCost, measured, tokens, usd, type Bucket, type Report, type Totals } from './data'
+import { costSummary, hasPrice, measured, tokens, usd, type Bucket, type Report, type Totals } from './data'
 import { day, intersection, stamp, type Scope } from './dates'
 import type { Drill } from './Requests'
 
@@ -10,13 +10,15 @@ const metrics = { requests: '请求数', tokens: '已知 Token', cost: '已知�
 type Metric = keyof typeof metrics
 function value(t: Totals, m: Metric) {
   if (m === 'tokens') return measured(t) ? tokens(t) : null
-  if (m === 'cost') return t.requests && t.unknown_requests === t.requests ? null : Number(t.cost_usd)
+  if (m === 'cost') return hasPrice(t) ? Number(t.cost_usd) : null
   return t.requests
 }
 function describe({ total, performance }: Bucket, metric: Metric) {
   const groups = performance?.prompt_model_groups
   const label = metric === 'requests' && groups ? '计量总数' : metrics[metric]
-  const text = metric === 'cost' ? knownCost(total) : number(value(total, metric) ?? undefined) + ' ' + label
+  const text = metric === 'cost'
+    ? costSummary(total, usd(total.cost_usd))
+    : number(value(total, metric) ?? undefined) + ' ' + label
   return groups ? text + ' · 含 ' + number(groups) + ' 条提示词 × 模型汇总' : text
 }
 const grains = { hour: '小时', day: '日', week: '周', month: '月' }
@@ -37,7 +39,8 @@ function Calendar({ scope, metric, drill, input }: { input: Scope } & Props) {
   const history = useRead<Report>('analysis.usage', { ...input, granularity: 'day' })
   const range = (scope.to - scope.from) / day
   const days = history.data?.trend ?? []
-  const max = Math.max(0, ...days.map((d) => value(d.total, metric) ?? 0))
+  const samples = days.map((d) => value(d.total, metric)).filter((n) => n != null)
+  const max = samples.length ? Math.max(...samples) : null
   const index = new Map(days.map((d) => [d.from, d]))
   const weekday = (new Date((scope.from + scope.utc_offset_minutes * 60) * 1000).getUTCDay() + 6) % 7
   return (
@@ -89,7 +92,7 @@ function Calendar({ scope, metric, drill, input }: { input: Scope } & Props) {
             未知
           </>
         )}
-        <span>最高 {formatMaximum(max, metric)}</span>
+        <span>最高 {max == null ? '—' : formatMaximum(max, metric)}</span>
       </div>
     </DataState>
   )

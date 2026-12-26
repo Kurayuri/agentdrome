@@ -7,7 +7,7 @@ import { QueryInfo } from './Scope'
 import { PerformanceSummary, Rankings, Summary } from './Rankings'
 import { DisplaySettings } from './DisplaySettings'
 import { projections, type useDisplay } from './display'
-import { usd } from './data'
+import { costSummary, usd } from './data'
 import { Requests, type Drill } from './Requests'
 import { Trend } from './Trend'
 import type { Scope } from './dates'
@@ -126,7 +126,7 @@ export function UsageReport({
             {!exact && !!data?.hidden_count && (
               <span>
                 已隐藏 {number(data.hidden_count)} 组，包含 {number(data.hidden_total?.requests)} 次请求 ·{' '}
-                {usd(data.hidden_total?.cost_usd)}
+                {data.hidden_total ? costSummary(data.hidden_total, usd(data.hidden_total.cost_usd)) : '—'}
               </span>
             )}
           </div>

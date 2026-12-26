@@ -4,6 +4,8 @@ import { useDashboard } from '../dashboard'
 import { Modal, Table, number } from '../ui'
 import {
   hitRate,
+  hasPrice,
+  knownAmount,
   knownCost,
   measured,
   percent,
@@ -63,8 +65,8 @@ export function Summary({
       </div>
       <div>
         <dt>已知费用</dt>
-        <dd title={data.cost_usd}>{knownCost(data)}</dd>
-        {data.unknown_requests < data.requests && (
+        <dd title={knownAmount(data)}>{knownCost(data)}</dd>
+        {hasPrice(data) && (
           <small>
             记录 {usd(data.recorded_usd)} · 估算 {usd(data.estimated_usd)}
           </small>
@@ -191,7 +193,7 @@ export function Rankings({
   const columns = performance
     ? ['分组', '明细请求', '端到端', '首 Token', '后续 Token 间隔', '失败率', '下钻']
     : ['分组', '已知费用', '费用未知', countLabel, '已知 Token', '缓存读取占比', '下钻']
-  const max = Math.max(...rows.map((r) => Number(r.total.cost_usd)))
+  const max = Math.max(0, ...rows.filter((r) => hasPrice(r.total)).map((r) => Number(r.total.cost_usd)))
   return (
     <Table columns={columns}>
       {rows.map((row, i) => {
@@ -224,8 +226,8 @@ export function Rankings({
               : [
                   <td key="cost">
                     <div className="stack">
-                      <strong title={total.cost_usd}>{knownCost(total)}</strong>
-                      {max > 0 && total.unknown_requests < total.requests && (
+                      <strong title={knownAmount(total)}>{knownCost(total)}</strong>
+                      {max > 0 && hasPrice(total) && (
                         <meter
                           aria-label={label + ' 本页费用对比'}
                           max={max}
