@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, cleanup, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import {
@@ -12,7 +13,7 @@ import {
 } from '../src/projects/combinations'
 import { referenceBundle } from '../src/projects/exchange'
 import { TextDiff } from '../src/projects/Diff'
-import { servers, templates } from '../src/projects/Inventory'
+import { servers, templates, Templates } from '../src/projects/Inventory'
 import { operation, type Item } from '../src/projects/controller'
 import type { Dashboard } from '../src/dashboard'
 
@@ -185,7 +186,15 @@ it('limits automatic queries to the expected local built-in', () => {
 it('discards bodies, unknown payloads and secret values from list projections', () => {
   expect(JSON.stringify(servers({ servers: [{ ...server, token: 'private' }] }))).not.toContain('private')
   expect(JSON.stringify(templates({ items: [{ ...entry, content: 'private' }] }))).not.toContain('private')
-  expect(templates({ status: 'recovery_required', items: [] }).recovery).toBe(true)
+  const pending = { app: 'agy', id: 'review' }
+  expect(
+    templates({ status: 'recovery_required', items: [], pending: { ...pending, temporary: 'private' } })
+      .recovery,
+  ).toEqual(pending)
+  expect(() => templates({ status: 'recovery_required', items: [] })).toThrow()
+  expect(() =>
+    templates({ status: 'recovery_required', items: [], pending: { ...pending, app: 'unknown' } }),
+  ).toThrow()
 })
 
 it('round trips selected public references only', () => {
@@ -207,4 +216,47 @@ it.each([
   [],
 ])('refuses unknown, ambiguous or incomplete public items', (...items) => {
   expect(() => referenceBundle({ ...bundle, items }, 'codex')).toThrow()
+})
+
+function inventory(app: string, result: object) {
+  const catalog = {
+    app,
+    node: 'local',
+    read: () => ({}),
+    write: () => ({}),
+    open: () => {},
+    inspect: async () => result,
+  } as unknown as import('../src/projects/controller').Catalog
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Templates catalog={catalog} />
+    </QueryClientProvider>,
+  )
+}
+
+it('directs recovery to the application that started publishing', async () => {
+  const interrupted = { status: 'recovery_required', items: [], pending: { app: 'agy', id: 'guide' } }
+  const first = inventory('codex', interrupted)
+  await screen.findByText(/Antigravity 的 guide 发布未完成/)
+  expect(screen.queryByText('核对发布状态')).toBeNull()
+  first.unmount()
+  inventory('agy', interrupted)
+  await screen.findByText('核对发布状态')
+})
+
+it('can release a disabled undo record even if the other application still uses the template', async () => {
+  inventory('codex', {
+    items: [
+      {
+        ...entry,
+        status: 'unavailable',
+        enabled_apps: ['agy'],
+        enabled: false,
+        rollback: { receipt: 'receipt' },
+      },
+    ],
+  })
+  await screen.findByText('解除旧目录回退记录')
+  expect(screen.queryByText('回退')).toBeNull()
+  expect(screen.queryByText('卸载')).toBeNull()
 })
