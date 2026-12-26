@@ -1,0 +1,32 @@
+.simulation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  padding: 10px var(--report-gutter) 20px;
+}
+.simulation-fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.simulation .field {
+  min-width: 0;
+  margin: 0;
+}
+.simulation .field input {
+  width: 100%;
+  min-width: 0;
+  max-width: 180px;
+}
+.simulation .field textarea {
+  font-family: ui-monospace, monospace;
+  resize: vertical;
+  width: 100%;
+}
+.simulation .field small {
+  color: var(--muted);
+}
+.simulation-details .report-select select {
+  max-width: 100%;
+}

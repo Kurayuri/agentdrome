@@ -19,6 +19,7 @@ import { verifyQuota } from './quota-browser.mjs'
 import { verifyCallers } from './callers-browser.mjs'
 import { verifyAccountTransfer } from './account-transfer-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
+import { verifySimulation } from './simulation-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
 import { seedFleetHistory, verifyFleetHistory } from './fleet-browser.mjs'
 import { verifyReader } from './reader/browser.mjs'
@@ -671,6 +672,8 @@ async function verify() {
   await verifyReader({ page, hub, button, modal, nav, capture })
   checkpoint('Apply one inherited template, check MCP ownership and restore the original files')
   await verifyProjects({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
+  checkpoint('Compare offline routing choices, quotas and costs against the CLI')
+  await verifySimulation({ page, hub, nav, button, capture, verifyMobileTables })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
   console.log('Passed. Screenshots in target/verification/web-*.png')
 }

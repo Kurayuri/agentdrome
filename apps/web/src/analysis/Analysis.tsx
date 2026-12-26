@@ -9,13 +9,17 @@ import { reviewed, views } from './views'
 import { Extension } from './View'
 import { UsageReport } from './UsageReport'
 import { QuotaReport } from './QuotaReport'
+import { available } from './simulation/comparison'
+import { Simulation } from './simulation/Simulation'
 import './analysis.css'
 
 export default function Analysis() {
+  const ctx = useDashboard()
+  const simulation = available(ctx, 'codex') || available(ctx, 'agy')
   const {
     actions,
     snapshot: { node },
-  } = useDashboard()
+  } = ctx
   const options = views(actions)
   const prefs = useDisplay(node.id)
   const supportsRules = !!findAction(actions, 'analysis.usage')?.capability.input_schema.properties?.display
@@ -23,8 +27,16 @@ export default function Analysis() {
   const [usage, changeUsage] = useState<Scope>(() => ({ ...lastMonth() }))
   const [quota, changeQuota] = useState<Scope>(() => ({ ...lastMonth() }))
   const extension = options.find((v) => v.key === selected)
-  const id = extension || ['usage', 'performance', 'quota'].includes(selected) ? selected : 'usage'
-  const name = extension ? extension.query : id === 'quota' ? 'analysis.quota' : 'analysis.usage'
+  const simulate = !!simulation && selected === 'simulation'
+  const id =
+    simulate || extension || ['usage', 'performance', 'quota'].includes(selected) ? selected : 'usage'
+  const name = simulate
+    ? undefined
+    : extension
+      ? extension.query
+      : id === 'quota'
+        ? 'analysis.quota'
+        : 'analysis.usage'
   const quotas = name?.includes('quota')
   const source = quotas ? quota : usage
   const properties = name && findAction(actions, name)?.capability.input_schema?.properties
@@ -44,6 +56,7 @@ export default function Analysis() {
               <option value="usage">用量分析</option>
               <option value="performance">响应性能</option>
               <option value="quota">配额周期</option>
+              {simulation && <option value="simulation">离线路由比较</option>}
             </optgroup>
             {options.length > 0 && (
               <optgroup label="插件报表">
@@ -61,6 +74,8 @@ export default function Analysis() {
       {id !== selected && <Notice>先前选择的报表已停用，正在展示用量分析。</Notice>}
       {!node.online ? (
         <Empty title="节点离线，暂时无法读取账本" />
+      ) : simulate ? (
+        <Simulation key={node.id} />
       ) : !name ? (
         <Notice>{extension?.reason}</Notice>
       ) : !reviewed(actions, name) ? (
