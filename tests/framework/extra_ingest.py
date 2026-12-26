@@ -233,6 +233,73 @@ class ExtraIngest(unittest.TestCase):
         self.assertEqual(hub.invoke("telemetry.history")["records"], local)
         self.assertEqual(hub.invoke("telemetry.summary")["requests"], 2)
 
+    def test_counter_correction_waits_for_missing_response_tier_without_blocking_siblings(self):
+        node, hub = self.node, self.hub
+        address = "127.0.0.1:" + str(port())
+        hub.pair(node)
+        node.pair(hub, "wss://" + address)
+        self.install()
+        rates = {"output": "2", "cache_read": "0.5", "cache_write": "3"}
+        pricing(node, "claude", input="1", **rates)
+        pricing(node, "claude", input="4", tier="priority", **rates)
+        file = self.samples["claude"]
+        event = json.loads(file.read_text())
+        sibling = json.loads(file.read_text())
+        sibling["message"]["id"] = "msg_sibling"
+        usage = event["message"]["usage"]
+        usage["service_tier"] = "priority"
+        write_lines(file, event)
+        self.assertEqual(node.invoke("telemetry.sync", app="claude", apply=True)["pending"], 1)
+
+        def rows(host):
+            history = host.invoke("telemetry.history", {"app": "claude"})
+            return {r["id"]: r for r in history["records"]}
+
+        key = IDS["claude"]
+        before = rows(node)[key]
+        self.assertEqual((before["cost_usd"], before["revision"]), ("0.0000935", 1))
+        del usage["service_tier"]
+        usage["output_tokens"] = 21
+        write_lines(file, event, sibling)
+        reply = node.run("invoke", "telemetry.sync", "--app", "claude", "--apply", fail=True)
+        partial = json.loads(reply.stdout)["result"]
+        self.assertEqual((partial["status"], partial["usage"]["quarantined"],
+                          partial["usage"]["records"], partial["pending"]), ("partial", 1, 1, 2))
+        self.assertEqual(rows(node)[key], before)
+        self.assertEqual(rows(node)["session:msg_sibling"]["cost_usd"], "0.0000635")
+        issue, = node.invoke("telemetry.conflicts", app="claude")["conflicts"]
+        self.assertEqual((issue["event"], issue["revision"]), (key, 2))
+        retry = {"id": issue["id"]}
+        preview = node.invoke("telemetry.retry", retry, app="claude")
+        draft, = preview["original"]["records"]
+        self.assertEqual((draft["cost_usd"], draft["output"]), ("0.0000655", 21))
+        node.invoke("telemetry.retry", retry, app="claude", apply=True, fail=True)
+        self.assertEqual(rows(node)[key], before)
+
+        # A complete correction with the same counters can be accepted
+        # independently. Only the sibling and the two complete revisions
+        # should have been queued while the recipient was offline.
+        usage["service_tier"] = "priority"
+        write_lines(file, event, sibling)
+        result = node.invoke("telemetry.sync", app="claude", apply=True)
+        self.assertEqual((result["usage"]["records"], result["pending"]), (1, 3))
+        local = rows(node)
+        corrected = local[key]
+        self.assertEqual((corrected["revision"], corrected["output"], corrected["cost_usd"]),
+                         (3, 21, "0.0000955"))
+        self.assertEqual(corrected["metadata_v2"]["response_tier"], "priority")
+        with closing(sqlite3.connect(node.home / "data/sync/delivery.db")) as db:
+            queued = [json.loads(body)["records"] for body, in db.execute(
+                "SELECT body FROM outbox ORDER BY id")]
+        self.assertEqual([[r["revision"] for r in batch] for batch in queued], [[1], [1], [3]])
+        hub.start("--peer-listen", address)
+        node.start()
+        until(lambda: hub.online(node), "paired loopback node")
+        until(lambda: node.invoke("telemetry.health", app="claude")["pending"] == 0,
+              "complete corrections acknowledged", seconds=45)
+        self.assertEqual(rows(hub), local)
+        self.assertEqual(hub.invoke("telemetry.summary")["estimated_usd"], "0.000159")
+
     def test_long_context_is_unknown_for_groups_only_and_old_estimates_are_frozen(self):
         node = self.node
         model = MODELS["grokbuild"]

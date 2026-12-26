@@ -131,6 +131,72 @@ fn response_corrections_cannot_reassign_or_silently_discard_other_evidence() {
 }
 
 #[test]
+fn changing_counters_time_or_model_cannot_erase_confirmed_response_facts() {
+    let mut prior = sample("correction", 12);
+    prior["revision"] = json!(1);
+    prior["cost_usd"] = json!("0.0000935");
+    prior["metadata_v2"] = json!({"response_tier":"priority", "response_model":"model",
+        "source_ref":"one", "outcome":"success"});
+    prior["status_code"] = json!(200);
+    prior["success_count"] = json!(1);
+    prior["first_token_ms"] = json!(25);
+    prior["latency_ms"] = json!(80);
+    let mut revised = prior.clone();
+    revised["revision"] = json!(2);
+    revised["output"] = json!(6);
+    revised["cost_usd"] = json!("0.0000955");
+    check(&prior, 0, &revised, "updated");
+    for key in ["response_tier", "response_model", "outcome"] {
+        let mut missing = revised.clone();
+        missing["metadata_v2"][key] = Value::Null;
+        check(&prior, 0, &missing, "conflicts");
+    }
+    for key in [
+        "success_count",
+        "status_code",
+        "first_token_ms",
+        "latency_ms",
+    ] {
+        let mut missing = revised.clone();
+        missing[key] = Value::Null;
+        check(&prior, 0, &missing, "conflicts");
+    }
+    for (key, value) in [("at", json!(13)), ("model", json!("new"))] {
+        let mut shifted = prior.clone();
+        shifted[key] = value;
+        shifted["revision"] = json!(2);
+        shifted["metadata_v2"]["response_tier"] = Value::Null;
+        shifted["cost_usd"] = json!("0.0000635");
+        check(&prior, 0, &shifted, "conflicts");
+    }
+    let mut legacy = sample("correction", 12);
+    legacy["tier"] = json!("priority");
+    legacy["tier_source"] = json!("response");
+    let mut downgrade = legacy.clone();
+    downgrade["revision"] = json!(1);
+    downgrade["tier_source"] = json!("request");
+    downgrade["output"] = json!(6);
+    check(&legacy, 0, &downgrade, "conflicts");
+}
+
+#[test]
+fn an_unmeasured_revision_cannot_zero_a_measured_request() {
+    let mut measured = sample("known", 1);
+    measured["metadata_v2"] = json!({"source_ref":"one"});
+    let mut unknown = measured.clone();
+    unknown["metadata_v2"]["tokens_known"] = json!(false);
+    for key in ["input", "output", "cache_read"] {
+        unknown[key] = json!(0);
+    }
+    unknown["cost_usd"] = Value::Null;
+    unknown["cost_kind"] = json!("unknown");
+    unknown["revision"] = json!(1);
+    check(&measured, 0, &unknown, "conflicts");
+    measured["revision"] = json!(2);
+    check(&unknown, 0, &measured, "updated");
+}
+
+#[test]
 fn revised_counters_must_preserve_an_existing_gateway_link() {
     let db = Connection::open_in_memory().unwrap();
     ledger::init(&db).unwrap();
