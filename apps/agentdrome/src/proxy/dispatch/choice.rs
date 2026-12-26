@@ -62,11 +62,11 @@ pub(super) fn validate<'a>(
     if (!first || response["allow_retry"] == true) && !opted_in {
         return None;
     }
-    let retryable = opted_in
-        && response["allow_retry"] == true
-        && route["adapter"]["id"] == "gateway"
-        && route["adapter"]["digest"].is_null();
-    if !first && !retryable {
+    // The controller's allow_retry describes *another* attempt after
+    // this one. It must be false for the last remaining candidate.
+    let trusted = route["adapter"]["id"] == "gateway" && route["adapter"]["digest"].is_null();
+    let retryable = opted_in && trusted && response["allow_retry"].as_bool()?;
+    if !first && !trusted {
         return None;
     }
     seen.insert(id);
@@ -133,7 +133,12 @@ mod tests {
                 "{field}"
             );
         }
-        assert!(validate(&config, &retry, None, &mut seen).is_some());
+        retry["allow_retry"] = json!(false);
+        assert!(
+            !validate(&config, &retry, None, &mut seen)
+                .unwrap()
+                .retryable
+        );
         assert!(validate(&config, &retry, None, &mut seen).is_none());
         retry["route"] = first;
         assert!(validate(&config, &retry, None, &mut seen).is_none());

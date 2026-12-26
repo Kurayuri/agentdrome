@@ -36,6 +36,8 @@ class Upstream(BaseHTTPRequestHandler):
         api = self.headers.get("x-api-key") == self.server.key
         google = self.headers.get("x-goog-api-key") == self.server.key
         self.server.calls.append((self.path, data, auth, api, google, self.headers.get("x-private")))
+        if self.server.reply is None:
+            return  # close after reading the request, before writing headers
         status, mime, body, hold = self.server.reply
         self.send_response(status)
         self.send_header("content-type", mime)
@@ -43,7 +45,7 @@ class Upstream(BaseHTTPRequestHandler):
         if status == 307:
             self.send_header("location", "/unexpected")
         if not hold:
-            self.send_header("content-length", str(len(body)))
+            self.send_header("content-length", str(len(body) + getattr(self.server, "missing", 0)))
         self.end_headers()
         self.wfile.write(body)
         self.wfile.flush()
@@ -51,12 +53,16 @@ class Upstream(BaseHTTPRequestHandler):
             self.server.release.wait(timeout=15)
 
 
-class LocalProxy(unittest.TestCase):
+class ProxyCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = tmp.name
-        self.server = s = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        self.server = self.upstream()
+        self.host = self.fresh("standalone")
+
+    def upstream(self):
+        s = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
         self.addCleanup(s.server_close)
         s.key = "synthetic-" + secrets.token_hex(24)
         s.calls = []
@@ -65,7 +71,7 @@ class LocalProxy(unittest.TestCase):
         threading.Thread(target=s.serve_forever, args=(.05,), daemon=True).start()
         self.addCleanup(s.shutdown)
         self.addCleanup(s.release.set)
-        self.host = self.fresh("standalone")
+        return s
 
     def fresh(self, role):
         h = Host(self.root, role, role)
@@ -123,6 +129,9 @@ class LocalProxy(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(rows).encode())
         return rows
 
+
+
+class LocalProxy(ProxyCase):
     def test_distinct_wires_forward_body_once_and_measure_on_local_node(self):
         keys = []
         for wire, message in REPLIES.items():
