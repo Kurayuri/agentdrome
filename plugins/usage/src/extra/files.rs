@@ -9,7 +9,13 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-pub fn visit(app: &str, home: &Path, mut load: impl FnMut(&Path) -> Result<()>) -> Result<usize> {
+pub enum Visit<'a> {
+    File(&'a Path),
+    Replaced(&'a Path, &'a Path),
+    Unavailable(&'a Path),
+}
+
+pub fn visit(app: &str, home: &Path, mut load: impl FnMut(Visit<'_>) -> Result<()>) -> Result<()> {
     let patterns: &[&str] = match app {
         "claude" => &[
             ".claude/projects/*/*.jsonl",
@@ -28,70 +34,79 @@ pub fn visit(app: &str, home: &Path, mut load: impl FnMut(&Path) -> Result<()>) 
         "opencode" => &[".local/share/opencode/opencode.db"],
         _ => anyhow::bail!("unsupported source"),
     };
-    let mut deferred = 0;
     for pattern in patterns {
-        deferred += visit_path(home, pattern, &mut load)?;
+        visit_path(home, pattern, &mut load)?;
     }
-    Ok(deferred)
+    Ok(())
 }
 
 fn visit_path(
     dir: &Path,
     pattern: &str,
-    load: &mut impl FnMut(&Path) -> Result<()>,
-) -> Result<usize> {
+    load: &mut impl FnMut(Visit<'_>) -> Result<()>,
+) -> Result<()> {
     let (component, rest) = pattern.split_once('/').unwrap_or((pattern, ""));
-    let mut next = |path: &Path| -> Result<usize> {
-        let m = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
-            Err(_) => return Ok(1),
-        };
-        if m.is_symlink() {
-            return Ok(1);
-        }
-        if rest.is_empty() {
-            if !m.is_file() {
-                return Ok(1);
-            }
-            // A Gemini resume can leave a frozen JSON document beside its
-            // JSONL successor. Respect rewinds in the latter, including when
-            // deciding whether to import a historical message for the first time.
-            if component == "session-*.json" {
-                match fs::symlink_metadata(path.with_extension("jsonl")) {
-                    Ok(_) => return Ok(0),
-                    Err(e) if e.kind() == ErrorKind::NotFound => (),
-                    Err(_) => return Ok(1),
-                }
-            }
-            load(path)?;
-        } else if m.is_dir() {
-            return visit_path(path, rest, load);
-        }
-        Ok(0)
-    };
     let Some((prefix, suffix)) = component.split_once('*') else {
-        return next(&dir.join(component));
+        return visit_entry(&dir.join(component), component, rest, load);
     };
     let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(1);
+        return load(Visit::Unavailable(dir));
     };
-    let mut deferred = 0;
     for entry in entries {
         let Ok(entry) = entry else {
-            deferred += 1;
+            load(Visit::Unavailable(dir))?;
             continue;
         };
         let name = entry.file_name();
         let bytes = name.as_encoded_bytes();
         if bytes.starts_with(prefix.as_bytes()) && bytes.ends_with(suffix.as_bytes()) {
-            deferred += next(&entry.path())?;
+            visit_entry(&entry.path(), component, rest, load)?;
         }
     }
-    Ok(deferred)
+    Ok(())
+}
+
+fn visit_entry(
+    path: &Path,
+    component: &str,
+    rest: &str,
+    load: &mut impl FnMut(Visit<'_>) -> Result<()>,
+) -> Result<()> {
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return load(Visit::Unavailable(path)),
+    };
+    if m.is_symlink() {
+        return load(Visit::Unavailable(path));
+    }
+    if rest.is_empty() {
+        if !m.is_file() {
+            return load(Visit::Unavailable(path));
+        }
+        // A Gemini resume can leave a frozen JSON document beside its
+        // JSONL successor. Respect rewinds in the latter, including when
+        // deciding whether to import a historical message for the first time.
+        if component == "session-*.json" {
+            let successor = path.with_extension("jsonl");
+            match fs::symlink_metadata(&successor) {
+                Ok(_) => return load(Visit::Replaced(path, &successor)),
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                Err(_) => return load(Visit::Unavailable(path)),
+            }
+        }
+        load(Visit::File(path))?;
+    } else if m.is_dir() {
+        return visit_path(path, rest, load);
+    }
+    Ok(())
 }
 
 pub fn stamp(path: &Path) -> Result<String> {
+    Ok(state(path)?.0)
+}
+
+pub fn state(path: &Path) -> Result<(String, bool)> {
     let m = fs::symlink_metadata(path)?;
     ensure!(m.is_file(), "not a regular file");
     let modified = m.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
@@ -107,7 +122,7 @@ pub fn stamp(path: &Path) -> Result<String> {
             m.ctime_nsec()
         )
     };
-    Ok(stamp)
+    Ok((stamp, m.len() == 0))
 }
 
 fn open(path: &Path) -> Result<File> {

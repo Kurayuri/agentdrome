@@ -86,6 +86,58 @@ def write_samples(home):
 
 
 class ExtraUsage(unittest.TestCase):
+    def test_opencode_migration_requires_a_parent_in_each_layout(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        host = Host(tmp.name, "opencode-synthetic", "standalone")
+        self.addCleanup(host.stop)
+        plugin = next((p for p in host.json("plugin", "list") if p["manifest"]["id"] == "extra-usage"), None)
+        if not plugin:
+            plugin = host.json("plugin", "install", BIN.with_name("agentdrome-extra-usage"), "--trust")
+        if not plugin["enabled"]:
+            host.json("plugin", "enable", "extra-usage", "--apply")
+        path = write_samples(host.root)["opencode"]
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        with db:
+            data = json.loads(db.execute("SELECT data FROM message").fetchone()[0])
+            data["tokens"]["output"] = 19
+            db.execute("UPDATE message SET time_updated=1, data=?", (json.dumps(data),))
+            db.execute("CREATE TABLE session_v2(id TEXT PRIMARY KEY)")
+            db.execute("CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,"
+                       "time_updated INTEGER,type TEXT,data TEXT)")
+            data["tokens"]["output"] = 25
+            db.execute("INSERT INTO session_message VALUES ('msg_1','ses_1',2,'assistant',?)",
+                       (json.dumps(data),))
+
+        first = host.invoke("usage.collect", app="opencode")
+        self.assertEqual([(r["id"], r["input"], r["output"], r["revision"]) for r in first["records"]],
+                         [(IDS["opencode"], 12, 21, 1)])
+        self.assertEqual((first["coverage"], first["deferred"]), ("partial", 1))
+        self.assertNotIn(PRIVATE, json.dumps(first))
+        host.invoke("telemetry.sync", app="opencode", apply=True)
+
+        # Only now does the V2 row refer to an actual V2 session. It corrects
+        # the existing metering item rather than adding a second request.
+        with db:
+            db.execute("INSERT INTO session_v2 VALUES ('ses_1')")
+        second = host.invoke("usage.collect", {"cursor": first["cursor"]}, app="opencode")
+        self.assertEqual(second["deferred"], 0)
+        self.assertEqual([(r["id"], r["output"], r["revision"]) for r in second["records"]],
+                         [(IDS["opencode"], 27, 2)])
+        host.invoke("telemetry.sync", app="opencode", apply=True)
+        summary = host.invoke("telemetry.summary")
+        self.assertEqual((summary["requests"], summary["input"], summary["output"]), (1, 12, 27))
+        for sql in ("DELETE FROM session_v2", "DROP TABLE session_v2"):
+            with db:
+                db.execute(sql)
+            partial = host.invoke("usage.collect", {"cursor": second["cursor"]}, app="opencode")
+            self.assertEqual(partial["coverage"], "partial")
+            self.assertEqual(partial["records"], [])
+            self.assertEqual(host.invoke("telemetry.sync", app="opencode", apply=True)["usage"]["records"], 0)
+            self.assertEqual(host.invoke("telemetry.summary")["output"], 27)
+        self.assertEqual(host.invoke("usage.collect", app="pi")["records"][0]["id"], IDS["pi"])
+
     def test_independent_install_sync_and_disable(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

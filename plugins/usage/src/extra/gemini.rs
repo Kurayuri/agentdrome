@@ -18,18 +18,30 @@ pub fn parse(path: &Path, sink: &mut Sink<'_>) -> Result<()> {
     )?;
     let mut session = None;
     let mut apply = |v: Value| -> Result<()> {
-        if let Some(id) = v["$rewindTo"].as_str() {
+        if let Some(target) = v.get("$rewindTo") {
+            ensure!(
+                v.get("$set").is_none() && v.get("id").is_none(),
+                "ambiguous Gemini rewind"
+            );
+            let id = target
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("invalid Gemini anchor")?;
             let hash = Sha256::digest(id.as_bytes());
-            db.execute(
-                "DELETE FROM replay WHERE pos >= coalesce(
-                (SELECT pos FROM replay WHERE ref=?1),0)",
+            // An unknown anchor could refer to a missing part of this log.
+            // Treat the replay as incomplete instead of clearing the session.
+            let removed = db.execute(
+                "DELETE FROM replay WHERE pos >= (SELECT pos FROM replay WHERE ref=?1)",
                 [hash.as_slice()],
             )?;
+            ensure!(removed > 0, "missing Gemini rewind anchor");
         } else if v.get("id").is_some() {
+            ensure!(v.get("$set").is_none(), "ambiguous Gemini message");
             upsert(db, session.as_deref(), &v)?;
         } else {
             let checkpoint = v.get("$set");
             let header = checkpoint.unwrap_or(&v);
+            ensure!(header.is_object(), "invalid Gemini checkpoint");
             if let Some(value) = header.get("sessionId") {
                 let id = value
                     .as_str()
@@ -82,21 +94,32 @@ pub fn parse(path: &Path, sink: &mut Sink<'_>) -> Result<()> {
 }
 
 fn upsert(db: &Connection, session: Option<&str>, msg: &Value) -> Result<()> {
-    let id = msg["id"].as_str().context("missing message identifier")?;
+    let id = msg["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("missing message identifier")?;
     let hash = Sha256::digest(id.as_bytes());
-    let measured = msg["type"] == "gemini";
+    let kind = msg["type"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("missing message type")?;
+    let measured = kind == "gemini";
     // Remember the position of non-Gemini messages as rewind anchors only.
     let data = measured.then(|| measurement(session?, id, msg)).flatten();
     let payload = data.as_ref().map(serde_json::to_string).transpose()?;
-    db.prepare_cached(
+    // A partial update without a valid role must never turn an assistant
+    // message into a rewind-only anchor (or the other way around).
+    let changed = db.prepare_cached(
         "INSERT INTO replay(ref,payload,invalid) VALUES(?1,?2,?3)
-        ON CONFLICT(ref) DO UPDATE SET payload=excluded.payload,invalid=excluded.invalid",
+        ON CONFLICT(ref) DO UPDATE SET payload=excluded.payload,invalid=excluded.invalid
+        WHERE (payload IS NOT NULL OR invalid) = (excluded.payload IS NOT NULL OR excluded.invalid)",
     )?
     .execute(params![
         hash.as_slice(),
         payload,
         measured && data.is_none()
     ])?;
+    ensure!(changed == 1, "changed Gemini message role");
     Ok(())
 }
 
