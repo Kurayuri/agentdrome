@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { actionKey, findAction, roleName, type Action } from './contracts'
 import { FleetPanel, useFleet } from './Fleet'
+import { NativeDiagnostics } from './NativeDiagnostics'
 import { useAudit, useDashboard, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Notice, Panel, Table, time, translate } from './ui'
 
@@ -350,6 +351,7 @@ export function Agents() {
             {auth?.data?.warnings?.map((warning) => (
               <Notice key={warning}>{translate(warning)}</Notice>
             ))}
+            {instance === 'default' && <NativeDiagnostics app={app} />}
             <footer>
               {login && (
                 <button className="link mr-auto" onClick={() => launch({ action: login })}>

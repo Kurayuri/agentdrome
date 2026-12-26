@@ -20,10 +20,7 @@ const target = resolve(web, '../../target')
 const exe = process.env.AGENTDROME_TEST_BIN || join(target, 'debug/agentdrome')
 const dist = process.env.AGENTDROME_TEST_WEB || join(web, 'dist')
 const evidence = join(target, 'verification')
-assert(
-  existsSync(exe) && existsSync(join(dist, 'index.html')),
-  'Build the Rust workspace and apps/web first',
-)
+assert(existsSync(exe) && existsSync(join(dist, 'index.html')), 'Build the Rust workspace and apps/web first')
 const temp = mkdtempSync(join(tmpdir(), 'agentdrome-web-test-'))
 const errors = []
 const children = []
@@ -182,12 +179,17 @@ async function verify() {
           const cells = [...el.querySelectorAll('td')]
           return {
             reflow: true,
-            fits: el.scrollWidth <= el.clientWidth && cells.length > 0 &&
+            fits:
+              el.scrollWidth <= el.clientWidth &&
+              cells.length > 0 &&
               cells.every((cell) => {
                 const heading = headings[cell.cellIndex]
-                return heading && cell.dataset.column === heading &&
+                return (
+                  heading &&
+                  cell.dataset.column === heading &&
                   getComputedStyle(cell, '::before').content.includes(heading) &&
                   cell.scrollWidth <= cell.clientWidth + 1
+                )
               }),
           }
         }
@@ -259,15 +261,15 @@ async function verify() {
 
   checkpoint('Enable a process plugin and reject a stale preview')
   await nav('插件管理')
-  const suite = page.locator('details.suite').filter({hasText:'agentdrome suite install codex'})
+  const suite = page.locator('details.suite').filter({ hasText: 'agentdrome suite install codex' })
   await suite.locator('summary').click()
-  await suite.getByText('usage-rescan', {exact:true}).waitFor()
+  await suite.getByText('usage-rescan', { exact: true }).waitFor()
   await button('检查插件').click()
   await page.getByText(/已核对 .* 个插件/).waitFor()
-  await page.getByText('依赖未授权 · demo', {exact:true}).waitFor()
-  await page.setViewportSize({width:360,height:800})
+  await page.getByText('依赖未授权 · demo', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 360, height: 800 })
   await verifyMobileTables()
-  await page.setViewportSize({width:1366,height:900})
+  await page.setViewportSize({ width: 1366, height: 900 })
   await suite.locator('summary').click()
   const plugin = page.getByRole('article').filter({ hasText: '任务队列测试插件' })
   const pluginFilter = page.getByRole('searchbox', { name: '搜索插件' })
@@ -382,7 +384,10 @@ async function verify() {
   await preview()
   assert(!(await modal.innerHTML()).includes(dummy))
   await confirm()
-  await page.getByText('开发账号', { exact: true }).waitFor()
+  const managedAccounts = page.locator('section.panel').filter({
+    has: page.getByRole('heading', { name: '托管账号', exact: true }),
+  })
+  await managedAccounts.getByText('开发账号', { exact: true }).waitFor()
   await button('添加供应商').click()
   await field('name').fill('开发环境')
   await field('app').selectOption('agy')
@@ -540,10 +545,19 @@ async function verify() {
   checkpoint('Compare history reports with CLI, switch dashboard plugins and inspect mobile charts')
   await verifyAnalysis({ page, hub, nav, button, modal, billing, capture, verifyMobileTables })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
-  await verifyLocal({ page, button, modal, nav, capture, verifyMobileTables, hub, restart: async () => {
-    await stop(center)
-    await hub.serve('--port', new URL(base).port)
-  } })
+  await verifyLocal({
+    page,
+    button,
+    modal,
+    nav,
+    capture,
+    verifyMobileTables,
+    hub,
+    restart: async () => {
+      await stop(center)
+      await hub.serve('--port', new URL(base).port)
+    },
+  })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
   console.log('Passed. Screenshots in target/verification/web-*.png')
 }

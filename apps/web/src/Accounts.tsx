@@ -4,6 +4,8 @@ import { appName, findAction, type Fields } from './contracts'
 import { useDashboard, useRead, useReadEach } from './dashboard'
 import { AgentName, Badge, DataState, Empty, Panel, Table, translate } from './ui'
 import { ProviderTools } from './ProviderTools'
+import { AccountTools } from './AccountTools'
+import { AssignmentPanel } from './AssignmentPanel'
 
 export type Account = {
   id: string
@@ -13,6 +15,10 @@ export type Account = {
   kind: string
   status: string
   nodes: string[]
+  group?: string
+  tags?: string[]
+  revision?: number
+  expiry?: Record<string, number>
 }
 export type Provider = {
   assigned: boolean
@@ -56,11 +62,24 @@ export function Accounts() {
   const native = useReadEach<{ status: string; source: string; mode?: string }>('account.status', 'default')
   const people = accounts.data?.accounts ?? []
   const items = providers.data?.providers ?? []
+  const [search, setSearch] = useState('')
+  const [group, setGroup] = useState('')
+  const [tag, setTag] = useState('')
+  const groups = [...new Set(people.flatMap((a) => (a.group ? [a.group] : [])))]
+  const tags = [...new Set(people.flatMap((a) => a.tags ?? []))]
+  const matches = people.filter(
+    (a) =>
+      (!group || group === a.group) &&
+      (!tag || a.tags?.includes(tag)) &&
+      [a.name, a.id, appName(a.app), a.group ?? '', ...(a.tags ?? [])].some((v) =>
+        v.toLowerCase().includes(search.trim().toLowerCase()),
+      ),
+  )
   const [query, setQuery] = useState('')
   const [order, setOrder] = useState('stored')
   const filtered = items.filter((p) =>
     [p.name, p.app, p.id, p.protocol, p.model, p.base_url, appName(p.app)].some((s) =>
-      (s ?? "").toLowerCase().includes(query.trim().toLowerCase()),
+      (s ?? '').toLowerCase().includes(query.trim().toLowerCase()),
     ),
   )
   if (order === 'revision') filtered.sort((a, b) => b.revision - a.revision)
@@ -152,9 +171,47 @@ export function Accounts() {
           )
         }
       >
-        <DataState query={accounts} empty={!people.length ? '暂无托管账号' : ''}>
+        {!!people.length && (
+          <div className="toolbar px-5 pb-3">
+            <label className="filter">
+              <Search size={15} />
+              <input
+                type="search"
+                aria-label="查找账号"
+                placeholder="账号、应用、分组或标签"
+                value={search}
+                maxLength={256}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </label>
+            <div className="flex max-w-full flex-wrap gap-2">
+              {(groups.length > 0 || group) && (
+                <select aria-label="账号分组" value={group} onChange={(e) => setGroup(e.target.value)}>
+                  <option value="">全部分组</option>
+                  {group && !groups.includes(group) && <option>{group}</option>}
+                  {groups.map((g) => (
+                    <option key={g}>{g}</option>
+                  ))}
+                </select>
+              )}
+              {(tags.length > 0 || tag) && (
+                <select aria-label="账号标签" value={tag} onChange={(e) => setTag(e.target.value)}>
+                  <option value="">全部标签</option>
+                  {tag && !tags.includes(tag) && <option>{tag}</option>}
+                  {tags.map((t) => (
+                    <option key={t}>{t}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+        )}
+        <DataState
+          query={accounts}
+          empty={!people.length ? '暂无托管账号' : !matches.length ? '无匹配账号' : ''}
+        >
           <Table columns={['账号', '应用', '认证类型', '托管位置', '状态', '操作']}>
-            {people.map((account) => {
+            {matches.map((account) => {
               const login = account.kind === 'native' && findAction(actions, 'account.login', account.app)
               return (
                 <tr key={account.id}>
@@ -162,6 +219,8 @@ export function Accounts() {
                     <span className="stack">
                       <strong>{account.name}</strong>
                       <small>{account.id}</small>
+                      {account.group && <small>分组 · {account.group}</small>}
+                      {!!account.tags?.length && <small>{account.tags.map((t) => '#' + t).join(' ')}</small>}
                     </span>
                   </td>
                   <td>{appName(account.app)}</td>
@@ -169,7 +228,7 @@ export function Accounts() {
                   <td>
                     <span className="stack">
                       {translate(account.custody)}
-                      {account.custody === 'hub' && <small>{account.nodes.length} 个授权节点</small>}
+                      {account.custody === 'hub' && <small>{account.nodes.length} 条节点授权记录</small>}
                     </span>
                   </td>
                   <td>
@@ -213,12 +272,14 @@ export function Accounts() {
           </Table>
           {people.some((a) => a.kind === 'native') && (
             <p className="panel-note">
-              原生托管账号使用独立 CLI
-              配置。请按登录指引在目标节点确认登录，桌面端和守护进程仍使用原有账号。
+              原生托管账号使用独立 CLI 配置。请按登录指引在目标节点确认登录，桌面端和守护进程仍使用原有账号。
+              AGY 可能共享系统钥匙串，请核对客户端显示的实际账号。
             </p>
           )}
         </DataState>
       </Panel>
+      <AccountTools key={node.id + '-profiles'} people={people} visible={matches} />
+      <AssignmentPanel />
       <Panel
         title="供应商"
         extra={
@@ -244,8 +305,14 @@ export function Accounts() {
           <div className="toolbar px-5 pb-3">
             <label className="filter">
               <Search size={15} />
-              <input type="search" aria-label="查找供应商" placeholder="名称、协议、模型或地址"
-                value={query} maxLength={256} onChange={(e) => setQuery(e.target.value)} />
+              <input
+                type="search"
+                aria-label="查找供应商"
+                placeholder="名称、协议、模型或地址"
+                value={query}
+                maxLength={256}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </label>
             <select aria-label="供应商排序" value={order} onChange={(e) => setOrder(e.target.value)}>
               <option value="stored">原始顺序</option>
@@ -256,7 +323,10 @@ export function Accounts() {
             </select>
           </div>
         )}
-        <DataState query={providers} empty={!items.length ? '暂无供应商' : !filtered.length ? '无匹配供应商' : ''}>
+        <DataState
+          query={providers}
+          empty={!items.length ? '暂无供应商' : !filtered.length ? '无匹配供应商' : ''}
+        >
           <Table columns={['供应商', '应用', '关联账号', '模型', '操作']}>
             {filtered.map((item) => {
               const account = people.find((a) => a.id === item.account_id)

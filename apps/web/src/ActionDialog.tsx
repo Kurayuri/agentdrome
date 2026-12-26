@@ -193,14 +193,30 @@ function Result({
     )
   }
   if (name === 'status' || name === 'login_status') return <Badge status={String(value)} />
-  if (['at', 'reset_at', 'last_success_at', 'retry_at', 'checked_at'].includes(name) && typeof value === 'number')
+  if (name === 'expires_at' && typeof value === 'number')
+    return <>{new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })}</>
+  if (name === 'action' && ['grant', 'revoke', 'renew'].includes(String(value)))
+    return <>{translate(String(value))}</>
+  if (
+    ['at', 'reset_at', 'last_success_at', 'retry_at', 'checked_at'].includes(name) &&
+    typeof value === 'number'
+  )
     return <>{time(value)}</>
   const text = String(value)
   return (
     <>
-      {['scope', 'custody', 'kind', 'effect', 'instance', 'app', 'protocol', 'error', 'channel', 'balance_method'].includes(
-        name,
-      ) || typeof value === 'boolean'
+      {[
+        'scope',
+        'custody',
+        'kind',
+        'effect',
+        'instance',
+        'app',
+        'protocol',
+        'error',
+        'channel',
+        'balance_method',
+      ].includes(name) || typeof value === 'boolean'
         ? translate(text)
         : text}
     </>
@@ -245,10 +261,15 @@ function BindingResult({ reply, unbind }: { reply: Reply; unbind: boolean }) {
         <>
           {value.enable_on_apply === true && <p className="muted">确认时同时启用候选采集器。</p>}
           <Notice>{String(value.review.message)}</Notice>
-          {record(value.review.comparison) && <Result value={{
-            records:value.review.records, comparison:value.review.comparison,
-            deferred:value.review.deferred
-          }} />}
+          {record(value.review.comparison) && (
+            <Result
+              value={{
+                records: value.review.records,
+                comparison: value.review.comparison,
+                deferred: value.review.deferred,
+              }}
+            />
+          )}
         </>
       )}
       {missing.length > 0 && <Notice>以下依赖尚未授权，相关功能可能受限。{missing.join('、')}</Notice>}
@@ -304,20 +325,28 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
   const lock = useRef(false)
   const preview = reply?.status === 'preview'
   const done = reply?.status === 'ok'
-  const blocked = capability.id === 'plugin.bind' && reply && record(reply.result) &&
-    record(reply.result.review) && reply.result.review.safe === false
+  const blocked =
+    capability.id === 'plugin.bind' &&
+    reply &&
+    record(reply.result) &&
+    record(reply.result.review) &&
+    reply.result.review.safe === false
   const status = reply && record(reply.result) ? reply.result.status : undefined
   const results = reply && record(reply.result) ? reply.result.results : undefined
   const quotaFailure =
     (capability.id === 'quota.query' && status !== 'ok') ||
     (['provider.probe', 'model.discover'].includes(capability.id) && status !== 'ok') ||
     (capability.id === 'telemetry.quota_refresh' &&
-      (!Array.isArray(results) || !results.length || results.some((r) => !record(r) || !['ok', 'replayed'].includes(String(r.status)))))
-  const incomplete = !isRead && (quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
+      (!Array.isArray(results) ||
+        !results.length ||
+        results.some((r) => !record(r) || !['ok', 'replayed'].includes(String(r.status)))))
+  const incomplete =
+    !isRead && (quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
   const guidance = done && capability.id === 'telemetry.sync' ? syncGuidance(reply.result) : ''
   const schema = capability.input_schema
   const isAccount = capability.id === 'account.save'
   const isProvider = capability.id === 'provider.save'
+  const isInstance = capability.id === 'instance.save'
   const [kind, setKind] = useState(input?.kind)
   const [custody, setCustody] = useState(input?.custody)
   const [app, setApp] = useState(input?.app)
@@ -327,12 +356,14 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
     isProvider && options?.account_id ? providerChoices(options, schema, app, accountId) : options
   // Keep related fields together even when the wire schema has sorted keys.
   const order = isAccount
-    ? ['id', 'name', 'app', 'kind', 'custody', 'api_key', 'nodes']
+    ? ['id', 'name', 'app', 'kind', 'custody', 'api_key', 'nodes', 'group', 'tags']
     : isProvider
       ? ['id', 'name', 'app', 'account_id', 'protocol', 'base_url', 'balance_method', 'model']
-      : capability.id === 'pricing.save'
-        ? ['model', 'tier', 'input', 'output', 'cache_read', 'cache_write']
-        : []
+      : isInstance
+        ? ['id', 'name', 'account_id', 'project', 'args']
+        : capability.id === 'pricing.save'
+          ? ['model', 'tier', 'input', 'output', 'cache_read', 'cache_write']
+          : []
   const rank = (key: string) => (order.includes(key) ? order.indexOf(key) : order.length)
   const fields = Object.entries(schema.properties ?? {}).sort(([a], [b]) => rank(a) - rank(b))
   const needsKey = isAccount && kind === 'api_key' && (!input?.id || input?.status !== 'ready')
@@ -354,9 +385,7 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
             fixed ? (input ?? {}) : readFields(schema, new FormData(event.currentTarget)),
           )
       if (
-        preview || isRead
-          ? response.status !== 'ok'
-          : response.status !== 'preview' || !response.operation_id
+        preview || isRead ? response.status !== 'ok' : response.status !== 'preview' || !response.operation_id
       ) {
         throw new ApiError('未收到有效的操作回执。', 'invalid_response')
       }
@@ -414,9 +443,12 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
             ) : (
               fields.map(([key, field]) => {
                 const editing = Boolean(input?.id)
-                if (options && (isAccount || isProvider)) {
-                  if (isProvider && key === 'balance_method' &&
-                    !choices?.account_id?.some((a) => a.value === accountId && a.kind === 'api_key'))
+                if (options && (isAccount || isProvider || isInstance)) {
+                  if (
+                    isProvider &&
+                    key === 'balance_method' &&
+                    !choices?.account_id?.some((a) => a.value === accountId && a.kind === 'api_key')
+                  )
                     return null
                   if (
                     key === 'id' ||
@@ -440,23 +472,30 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
                 }
                 return (
                   <Field
-                    key={isProvider && ['protocol', 'balance_method'].includes(key) ? key + String(accountId) : key}
+                    key={
+                      isProvider && ['protocol', 'balance_method'].includes(key)
+                        ? key + String(accountId)
+                        : key
+                    }
                     name={key}
                     field={
                       needsKey && key === 'api_key'
                         ? { ...field, description: '保存前请补充此账号的密钥。' }
                         : field
                     }
-                    required={Boolean(schema.required?.includes(key) || (needsKey && key === 'api_key') ||
-                      (isProvider && key === 'base_url' && balance !== 'none'))}
+                    required={Boolean(
+                      schema.required?.includes(key) ||
+                      (needsKey && key === 'api_key') ||
+                      (isProvider && key === 'base_url' && balance !== 'none'),
+                    )}
                     initial={
                       key === 'balance_method' && isProvider
                         ? balance
                         : key === 'custody'
-                        ? custody
-                        : key === 'protocol' && choices?.protocol?.length === 1
-                          ? choices.protocol[0].value
-                          : input?.[key]
+                          ? custody
+                          : key === 'protocol' && choices?.protocol?.length === 1
+                            ? choices.protocol[0].value
+                            : input?.[key]
                     }
                     options={choices?.[key]}
                   />
@@ -487,11 +526,7 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
             (capability.id === 'plugin.bind' || capability.id === 'plugin.unbind' ? (
               <BindingResult reply={reply} unbind={capability.id === 'plugin.unbind'} />
             ) : (
-              <Result
-                value={reply.result}
-                schema={capability.output_schema}
-                view={capability.presentation}
-              />
+              <Result value={reply.result} schema={capability.output_schema} view={capability.presentation} />
             ))}
         </div>
         <footer>
@@ -505,7 +540,12 @@ export function ActionDialog({ request, onClose }: { request: Request; onClose: 
               关闭窗口
             </button>
           ) : (
-            <button className="btn primary" type="submit" disabled={busy || !node.online || !!blocked} key={label}>
+            <button
+              className="btn primary"
+              type="submit"
+              disabled={busy || !node.online || !!blocked}
+              key={label}
+            >
               {busy ? <LoaderCircle className="spin" size={15} /> : preview && <Check size={16} />}
               {label}
             </button>

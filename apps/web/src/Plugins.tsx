@@ -52,13 +52,29 @@ function bind(action: Action) {
 // Ledger operations must all see one database. Only the host's transactional
 // replacement workflow can migrate them. Never offer per-action overrides.
 const ledger = new Set(
-  ['ingest', 'summary', 'history', 'quota', 'export', 'restore', 'import', 'compare', 'reprice', 'exclusions', 'reconcile', 'quota_status'].map((id) => 'telemetry.' + id),
+  [
+    'ingest',
+    'summary',
+    'history',
+    'quota',
+    'export',
+    'restore',
+    'import',
+    'compare',
+    'reprice',
+    'exclusions',
+    'reconcile',
+    'quota_status',
+    'sources',
+    'backup',
+    'recover',
+  ].map((id) => 'telemetry.' + id),
 )
-const individual = (options: Action[]) => !ledger.has(options[0].capability.id)
 
-function choices(groups: Action[][]) {
+function choices(groups: Action[][], locked: Set<string>) {
   const seen = new Set<string>()
-  return groups.filter(individual).filter(([action]) => {
+  return groups.filter(([action]) => {
+    if (locked.has(action.capability.id)) return false
     const family = action.group
     if (!family) return true
     const { app, instance } = bindingFor(action)
@@ -83,12 +99,18 @@ function PluginRow({ entry }: { entry: Plugin }) {
     isLocal && !builtin && !enabled && !snapshot.bindings.some((b) => b.plugin === manifest.id)
   const grants = isLocal ? entry.grants : undefined
   const missing = isLocal ? (entry.missing_grants ?? []) : []
-  const offers = manifest.capabilities.filter((cap) => visible(cap, isLocal))
-  const candidate = isLocal && status === 'disabled' && manifest.apps.length === 1 &&
-    manifest.capabilities.length === 1 && offers[0]?.id === 'usage.collect'
+  const offers = manifest.capabilities.filter((cap) => visible(cap, isLocal, snapshot.node.role))
+  const candidate =
+    isLocal &&
+    status === 'disabled' &&
+    manifest.apps.length === 1 &&
+    manifest.capabilities.length === 1 &&
+    offers[0]?.id === 'usage.collect'
   const verb = enabled ? '停用' : '启用'
   const dependencies = manifest.requires.filter((id) =>
-    snapshot.plugins.some((p) => p.manifest.capabilities.some((c) => c.id === id && visible(c, isLocal))),
+    snapshot.plugins.some((p) =>
+      p.manifest.capabilities.some((c) => c.id === id && visible(c, isLocal, snapshot.node.role)),
+    ),
   )
   return (
     <article className="plugin">
@@ -105,9 +127,21 @@ function PluginRow({ entry }: { entry: Plugin }) {
         <div className="ml-auto flex items-center gap-3">
           <Badge status={status} />
           {candidate && (
-            <button className="btn small" onClick={() => launch(bind({
-              plugin:manifest.id, capability:offers[0], app:manifest.apps[0], instance:'default'
-            }))}>预演切换</button>
+            <button
+              className="btn small"
+              onClick={() =>
+                launch(
+                  bind({
+                    plugin: manifest.id,
+                    capability: offers[0],
+                    app: manifest.apps[0],
+                    instance: 'default',
+                  }),
+                )
+              }
+            >
+              预演切换
+            </button>
           )}
           {canUninstall && (
             <button
@@ -189,13 +223,21 @@ export function Plugins() {
     alternatives: allAlternatives,
     launch,
   } = useDashboard()
-  const conflicts = choices(allConflicts)
-  const alternatives = choices(allAlternatives)
+  const locked = new Set([...ledger, ...(snapshot.requires_transfer ?? [])])
+  const conflicts = choices(allConflicts, locked)
+  const alternatives = choices(allAlternatives, locked)
   const stale = snapshot.bindings.some(
     (b) => bindingGroup(snapshot, b.capability)?.scope === 'global' && (b.app || b.instance),
   )
-  const ledgerConflict = allConflicts.some(
-    (group) => ['telemetry.ingest','telemetry.summary','telemetry.history','telemetry.quota','telemetry.restore','telemetry.export'].includes(group[0].capability.id),
+  const ledgerConflict = allConflicts.some((group) =>
+    [
+      'telemetry.ingest',
+      'telemetry.summary',
+      'telemetry.history',
+      'telemetry.quota',
+      'telemetry.restore',
+      'telemetry.export',
+    ].includes(group[0].capability.id),
   )
   const [filter, setFilter] = useState('')
   const list = snapshot.plugins.filter(({ manifest }) =>
@@ -209,7 +251,9 @@ export function Plugins() {
     (binding) =>
       (!ledger.has(binding.capability) || binding.capability === 'telemetry.summary') &&
       snapshot.plugins.some((p) =>
-        p.manifest.capabilities.some((cap) => cap.id === binding.capability && visible(cap, isLocal)),
+        p.manifest.capabilities.some(
+          (cap) => cap.id === binding.capability && visible(cap, isLocal, snapshot.node.role),
+        ),
       ),
   )
   return (
@@ -260,8 +304,8 @@ export function Plugins() {
         {!list.length && <Empty title={filter ? '没有匹配的插件' : '暂未安装插件'} icon={Box} />}
         <p className="panel-note">
           请在目标节点通过命令行安装受信任的插件。外部插件停用并解除绑定后可卸载，数据会保留。
-          共享状态的能力会一起绑定或解绑，预览时可核对范围。用量账本需通过 agentdrome plugin replace
-          整体迁移。
+          共享状态的能力会一起绑定或解绑，预览时可核对范围。用量账本和已迁移的能力组需通过 agentdrome plugin
+          replace 整体迁移。
         </p>
       </Panel>
       {isLocal && alternatives.length > 0 && (
@@ -303,7 +347,7 @@ export function Plugins() {
                   </td>
                   {isLocal && (
                     <td>
-                      {ledger.has(binding.capability) ? (
+                      {locked.has(binding.capability) ? (
                         '整组绑定'
                       ) : (
                         <button

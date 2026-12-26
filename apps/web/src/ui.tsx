@@ -125,6 +125,20 @@ const labels: Record<string, string> = {
   daemon: '守护进程',
   new_threads: '仅新会话',
   managed_cli: '受管 CLI',
+  configured: '配置就绪',
+  invalid_settings: '请复核目录或参数',
+  manual: '手动选择',
+  advice: '仅供参考',
+  unmeasured: '暂无可用读数',
+  stale: '样本已过期',
+  last_query_failed: '上次查询失败',
+  below_threshold: '低于阈值',
+  exhausted: '额度耗尽',
+  'account.list': '账号目录',
+  expiring: '即将到期',
+  grant: '授权',
+  revoke: '撤权',
+  renew: '调整期限',
   chatgpt: 'ChatGPT',
   external: '外部授权',
   custom_provider: '自定义供应商',
@@ -157,11 +171,31 @@ export function Badge({ status }: { status: string }) {
     'confirmed',
   ].includes(status)
     ? 'good'
-    : ['failed', 'unhealthy', 'error', 'denied', 'expired', 'auth_expired', 'invalid_response', 'upstream_error'].includes(status)
+    : [
+          'failed',
+          'unhealthy',
+          'error',
+          'denied',
+          'expired',
+          'auth_expired',
+          'invalid_response',
+          'upstream_error',
+        ].includes(status)
       ? 'bad'
-      : ['pending', 'partial', 'login_required', 'action_required', 'refresh', 'write', 'unknown', 'rate_limited', 'timeout', 'unverified', 'binding_changed', 'binding_missing'].includes(
-            status,
-          )
+      : [
+            'pending',
+            'partial',
+            'login_required',
+            'action_required',
+            'refresh',
+            'write',
+            'unknown',
+            'rate_limited',
+            'timeout',
+            'unverified',
+            'binding_changed',
+            'binding_missing',
+          ].includes(status)
         ? 'wait'
         : 'mute'
   return (

@@ -2,6 +2,7 @@ export type Fields = Record<string, unknown>
 
 export interface Schema {
   'x-presentation'?: unknown
+  'x-host-roles'?: unknown
   type?: string
   title?: string
   description?: string
@@ -103,8 +104,8 @@ export interface Suite {
 export interface Diagnostics {
   checked: number
   issues: {
-    code:string
-    app?:string
+    code: string
+    app?: string
     instance?: string
     capability?: string
     capabilities?: string[]
@@ -121,6 +122,7 @@ export interface Snapshot {
   plugins: Plugin[]
   bindings: Binding[]
   groups?: BindingGroup[]
+  requires_transfer?: string[]
 }
 
 export interface Audit {
@@ -161,7 +163,9 @@ export const roleName = (role: Host['role']) => ({ standalone: '单机', hub: '�
 export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
   [appName(app), instance && instance !== 'default' ? instance : ''].filter(Boolean).join(' · ')
 
-export function visible(cap: Capability, local: boolean) {
+export function visible(cap: Capability, local: boolean, role?: Host['role']) {
+  const roles = cap.input_schema?.['x-host-roles']
+  if (roles !== undefined && (!Array.isArray(roles) || !role || !roles.includes(role))) return false
   return cap.visibility === 'public' || (cap.visibility === 'local' && local)
 }
 
@@ -201,12 +205,10 @@ function choose(options: Action[], bindings: Binding[]) {
 // resolved by the operator, never by picking the first plugin returned.
 export function discover(snapshot: Snapshot, local: boolean) {
   const targets = new Map<string, Action>()
-  const ready = snapshot.plugins.filter(
-    (p) => p.enabled && p.status === 'ready' && p.manifest.protocol === 1,
-  )
+  const ready = snapshot.plugins.filter((p) => p.enabled && p.status === 'ready' && p.manifest.protocol === 1)
   for (const { manifest } of ready) {
     for (const capability of manifest.capabilities) {
-      if (!visible(capability, local) || capability.version !== 1) continue
+      if (!visible(capability, local, snapshot.node.role) || capability.version !== 1) continue
       const group = bindingGroup(snapshot, capability.id)
       const apps = manifest.apps.length ? manifest.apps : ['']
       const instances = manifest.instances.length ? manifest.instances : ['default']
@@ -227,7 +229,7 @@ export function discover(snapshot: Snapshot, local: boolean) {
       if (app && manifest.apps.length && !manifest.apps.includes(app)) return []
       if (manifest.instances.length && !manifest.instances.includes(instance)) return []
       const offered = manifest.capabilities.find(
-        (c) => c.id === capability.id && c.version === 1 && visible(c, local),
+        (c) => c.id === capability.id && c.version === 1 && visible(c, local, snapshot.node.role),
       )
       return offered ? [{ capability: offered, plugin: manifest.id, app, instance, group }] : []
     })

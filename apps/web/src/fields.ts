@@ -1,6 +1,35 @@
 import { record, type Fields, type Schema } from './contracts'
 
 const names: Record<string, string> = {
+  group: '分组',
+  tags: '标签',
+  tag: '标签',
+  ids: '所选标识',
+  instance_id: '实例标识',
+  args: '启动参数',
+  project: '项目目录',
+  project_revision: '目录标识',
+  changes_default_login: '更改默认登录',
+  changes_new_threads: '更改新线程路由',
+  changes_desktop: '更改当前桌面',
+  changes_managed_cli: '更改受管选择',
+  system_keyring_may_be_shared: '可能共享系统钥匙串',
+  verified: '身份已核实',
+  policy: '建议策略',
+  min_remaining: '最低剩余百分比',
+  max_age_seconds: '样本时效（秒）',
+  remaining_percent: '剩余百分比',
+  recommended_account_id: '建议账号',
+  candidates: '候选账号',
+  automatic: '自动切换',
+  global_switch: '全局切换',
+  expires_at: '到期时间',
+  expiry: '保留的授权期限',
+  previous_expiry: '原到期时间',
+  providers: '关联供应商',
+  providers_available: '已读取供应商目录',
+  actor: '操作节点',
+  event: '变更类型',
   backup_id: '备份 ID',
   selection: '受管选择',
   config_revision: '配置版本',
@@ -152,10 +181,10 @@ export const secret = (key: string, schema?: Schema) =>
   key !== 'replace_secret' &&
   Boolean(
     schema?.writeOnly ||
-      schema?.format === 'password' ||
-      /(?:password|passwd|api[_-]?key|secret|token|authorization|credentials?|private_key|passphrase)$/i.test(
-        key,
-      ),
+    schema?.format === 'password' ||
+    /(?:password|passwd|api[_-]?key|secret|token|authorization|credentials?|private_key|passphrase)$/i.test(
+      key,
+    ),
   )
 
 // Parse a single form submission. Secrets never enter React state, query keys,
@@ -170,6 +199,7 @@ export function readFields(schema: Schema, data: FormData): Fields {
     } else if (!value) {
       if (schema.required?.includes(key)) throw new Error('请填写' + fieldName(key, field))
       if (field.type === 'array' && field.items?.type === 'string') input[key] = []
+      if (key === 'group' && data.has(key)) input[key] = ''
     } else if (field.type === 'number' || field.type === 'integer') {
       const n = Number(value)
       if (!Number.isFinite(n) || (field.type === 'integer' && !Number.isSafeInteger(n))) {

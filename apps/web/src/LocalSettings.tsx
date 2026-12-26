@@ -17,6 +17,7 @@ import {
   type Settings,
 } from './local'
 import { Sync, type Health } from './UsageSync'
+import { Delivery } from './Delivery'
 import { Modal, Notice, Panel, Pending, Table, number, time } from './ui'
 import './local.css'
 
@@ -312,6 +313,7 @@ function LocalControls() {
         <Pending />
       )}
       <Sync app="" health={health} inSettings />
+      <Delivery />
       {sessions.error ? (
         <Notice>{sessions.error.message}</Notice>
       ) : sessions.data ? (
