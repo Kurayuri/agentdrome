@@ -32,14 +32,25 @@ impl Candidate {
         if !source.is_file() {
             return Err(bad("Specify a trusted executable file"));
         }
+        Self::copy(
+            store,
+            fs::File::open(source).map_err(internal_error)?,
+            expected,
+        )
+        .await
+    }
+
+    /// Discovery and publication use the same staged bytes. A caller that
+    /// already pinned an open file need not resolve an external path again.
+    pub(super) async fn copy(
+        store: &Store,
+        mut source: impl std::io::Read,
+        expected: Option<&str>,
+    ) -> Outcome<Self> {
         let dir = store.home().join("installed");
         private_dir(&dir).map_err(internal_error)?;
         let mut file = NamedTempFile::new_in(&dir).map_err(internal_error)?;
-        std::io::copy(
-            &mut fs::File::open(source).map_err(internal_error)?,
-            &mut file,
-        )
-        .map_err(internal_error)?;
+        std::io::copy(&mut source, &mut file).map_err(internal_error)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -82,7 +93,10 @@ impl Registry {
     }
 
     fn report(&self, candidate: &Candidate) -> Value {
-        let m = &candidate.manifest;
+        self.manifest_report(&candidate.manifest, &candidate.hash)
+    }
+
+    pub(super) fn manifest_report(&self, m: &Manifest, hash: &str) -> Value {
         let current = self.plugins.get(&m.id);
         let grants = current
             .map(|p| p.info.grants.as_slice())
@@ -156,7 +170,7 @@ impl Registry {
         }) {
             reasons.push("incompatible_binding");
         }
-        json!({"manifest":m,"sha256":candidate.hash,"dependencies":dependencies,"bindings":bindings,
+        json!({"manifest":m,"sha256":hash,"dependencies":dependencies,"bindings":bindings,
             "groups":groups,"grants":grants,"changes_grants":false,"changes_bindings":false,
             "current_version":previous.map(|p|&p.version),"current_sha256":self.config.installed.get(&m.id),
             "in_place":reasons.is_empty(),"reasons":reasons})

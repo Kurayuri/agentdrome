@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "protocol": 1,
+  "examples": [
+    {"id": "minimal-rust", "name": "Minimal Rust", "version": "1.0.0"},
+    {"id": "minimal-python", "name": "Minimal Python", "version": "1.0.0"}
+  ],
+  "instances": ["default"],
+  "capability": {
+    "id": "example.double", "title": "Double a value",
+    "effect": "read", "version": 1, "visibility": "local",
+    "input_schema": {
+      "type": "object", "required": ["value"], "additionalProperties": false,
+      "properties": {"value": {"type": "integer", "minimum": 0, "maximum": 1000000}}
+    },
+    "output_schema": {
+      "type": "object", "required": ["doubled"], "additionalProperties": false,
+      "properties": {"doubled": {"type": "integer", "minimum": 0, "maximum": 2000000}}
+    }
+  },
+  "cases": [
+    {"input": {"value": 0}, "result": {"doubled": 0}},
+    {"input": {"value": 21}, "result": {"doubled": 42}},
+    {"input": {"value": 1000000}, "result": {"doubled": 2000000}}
+  ],
+  "invalid": [{}, {"value": -1}, {"value": 1000001}, {"value": 1.5}, {"value": true}, {"value": "7"}, {"value": 1, "extra": 1}]
+}

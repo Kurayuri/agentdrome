@@ -1,0 +1,46 @@
+"""Copy two reviewed sample files and write a local declaration. No code execution."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+
+HERE = Path(__file__).resolve().parent
+CONTRACT = json.loads((HERE / "compatibility.json").read_text(encoding="utf-8"))
+RUST = "agentdrome-example-rust"
+
+
+def samples(rust):
+    sources = {"minimal-rust": rust, "minimal-python": HERE / "python.py"}
+    for item in CONTRACT["examples"]:
+        manifest = dict(item, protocol=CONTRACT["protocol"], instances=CONTRACT["instances"],
+                        capabilities=[CONTRACT["capability"]])
+        yield sources[item["id"]], manifest
+
+
+def prepare(destination, rust):
+    destination.mkdir(mode=0o700)
+    entries = []
+    for source, manifest in samples(rust):
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Build and review the two example programs first")
+        name = RUST if manifest["id"] == "minimal-rust" else "python.py"
+        program = destination / name
+        with source.open("rb") as src, program.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        program.chmod(0o700)
+        entries.append({"file": name, "sha256": hashlib.sha256(program.read_bytes()).hexdigest(),
+                        "manifest": manifest})
+    index = destination / "index.json"
+    data = {"schema": 1, "source": "offline-examples", "plugins": entries}
+    index.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    index.chmod(0o600)
+    return index
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="New private directory")
+    parser.add_argument("--rust", type=Path, default=HERE / RUST)
+    args = parser.parse_args()
+    print(prepare(args.directory, args.rust))

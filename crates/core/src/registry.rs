@@ -1,9 +1,11 @@
+mod catalog;
 mod defaults;
 mod diagnostics;
 mod management;
 mod release;
 mod suite;
 mod target;
+pub use catalog::{CatalogEntry, check_manifest};
 pub use suite::{Member, Suite};
 #[cfg(test)]
 mod tests;

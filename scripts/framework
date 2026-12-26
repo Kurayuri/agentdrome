@@ -45,7 +45,7 @@ def architecture(project):
     for package in project["packages"]:
         name = package["name"].removeprefix("agentdrome-")
         path = Path(package["manifest_path"]).relative_to(ROOT)
-        plugin = path.parts[0] == "plugins"
+        plugin = path.parts[0] in {"plugins", "examples"}
         allowed = PLUGIN_DEPS if plugin else DEPENDENCIES[name]
         direct = {d["name"].removeprefix("agentdrome-") for d in package["dependencies"]
                   if d["name"] in names}
@@ -134,6 +134,8 @@ def bundle_guides(folder):
         "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
         "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
         "alternate-telemetry/README.md", "alternate-telemetry/test_roundtrip.py",
+        "minimal/README.md", "minimal/python.py", "minimal/compatibility.json",
+        "minimal/prepare.py", "minimal/verify.py", "minimal/rust/Cargo.toml", "minimal/rust/src/main.rs",
     ])
     for file in files:
         dest = folder / file.relative_to(ROOT)
@@ -225,6 +227,17 @@ def source(project):
         finish(tar, output)
 
 
+def bundle_programs(packages, target, folder):
+    for package in packages:
+        path = Path(package["manifest_path"]).relative_to(ROOT)
+        # Keep sample executables outside the directory of bundled plugins.
+        destination = folder / "examples" / path.parts[1] if path.parts[0] == "examples" else folder
+        for tool in package["targets"]:
+            if "bin" in tool["kind"]:
+                destination.mkdir(exist_ok=True, parents=True)
+                shutil.copy2(target / tool["name"], destination)
+
+
 def package(project, browser):
     if sys.platform != "linux":
         raise SystemExit("The first binary bundle targets Linux")
@@ -241,10 +254,7 @@ def package(project, browser):
         tmp = Path(temporary)
         folder = tmp / name
         folder.mkdir()
-        for package in packages:
-            for tool in package["targets"]:
-                if "bin" in tool["kind"]:
-                    shutil.copy2(target / tool["name"], folder)
+        bundle_programs(packages, target, folder)
         shutil.copytree(WEB / "dist", folder / "web")
         bundle_guides(folder)
         sums = "".join(f"{digest(f)}  {f.relative_to(folder)}\n"
