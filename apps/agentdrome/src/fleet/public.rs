@@ -38,7 +38,7 @@ pub(super) fn version(value: Option<&str>) -> Option<String> {
     let mut parts = text.split(['-', '+']).next()?.split('.');
     for _ in 0..3 {
         let v = parts.next()?;
-        if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        if v.parse::<u64>().is_err() {
             return None;
         }
     }
@@ -152,6 +152,7 @@ mod tests {
         let mut snapshot = snapshot();
         assert!(version(snapshot.host_version.as_deref()).is_none());
         assert!(version(Some("1.2.3\nsecret")).is_none());
+        assert!(version(Some("18446744073709551616.2.3")).is_none());
         assert_eq!(version(Some("0.2.0-rc.1")).as_deref(), Some("0.2.0-rc.1"));
         let hub = catalog(&snapshot).unwrap();
         assert_eq!(hub.len(), 1);

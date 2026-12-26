@@ -419,6 +419,7 @@ impl Registry {
         Snapshot {
             host_version: None,
             supports_expected_plugin: Some(true),
+            service: None,
             requires_transfer: self
                 .config
                 .bindings

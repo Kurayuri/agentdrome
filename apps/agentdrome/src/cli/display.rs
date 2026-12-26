@@ -191,6 +191,36 @@ fn contract(value: &Value) -> String {
     format!("{} {versions}", field(value, "state"))
 }
 
+fn service(out: &mut String, view: &Value) {
+    if !view.is_object() {
+        out.push_str("  service not reported\n");
+        return;
+    }
+    writeln!(
+        out,
+        "  service {}  uptime at observation {}s  rollout history {}",
+        field(view, "mode"),
+        field(view, "uptime_seconds"),
+        field(view, "history_status"),
+    )
+    .unwrap();
+    for update in rows(&view["rollouts"]) {
+        writeln!(
+            out,
+            "    batch={}  {}  {} -> {}  result={}  stage={}  started {}  finished {}",
+            field(update, "batch"),
+            field(update, "action"),
+            field(update, "from_version"),
+            field(update, "to_version"),
+            field(update, "status"),
+            field(update, "stage"),
+            observed(&update["started_at"]),
+            observed(&update["finished_at"]),
+        )
+        .unwrap();
+    }
+}
+
 fn fleet(data: &Value) -> String {
     let mut out = String::new();
     for row in rows(&data["nodes"]) {
@@ -239,6 +269,7 @@ fn fleet(data: &Value) -> String {
                 field(observation, "public_targets")
             )
             .unwrap();
+            service(&mut out, &observation["service"]);
         }
         if !comparison.is_null() {
             writeln!(
@@ -359,6 +390,7 @@ fn plugins(data: &Value) -> String {
 
 fn capabilities(data: &Value) -> String {
     let mut out = String::new();
+    service(&mut out, &data["service"]);
     for plugin in rows(&data["plugins"]) {
         let m = &plugin["manifest"];
         let apps = rows(&m["apps"])
@@ -430,6 +462,24 @@ mod tests {
         assert!(text.contains("offline") && text.contains("historical"));
         assert!(text.contains("host not reported"));
         assert!(text.contains("status/a/default  hub=ready v2  node=disabled v1"));
+    }
+
+    #[test]
+    fn service_keeps_historical_uptime_and_shows_rollout_results() {
+        let service = json!({"mode":"serving","uptime_seconds":128,"history_status":"ok",
+            "rollouts":[{"batch":"canary-2","action":"rollback","status":"rolled_back",
+                "from_version":"0.3.0","to_version":"0.2.0","stage":"healthy","started_at":1700000000,
+                "finished_at":1700000030,"raw":"private"}]});
+        let report = fleet(
+            &json!({"nodes":[{"mode":"historical","node":{"online":false},
+            "observation":{"at":1700000060,"service":service}}]}),
+        );
+        assert!(report.contains("historical") && report.contains("uptime at observation 128s"));
+        for text in [report, capabilities(&json!({"service":service}))] {
+            assert!(text.contains("batch=canary-2") && text.contains("rollback  0.3.0 -> 0.2.0"));
+            assert!(text.contains("result=rolled_back") && text.contains("stage=healthy"));
+            assert!(!text.contains("private"));
+        }
     }
 
     #[test]

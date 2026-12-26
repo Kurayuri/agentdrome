@@ -2,6 +2,7 @@
 //! Cache only a fixed set of status fields. Never retain a raw plugin response,
 //! command, credential, client path, or an action that could be replayed.
 mod public;
+pub(crate) mod service;
 
 use crate::host::{App, invalid};
 use agentdrome_contracts::{
@@ -71,6 +72,8 @@ struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    service: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     public: Option<public::Catalog>,
 }
 
@@ -78,7 +81,7 @@ impl Observation {
     fn summary(&self) -> Value {
         json!({
             "at":self.at, "partial":self.partial, "entries":self.entries,
-            "host_version":self.host_version,
+            "host_version":self.host_version, "service":self.service,
             "public_targets":self.public.as_ref().map(public::Catalog::len),
         })
     }
@@ -192,6 +195,8 @@ async fn observe(app: &App, node: &Node) -> Outcome<Observation> {
     if snapshot.node.id != node.id || snapshot.node.role != node.role || !snapshot.node.online {
         return Err(invalid());
     }
+    // Uptime belongs to the snapshot, not the end of the slower native probes.
+    let at = now();
     let (targets, truncated) = targets(&snapshot);
     let count = targets.len();
     let public = public::catalog(&snapshot);
@@ -203,7 +208,8 @@ async fn observe(app: &App, node: &Node) -> Outcome<Observation> {
         .await;
     // The host responded even if every native status probe failed.
     Ok(Observation {
-        at: now(),
+        at,
+        service: snapshot.service,
         partial: truncated || entries.len() != count || public.is_none(),
         entries,
         host_version: public::version(snapshot.host_version.as_deref()),
@@ -246,7 +252,13 @@ impl Fleet {
         }
 
         let current = app.network.nodes();
-        observations.retain(|id, _| {
+        observations.retain(|id, observation| {
+            // Cached observations can outlive an upgrade. Apply today's
+            // whitelist before either display or persistence.
+            observation.service = observation
+                .service
+                .as_ref()
+                .and_then(|view| service::checked(id, view));
             current
                 .iter()
                 .any(|node| node.id == *id && allowed(app, node))
@@ -319,6 +331,7 @@ mod tests {
         let view = legacy.summary();
         assert_eq!(view["at"], 4);
         assert!(view["host_version"].is_null());
+        assert!(view["service"].is_null());
         assert!(view["public_targets"].is_null());
     }
 

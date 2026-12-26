@@ -33,6 +33,7 @@
 | `tests/framework/callers.py`、`plugins/callers/src/tests.rs` | 本机调用方的供应商版本、撤权、预算、并发、重复尝试、重启与审计 |
 | `tests/framework/native.py` | 模拟客户端和 Unix socket，进程生命周期、原生登录配置隔离、配额、供应商修订与切换 |
 | `tests/framework/managed_usage.py` | 默认目录与独立账号、Gemini 供应商目录的会话合并、重复日志、增量游标及适配器恢复 |
+| `tests/framework/fleet_service.py` | [服务健康和升级记录](node-health.md)、中心权限、离线快照、旧版和损坏记录 |
 | `tests/framework/account_transfer.py` | [本机账号库交接](account-transfer.md)、独立密钥、旧表单失效、撤权、分页中断、读回异常和反向回退 |
 | `tests/framework/identity_import.py` | Auth Hub 和 Cockpit 摘要快照、过滤、待补录状态、已删除身份、拒绝详情与视图 |
 | `tests/framework/network.py` | 一中心双节点的授权、确认与账本隔离，真宿主双向 TLS、离线写入和补传、撤权、合成流响应和账本恢复 |
