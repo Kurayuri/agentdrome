@@ -1,5 +1,9 @@
 //! Read-only metadata checks. Never use this diagnostic for
 //! authorization; a path may change between samples or after the report.
+#[cfg(any(windows, test))]
+mod dacl;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod macos;
 #[cfg(windows)]
 mod windows;
 use super::{
@@ -14,7 +18,14 @@ const MAX_DEPTH: usize = 64;
 pub enum Inspection {
     Missing,
     OwnerModeMatch,
+    OwnerModeMatchAclUnverified,
+    AncestorOwnerMismatch,
+    AncestorModeMismatch,
     OwnerMatchAclUnverified,
+    OwnerMatchDaclUnrestricted,
+    OwnerMatchDaclEmpty,
+    OwnerMatchDaclOtherGrant,
+    OwnerMatchDaclLimited,
     OwnerMismatch,
     ModeMismatch,
     PermissionsUnverified,
@@ -29,6 +40,18 @@ impl Inspection {
     pub fn blocked(self) -> bool {
         !matches!(self, Self::Missing | Self::OwnerModeMatch)
     }
+
+    /// Only the selected Windows directory's DACL was classified. This
+    /// does not test effective access, inheritance on children or ancestors.
+    pub fn acl_checked(self) -> bool {
+        matches!(
+            self,
+            Self::OwnerMatchDaclUnrestricted
+                | Self::OwnerMatchDaclEmpty
+                | Self::OwnerMatchDaclOtherGrant
+                | Self::OwnerMatchDaclLimited
+        )
+    }
 }
 
 pub fn inspect(explicit: Option<&Path>) -> Result<(Home, Inspection)> {
@@ -41,29 +64,28 @@ pub fn inspect(explicit: Option<&Path>) -> Result<(Home, Inspection)> {
         },
         None => resolve(None)?,
     };
+    #[cfg(target_os = "macos")]
+    let report = macos::inspect(&home.path, explicit.is_some(), sample);
+    #[cfg(not(target_os = "macos"))]
     let report = walk(&home.path, sample);
     #[cfg(windows)]
-    let report = with_windows_owner(report, explicit, windows::owner_matches);
+    let report = with_windows_security(report, explicit, windows::permissions);
     Ok((home, report))
 }
 
 // Only an explicitly selected, existing directory gets a read-control
 // request. No token or owner queries for implicit or historical locations.
 #[cfg(any(windows, test))]
-fn with_windows_owner(
+fn with_windows_security(
     report: Inspection,
     explicit: Option<&Path>,
-    query: impl FnOnce(&Path) -> Option<bool>,
+    query: impl FnOnce(&Path) -> Option<Inspection>,
 ) -> Inspection {
     let Some(path) = explicit.filter(|_| report == Inspection::PermissionsUnverified) else {
         return report;
     };
     // Keep the exact component sequence checked in walk(), without a trailing slash.
-    match query(&path.components().collect::<PathBuf>()) {
-        Some(true) => Inspection::OwnerMatchAclUnverified,
-        Some(false) => Inspection::OwnerMismatch,
-        None => Inspection::PermissionsUnverified,
-    }
+    query(&path.components().collect::<PathBuf>()).unwrap_or(Inspection::PermissionsUnverified)
 }
 
 pub(super) fn occupied(path: &Path) -> io::Result<bool> {
@@ -81,6 +103,14 @@ pub(super) fn occupied(path: &Path) -> io::Result<bool> {
 }
 
 fn walk(path: &Path, read: impl Fn(&Path) -> io::Result<Entry>) -> Inspection {
+    walk_with_ancestors(path, read, |_| None)
+}
+
+fn walk_with_ancestors(
+    path: &Path,
+    read: impl Fn(&Path) -> io::Result<Entry>,
+    check_ancestor: impl Fn(Option<UnixDirectory>) -> Option<Inspection>,
+) -> Inspection {
     use Inspection::*;
     let normal = || {
         path.components()
@@ -111,23 +141,37 @@ fn walk(path: &Path, read: impl Fn(&Path) -> io::Result<Entry>) -> Inspection {
         match read(&prefix) {
             Ok(Entry::Link) => return LinkOrReparsePoint,
             Ok(Entry::Other) => return NotDirectory,
-            Ok(Entry::Directory(mode)) => last = mode,
+            Ok(Entry::Directory(metadata)) => {
+                if prefix != path
+                    && let Some(reason) = check_ancestor(metadata)
+                {
+                    return reason;
+                }
+                last = metadata;
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Missing,
             Err(_) => return Inaccessible,
         }
     }
     match last {
-        Some((false, _)) => OwnerMismatch,
-        Some((true, mode)) if mode & 0o7777 == 0o700 => OwnerModeMatch,
+        Some(dir) if dir.uid != dir.euid => OwnerMismatch,
+        Some(dir) if dir.mode & 0o7777 == 0o700 => OwnerModeMatch,
         Some(_) => ModeMismatch,
         None => PermissionsUnverified,
     }
 }
 
+#[derive(Clone, Copy)]
+struct UnixDirectory {
+    uid: u32,
+    euid: u32,
+    mode: u32,
+}
+
 enum Entry {
     Link,
     Other,
-    Directory(Option<(bool, u32)>),
+    Directory(Option<UnixDirectory>),
 }
 
 fn sample(path: &Path) -> io::Result<Entry> {
@@ -147,23 +191,22 @@ fn sample(path: &Path) -> io::Result<Entry> {
         return Ok(Entry::Other);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mode = {
+    let directory = {
         use std::os::unix::fs::MetadataExt;
         #[cfg(target_os = "linux")]
-        let uid = rustix::process::geteuid().as_raw();
+        let euid = rustix::process::geteuid().as_raw();
         #[cfg(target_os = "macos")]
-        let uid = {
-            unsafe extern "C" {
-                fn geteuid() -> u32;
-            }
-            // SAFETY: Darwin's uid_t is u32. geteuid takes no arguments.
-            unsafe { geteuid() }
-        };
-        Some((meta.uid() == uid, meta.mode()))
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        let euid = unsafe { libc::geteuid() };
+        Some(UnixDirectory {
+            uid: meta.uid(),
+            euid,
+            mode: meta.mode(),
+        })
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let mode = None;
-    Ok(Entry::Directory(mode))
+    let directory = None;
+    Ok(Entry::Directory(directory))
 }
 
 #[cfg(windows)]

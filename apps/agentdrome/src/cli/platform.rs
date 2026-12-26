@@ -19,7 +19,7 @@ pub(super) fn show(explicit: Option<&Path>, compact: bool, inspect_state: bool) 
         Ok((home, Some(result))) => json!({
             "status": if result.blocked() { "blocked" } else { "candidate" },
             "location": serde_json::to_value(home)?,
-            "inspection": {"status": result, "acl_checked": false},
+            "inspection": {"status": result, "acl_checked": result.acl_checked()},
         }),
         Ok((home, None)) => json!({
             "status": "candidate",

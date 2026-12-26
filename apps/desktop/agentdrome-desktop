@@ -39,7 +39,10 @@ def main():
     home = args.home.absolute() if args.home else default_home()
     if args.once:
         report = refresh(binary, home).report
-        print(json.dumps(asdict(report), separators=(",", ":")))
+        data = asdict(report)
+        if report.usage and not report.usage.prompt_model_groups:
+            del data["usage"]["prompt_model_groups"]
+        print(json.dumps(data, separators=(",", ":")))
         return 0 if report.connected else 1
     if not sys.platform.startswith("linux") or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         parser.error("需要 Linux 图形桌面。无桌面环境请使用 --once")

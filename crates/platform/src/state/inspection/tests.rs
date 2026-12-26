@@ -62,18 +62,25 @@ fn stop_before_descending_through_an_unsafe_or_missing_parent() {
 
 #[test]
 fn only_the_final_directory_contributes_the_owner_and_mode_sample() {
+    let directory = |uid, mode| {
+        Some(UnixDirectory {
+            uid,
+            euid: 501,
+            mode,
+        })
+    };
     for (metadata, expected) in [
         (None, PermissionsUnverified),
-        (Some((false, 0o700)), OwnerMismatch),
-        (Some((true, 0o750)), ModeMismatch),
-        (Some((true, 0o600)), ModeMismatch),
-        (Some((true, 0o40700)), OwnerModeMatch),
+        (directory(502, 0o700), OwnerMismatch),
+        (directory(501, 0o750), ModeMismatch),
+        (directory(501, 0o600), ModeMismatch),
+        (directory(501, 0o40700), OwnerModeMatch),
     ] {
         let result = walk(&root(), |p| {
             Ok(Entry::Directory(if p == root() {
                 metadata
             } else {
-                Some((false, 0o755))
+                directory(0, 0o755)
             }))
         });
         assert_eq!(result, expected);
@@ -84,7 +91,7 @@ fn only_the_final_directory_contributes_the_owner_and_mode_sample() {
 #[test]
 fn windows_owner_is_never_queried_without_an_explicit_existing_directory() {
     let path = root();
-    let absent = with_windows_owner(PermissionsUnverified, None, |_| panic!());
+    let absent = with_windows_security(PermissionsUnverified, None, |_| panic!());
     assert_eq!(absent, PermissionsUnverified);
     for result in [
         Missing,
@@ -95,25 +102,32 @@ fn windows_owner_is_never_queried_without_an_explicit_existing_directory() {
         TooDeep,
     ] {
         assert_eq!(
-            with_windows_owner(result, Some(&path), |_| panic!()),
+            with_windows_security(result, Some(&path), |_| panic!()),
             result
         );
     }
 }
 
 #[test]
-fn matching_owner_is_not_an_acl_check() {
+fn windows_dacl_diagnostics_never_authorize_a_directory() {
     let path = root();
-    for (owner, expected) in [
-        (Some(true), OwnerMatchAclUnverified),
-        (Some(false), OwnerMismatch),
-        (None, PermissionsUnverified),
+    for (answer, checked) in [
+        (None, false),
+        (Some(OwnerMismatch), false),
+        (Some(OwnerMatchAclUnverified), false),
+        (Some(OwnerMatchDaclUnrestricted), true),
+        (Some(OwnerMatchDaclEmpty), true),
+        (Some(OwnerMatchDaclOtherGrant), true),
+        (Some(OwnerMatchDaclLimited), true),
     ] {
-        let result = with_windows_owner(PermissionsUnverified, Some(&path.join("")), |selected| {
-            assert_eq!(selected.as_os_str(), path.as_os_str());
-            owner
-        });
-        assert_eq!(result, expected);
+        let result =
+            with_windows_security(PermissionsUnverified, Some(&path.join("")), |selected| {
+                assert_eq!(selected.as_os_str(), path.as_os_str());
+                answer
+            });
+        assert_eq!(result, answer.unwrap_or(PermissionsUnverified));
+        assert_eq!(result.acl_checked(), checked);
         assert!(result.blocked());
     }
+    assert!(!OwnerModeMatch.acl_checked());
 }

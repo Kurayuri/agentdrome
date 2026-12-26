@@ -109,7 +109,19 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(self.report("--inspect-state")["inspection"]["status"], "missing")
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_existing_state_inspection_is_read_only_and_acl_is_unverified(self):
+    def assert_windows_inspection(self, report):
+        classified = {
+            "owner_match_dacl_unrestricted", "owner_match_dacl_empty",
+            "owner_match_dacl_limited", "owner_match_dacl_other_grant",
+        }
+        # A temporary directory can inherit complex rules. Elevated creators
+        # can also get Administrators as the owner instead of their own SID.
+        status = report["inspection"]["status"]
+        self.assertIn(status, classified | {"owner_match_acl_unverified", "owner_mismatch"})
+        self.assertEqual(report["inspection"], {"status": status, "acl_checked": status in classified})
+        self.assertEqual(report["status"], "blocked")
+
+    def test_existing_state_inspection_is_read_only(self):
         state = self.root / "selected"
         state.mkdir(mode=0o700)
         self.env["AGENTDROME_HOME"] = str(state)
@@ -117,15 +129,15 @@ class Diagnostics(unittest.TestCase):
         marker.write_bytes(b"must-not-read")
         self.assertNotIn("inspection", self.report())
         report = self.report("--inspect-state")
-        status = report["inspection"]["status"]
         if SYSTEM == "windows":
-            # Elevated Windows processes can create directories owned by
-            # Administrators. Never treat a group as the current user's SID.
-            self.assertIn(status, ("owner_match_acl_unverified", "owner_mismatch"))
+            self.assert_windows_inspection(report)
+        elif SYSTEM == "macos":
+            self.assertEqual(report["inspection"], {"status": "owner_mode_match_acl_unverified",
+                                                    "acl_checked": False})
+            self.assertEqual(report["status"], "blocked")
         else:
-            self.assertEqual(status, "owner_mode_match")
-        self.assertEqual(report["inspection"], {"status": status, "acl_checked": False})
-        self.assertEqual(report["status"], "blocked" if SYSTEM == "windows" else "candidate")
+            self.assertEqual(report["inspection"], {"status": "owner_mode_match", "acl_checked": False})
+            self.assertEqual(report["status"], "candidate")
         for file in (marker, marker / "child"):
             report = self.report("--inspect-state", "--home", file)
             self.assertEqual(report["inspection"]["status"], "not_directory")
@@ -138,19 +150,48 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(list(state.iterdir()), [marker])
         self.assertEqual(marker.read_bytes(), b"must-not-read")
 
-    @unittest.skipUnless(SYSTEM == "windows", "Windows owner comparisons")
-    def test_windows_owner_check_requires_explicit_selection_and_never_authorizes(self):
+    @unittest.skipUnless(SYSTEM == "windows", "Windows owner and DACL comparisons")
+    def test_windows_permissions_require_explicit_selection_and_never_authorize(self):
         state = self.root / "Local/Agentdrome"
         state.mkdir(parents=True)
         implicit = self.report("--inspect-state")
         self.assertEqual(implicit["inspection"], {"status": "permissions_unverified", "acl_checked": False})
         self.assertEqual(implicit["status"], "blocked")
         explicit = self.report("--inspect-state", "--home", state)
-        self.assertEqual(explicit["status"], "blocked")
-        self.assertEqual(set(explicit["inspection"]), {"status", "acl_checked"})
-        self.assertFalse(explicit["inspection"]["acl_checked"])
-        self.assertIn(explicit["inspection"]["status"], ("owner_match_acl_unverified", "owner_mismatch"))
+        self.assert_windows_inspection(explicit)
+        self.env["AGENTDROME_HOME"] = str(state)
+        self.assertEqual(self.report("--inspect-state"), explicit)
         self.assertEqual(list(state.iterdir()), [])
+
+    @unittest.skipUnless(SYSTEM == "macos", "macOS explicit ancestor diagnostics")
+    def test_macos_shared_ancestors_do_not_override_legacy_or_default_selection(self):
+        default = self.root / "Library/Application Support/Agentdrome"
+        default.mkdir(parents=True, mode=0o700)
+        initial = self.report("--inspect-state")
+        self.assertEqual(initial["status"], "blocked")
+        self.assertEqual(initial["inspection"], {
+            "status": "owner_mode_match_acl_unverified", "acl_checked": False})
+
+        shared = self.root / "shared"
+        shared.mkdir(mode=0o700)
+        private = shared / "selected"
+        private.mkdir(mode=0o700)
+        self.env["XDG_STATE_HOME"] = str(shared)
+        old = shared / "agentdrome"
+        for mode in (0o770, 0o702):
+            shared.chmod(mode)
+            for path in (private, old):
+                report = self.report("--inspect-state", "--home", path)
+                self.assertEqual(report["status"], "blocked")
+                self.assertEqual(report["inspection"], {
+                    "status": "ancestor_mode_mismatch", "acl_checked": False})
+            self.assertEqual(shared.stat().st_mode & 0o777, mode)
+            self.assertEqual(self.report("--inspect-state"), initial)
+            self.assertFalse(old.exists())
+        old.mkdir(mode=0o700)
+        self.assertIn("--home", self.report("--inspect-state")["message"])
+        self.assertEqual(list(private.iterdir()), [])
+        self.assertEqual(list(default.iterdir()), [])
 
     @unittest.skipIf(SYSTEM == "windows", "creating symlinks may require privileges")
     def test_inspection_stops_at_links_including_dangling_ancestors(self):
