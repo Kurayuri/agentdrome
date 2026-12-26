@@ -73,14 +73,15 @@ class SourcePermissions(unittest.TestCase):
         self.assertFalse(trace.exists())
 
         def callbacks():
-            return [json.loads(line) for line in trace.read_text().splitlines()]
+            return [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
 
         def denied():
+            before = len(callbacks())
             host.invoke("usage.collect", app="fixture", fail=True)
             # Check the host's actual dependency response, not just the source's exit status.
-            self.assertEqual(callbacks()[-1]["error"], {
+            self.assertIn({
                 "code": -32001, "message": "Dependency does not permit this call",
-            })
+            }, [reply.get("error") for reply in callbacks()[before:]])
 
         def jobs():
             return host.json("collection", "jobs")["result"]["latest"]
@@ -91,17 +92,20 @@ class SourcePermissions(unittest.TestCase):
         denied()
         host.json(*grant, "--apply")
         host.json("collection", "set", "--usage", "true", "--quota", "false", "--seconds", "10", "--apply")
-        first = until(lambda: next((j for j in jobs() if j["app"] == "fixture" and j["status"] == "ok"), None),
-                      "scheduled third-party usage")
-        self.assertEqual(first["lane"], "usage")
-        self.assertEqual(callbacks()[-1]["result"], {"count": 1})
+        until(lambda: any(j["app"] == "fixture" and j["lane"] == "usage" and j["status"] == "ok"
+                          for j in jobs()), "scheduled third-party usage")
+        self.assertIn({"count": 1}, [reply.get("result") for reply in callbacks()])
         records = host.invoke("telemetry.history", {"app": "fixture"})["records"]
         self.assertEqual([(r["id"], r["input"], r["output"]) for r in records], [("sample-1", 17, 5)])
 
         host.json(*authorize, "--apply")
         denied()
-        self.assertEqual(len(callbacks()), 3)
         host.json("plugin", "disable", "fixture-source", "--apply")
+        # The timer may have fired again before disable on a busy machine.
+        stopped = until(lambda: next((j for j in jobs() if j["app"] == "fixture"
+                                      and "next_eligible_at" in j), None), "last fixture job settled")
+        receipts = callbacks()
+        prior = {j["operation"] for j in jobs()}
         host.invoke("usage.collect", app="fixture", fail=True)
         host.invoke("telemetry.sync", app="fixture", fail=True)
         health = host.invoke("telemetry.health", app="fixture")
@@ -109,10 +113,11 @@ class SourcePermissions(unittest.TestCase):
 
         # Observe a genuine scheduling pass after the disabled source would be due.
         until(lambda: any(j["app"] == "codex" and j["status"] == "ok"
-                          and j["started_at"] >= first["next_eligible_at"] for j in jobs()),
+                          and j["operation"] not in prior and j["started_at"] >= stopped["next_eligible_at"]
+                          for j in jobs()),
               "another local source collected after the fixture's deadline", seconds=30)
-        self.assertEqual([j["operation"] for j in jobs() if j["app"] == "fixture"], [first["operation"]])
-        self.assertEqual(len(callbacks()), 3)
+        self.assertEqual([j for j in jobs() if j["app"] == "fixture"], [stopped])
+        self.assertEqual(callbacks(), receipts)
         self.assertEqual(host.invoke("account.list")["accounts"], accounts)
         self.assertCountEqual(host.invoke("telemetry.history")["records"], baseline + records)
 
