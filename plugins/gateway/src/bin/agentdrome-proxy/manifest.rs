@@ -15,6 +15,9 @@ pub(super) fn manifest() -> Manifest {
     .requires("provider.get")
     .requires("account.get")
     .requires("routing.select")
+    .requires("gateway.filter.request")
+    .requires("gateway.filter.privacy")
+    .requires("gateway.filter.event")
     .requires("quota.targets")
     .requires("telemetry.quota_status")
     .capability(
@@ -35,6 +38,10 @@ pub(super) fn manifest() -> Manifest {
                   "alternatives":{"type":"array","title":"备选供应商","maxItems":7,
                     "items":{"type":"object","additionalProperties":false,"required":["provider_id"],
                         "properties":{"provider_id":uuid,"weight":weight}}},
+                  "filters":{"type":"array","maxItems":3,"title":"逐项确认原文处理器",
+                    "items":{"type":"object","additionalProperties":false,"required":["stage","id"],
+                        "properties":{"stage":{"type":"string","enum":["request","privacy","event"]},
+                            "id":{"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"}}}},
                   "allow_retry":{"type":"boolean","title":"允许安全重试","default":false}}})),
     )
     .capability(
@@ -69,6 +76,7 @@ pub(super) fn manifest() -> Manifest {
             .input(json!({"type":"object","additionalProperties":false,
                 "required":["boot","attempt","outcome"],
                 "properties":{"boot":uuid,"attempt":uuid,
+                    "filter_failure":{"enum":["request","privacy","event",null]},
                     "outcome":{"enum":["unsubmitted","rejected","success","failed","unknown","cancelled","denied"]}}})),
     );
     // Only inspect resolutions. Never ask a sender to make a test request.

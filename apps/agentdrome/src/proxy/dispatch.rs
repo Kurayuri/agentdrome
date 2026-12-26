@@ -115,7 +115,7 @@ impl Attempt<'_> {
             // The adapter already sent the public request rejection. A
             // refused event interrupts an open stream without appending a
             // forged application event or a normal EOF.
-            if stage == "event" {
+            if reply["interrupt"] == true {
                 let _ = self.tx.send(Value::Null).await;
             }
             return Ok(None);

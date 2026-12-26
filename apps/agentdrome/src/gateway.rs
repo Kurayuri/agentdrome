@@ -90,7 +90,7 @@ impl App {
                 .await)
         };
         let pump = async {
-            let mut published = false;
+            let mut published_sse = None;
             let mut measured = None;
             let mut possibly_billed = false;
             let mut observation = Observation {
@@ -123,23 +123,25 @@ impl App {
                     continue;
                 }
                 let public = if frame["status"].is_u64() {
+                    if published_sse.replace(frame["sse"] == true).is_some() {
+                        return Err(Fault::new("plugin_protocol", "Duplicate gateway headers"));
+                    }
                     json!({"status":frame["status"],"sse":frame["sse"]==true})
-                } else if frame["chunk"].is_string() {
+                } else if published_sse.is_some() && frame["chunk"].is_string() {
                     json!({"chunk":frame["chunk"].take()})
                 } else {
                     return Err(Fault::new("plugin_protocol", "Invalid gateway frame"));
                 };
-                published = true;
                 events
                     .send(public)
                     .await
                     .map_err(|_| Fault::new("cancelled", "Peer closed stream"))?;
             }
-            Ok((published, measured, possibly_billed))
+            Ok((published_sse, measured, possibly_billed))
         };
-        let (result, (published, measured, possibly_billed)) = tokio::try_join!(call, pump)?;
+        let (result, (published_sse, measured, possibly_billed)) = tokio::try_join!(call, pump)?;
         let result = result?;
-        if let Some(route) = local.filter(|_| !published) {
+        if let Some(route) = local.filter(|_| published_sse.is_none()) {
             // The private retry signal is never forwarded to a peer and can
             // only precede the first response header from the bundled adapter.
             if route["adapter"]["id"] == "gateway"
@@ -171,6 +173,7 @@ impl App {
                 return Err(Fault::new("plugin_protocol", "Invalid processor result"));
             }
             summary["filter_failure"] = stage.clone();
+            summary["interrupt"] = json!(published_sse == Some(true));
         }
         if local.is_some()
             && let Some(outcome) = measured
