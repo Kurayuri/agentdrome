@@ -22,7 +22,7 @@ pub(super) fn estimate(
     points: &[Point],
     to: i64,
     reset: Option<i64>,
-    failure: Option<i64>,
+    latest_failed: bool,
 ) -> Forecast {
     let mut estimate = Forecast::default();
     let last = points.last().unwrap();
@@ -39,7 +39,7 @@ pub(super) fn estimate(
         estimate.observed_exhaustion = true;
         return estimate;
     }
-    if failure.is_some_and(|at| at > last.at) {
+    if latest_failed {
         return estimate.unavailable("最近一次观测失败");
     }
     let level = |p: &Point| {

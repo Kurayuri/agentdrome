@@ -223,3 +223,82 @@ fn revisions_and_units_do_not_join_and_failed_sample_is_not_a_zero() {
     assert_eq!(both["current"]["reason"], "最近一次观测失败");
     assert!(both["current"]["exhausted_at"].is_null());
 }
+
+#[test]
+fn scoped_quota_reports_keep_rebinding_boundaries_and_only_matching_totals() {
+    let mut swapped = observation("b", 30, 91., 500);
+    swapped["target_v2"]["account_ref"] = json!("other");
+    swapped["target_v2"]["provider_ref"] = json!("different");
+    let mut failure = swapped.clone();
+    failure["id"] = json!("b-failed");
+    failure["at"] = json!(35);
+    failure["status"] = json!("timeout");
+    failure["metrics"] = json!([]);
+    let mut ledger = Ledger::new(|op, q| {
+        if op == "telemetry.history" {
+            assert_eq!(q["account_ref"], "a");
+            return Ok(
+                json!({"records":[billed("later",45,"a","p"), billed("in-gap",35,"a","p"),
+                billed("edge",30,"a","p"), billed("first",20,"a","p")],"has_more":false}),
+            );
+        }
+        assert_eq!(q["target_id"], "t");
+        assert_eq!(q["node"], "n");
+        assert_eq!(q["app"], "codex");
+        assert!(q.get("account_ref").is_none() && q.get("provider").is_none());
+        Ok(
+            json!({"observations":[observation("new",40,10.,500), failure, swapped,
+            observation("a2",20,40.,500),observation("a1",10,20.,500)],"has_more":false}),
+        )
+    });
+    let result = quota::report(
+        &mut ledger,
+        json!({"node":"n","app":"codex","target_id":"t",
+        "account_ref":"a","provider":"p","from":0,"to":51}),
+    )
+    .unwrap();
+    assert_eq!(result["series_count"], 2);
+    assert_eq!(result["failed_observations"], 0);
+    let active = &result["series"][0];
+    assert_eq!(active["current"]["cost"]["requests"], 1);
+    assert_eq!(active["point_count"], 1);
+    let closed = &result["series"][1];
+    assert_eq!(closed["replaced_at"], 30);
+    assert_eq!(closed["point_count"], 2);
+    assert_eq!(closed["previous"]["cost"]["requests"], 1);
+    assert!(closed["current"].is_null());
+    assert!(!result.to_string().contains("different"));
+}
+
+#[test]
+fn status_filter_does_not_hide_a_later_failure_from_the_forecast() {
+    for failed_last in [true, false] {
+        let mut failure = observation(if failed_last { "z" } else { "a" }, 20, 0., 500);
+        failure["status"] = json!("timeout");
+        failure["metrics"] = json!([]);
+        let ok = observation("b", 20, 40., 500);
+        let mut observations = vec![failure, ok, observation("first", 10, 20., 500)];
+        if !failed_last {
+            observations.swap(0, 1);
+        }
+        let mut ledger = Ledger::new(|op, q| {
+            if op == "telemetry.history" {
+                return Ok(json!({"records":[],"has_more":false}));
+            }
+            assert!(q.get("status").is_none());
+            Ok(json!({"observations":observations,"has_more":false}))
+        });
+        let r = quota::report(&mut ledger, json!({"to":21,"status":"ok"})).unwrap();
+        assert_eq!(r["failed_observations"], 0);
+        let current = &r["series"][0]["current"];
+        if failed_last {
+            assert_eq!(current["reason"], "最近一次观测失败");
+            assert!(current["exhausted_at"].is_null());
+        } else {
+            assert_eq!(current["exhausted_at"], 50);
+        }
+        let r = quota::report(&mut ledger, json!({"to":21,"status":"timeout"})).unwrap();
+        assert_eq!(r["failed_observations"], 1);
+        assert_eq!(r["series_count"], 0);
+    }
+}

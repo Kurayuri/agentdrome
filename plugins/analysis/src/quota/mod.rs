@@ -3,6 +3,7 @@
 mod cycle;
 mod forecast;
 mod point;
+mod selection;
 
 use crate::{
     page::{Ledger, Page},
@@ -14,8 +15,9 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use cycle::{Cycles, split};
 use point::{Point, chart};
+use selection::Selection;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn capability() -> Capability {
     let mut input = query_schema("quota");
@@ -59,6 +61,7 @@ struct History {
     target: Option<TargetRef>,
     alias: Option<String>,
     label: String,
+    latest_failed: bool,
     points: Vec<Point>,
 }
 
@@ -124,15 +127,17 @@ pub fn report(ledger: &mut Ledger<'_>, mut query: Value) -> Result<Value> {
         query["to"] = json!(to);
     }
     let mut subjects = BTreeMap::<Key, History>::new();
-    let mut failures = BTreeMap::new();
+    let mut failures = BTreeSet::new();
     let mut targets = BTreeMap::new();
     let mut count = 0;
     let mut failed = 0;
-    ledger.observations(query.clone(), |entry| {
+    let (selection, scan) = Selection::split(&query)?;
+    ledger.observations(scan, |entry| {
         let q = entry.metric;
         if q.at >= to {
             return Ok(());
         }
+        let matches = selection.matches(&q, entry.alias.as_deref());
         let who = Subject {
             node: entry.node,
             app: q.app,
@@ -155,9 +160,16 @@ pub fn report(ledger: &mut Ledger<'_>, mut query: Value) -> Result<Value> {
             latest.earliest = q.at;
             latest.replaced_at
         });
+        if !matches {
+            return Ok(());
+        }
+        let visible = selection.includes_status(&q.status);
         if q.status != "ok" {
-            failed += 1;
-            failures.entry((who, replaced_at)).or_insert(q.at);
+            failed += usize::from(visible);
+            failures.insert((who, replaced_at));
+            return Ok(());
+        }
+        if !visible {
             return Ok(());
         }
         for m in q.metrics {
@@ -179,6 +191,9 @@ pub fn report(ledger: &mut Ledger<'_>, mut query: Value) -> Result<Value> {
                 target: q.target.clone(),
                 alias: entry.alias.clone(),
                 label: m.label.clone(),
+                // The first successful point follows all newer failures,
+                // including any in this same second with a higher ID.
+                latest_failed: failures.contains(&(who.clone(), replaced_at)),
                 points: Vec::new(),
             });
             history.points.push(Point::new(q.at, m));
@@ -193,10 +208,7 @@ pub fn report(ledger: &mut Ledger<'_>, mut query: Value) -> Result<Value> {
         .map(|(key, mut history)| {
             // telemetry.quota returns latest first, breaking ties by observation ID.
             history.points.reverse();
-            let failure = failures
-                .get(&(key.subject.clone(), key.replaced_at))
-                .copied();
-            let cycles = split(&history.points, to, failure, key.replaced_at);
+            let cycles = split(&history.points, to, history.latest_failed, key.replaced_at);
             Series {
                 key,
                 history,

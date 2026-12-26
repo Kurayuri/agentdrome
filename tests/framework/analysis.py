@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from quota_targets import KEY, OTHER, account, catalog, replace, selector
 from support import BIN, EXAMPLES, Host, ROOT
 
 
@@ -58,6 +59,8 @@ class Analysis(unittest.TestCase):
         for data in ({"from":12,"to":12}, {"account_ref":"unscoped"},
                      {"utc_offset_minutes":841}, {"kind":"other"}):
             host.invoke("analysis.usage", data, fail=True)
+        for data in ({"account_ref": "unscoped"}, {"account_alias": "unmapped"}):
+            host.invoke("analysis.quota", data, fail=True)
 
     def test_same_total_across_granularity_and_drill_down(self):
         self.seed()
@@ -114,6 +117,34 @@ class Analysis(unittest.TestCase):
         self.assertIsNone(boundary["current"])
         self.assertEqual(boundary["previous"]["samples"],2)
         self.assertEqual(host.invoke("analysis.quota",{**q,"metric":"other"})["series"],[])
+
+    def test_old_account_filters_do_not_revive_a_replaced_quota_target(self):
+        host = self.host
+        replace(host, "quota.balance", "codex")
+        first, second = account(host, "First", KEY), account(host, "Second", OTHER)
+        route = {"name": "route", "app": "codex", "protocol": "responses", "model": "demo",
+                 "base_url": "https://example.invalid/v1", "balance_method": "deepseek"}
+        for owner in (first, second):
+            saved = host.invoke("provider.save", {**route, "account_id": owner["id"]}, apply=True)
+            route["id"] = saved["id"]
+            target = catalog(host)["provider:" + saved["id"]]
+            host.invoke("telemetry.quota_refresh", {"targets": [selector(target)]},
+                        app="codex", apply=True)
+        scope = {"node": host.id, "app": "codex", "target_id": target["id"]}
+        history = host.invoke("telemetry.quota", scope)["observations"]
+        self.assertEqual([row["target_v2"]["account_ref"] for row in history],
+                         [second["id"], first["id"]])
+        mapping = [{"node": host.id, "app": "codex", "account_ref": first["id"], "alias": "old"}]
+        for filtered in ({"account_ref": first["id"]}, {"account_map": mapping, "account_alias": "old"}):
+            result = host.invoke("analysis.quota", {**scope, **filtered})
+            self.assertEqual(result["series_count"], 1)
+            row = result["series"][0]
+            self.assertEqual(row["target_v2"], history[1]["target_v2"])
+            self.assertEqual(row["replaced_at"], history[0]["at"])
+            self.assertIsNone(row["current"])
+            self.assertEqual(row["point_count"], 1)
+        current = host.invoke("analysis.quota", {**scope, "account_ref": second["id"]})
+        self.assertEqual(current["series"][0]["current"]["samples"], 1)
 
     def test_alternate_ledger_keeps_selection_order_and_results(self):
         self.seed()

@@ -39,6 +39,7 @@ interface Series {
   app: string
   provider: string
   target_v2?: TargetRef | null
+  replaced_at?: number | null
   account_alias?: string
   key: string
   label: string
@@ -59,7 +60,8 @@ type History = {
 const labels = { percent: '已用比例', remaining: '剩余额度', used: '已用额度', total: '总额度' }
 const amount = (v: number | null, unit: string) =>
   v == null ? '—' : v.toLocaleString('zh-CN', { maximumSignificantDigits: 7 }) + unit
-const seriesId = (s: Series) => JSON.stringify([s.node, s.app, s.provider, s.key, s.unit, s.target_v2])
+const seriesId = (s: Series) =>
+  JSON.stringify([s.node, s.app, s.provider, s.key, s.unit, s.target_v2, s.replaced_at])
 const title = (s: Series) =>
   [s.label || s.key, s.unit, s.node, appName(s.app), s.provider, s.target_v2?.id, s.target_v2?.revision]
     .filter(Boolean)
@@ -127,7 +129,11 @@ function Cycles({ series, offset }: { series: Series; offset: number }) {
             ),
         )}
       </Table>
-      {!series.current && <div className="panel-note">最近一次重置后没有新样本，本周期不预测。</div>}
+      {series.replaced_at != null ? (
+        <div className="panel-note">目标已于 {stamp(series.replaced_at, offset)} 换绑，原绑定不再预测。</div>
+      ) : (
+        !series.current && <div className="panel-note">最近一次重置后没有新样本，本周期不预测。</div>
+      )}
       {!series.previous && <div className="panel-note">所选范围没有上周期样本，无法比较。</div>}
       <div className="panel-note">
         部分周期从可见的首个样本起算。费用只包括周期范围内同一节点、应用且身份可核实的记录。同一身份各指标的周期费用不可相加。
@@ -243,7 +249,9 @@ export function QuotaReport({ scope }: { scope: Scope }) {
               <select value={seriesId(current)} onChange={(e) => pick(e.target.value)}>
                 {data.series.map((s, i) => (
                   <option key={seriesId(s)} value={seriesId(s)}>
-                    {i + offset + 1}. {title(s)} · {s.key}
+                    {i + offset + 1}.{' '}
+                    {s.replaced_at != null && stamp(s.replaced_at, scope.utc_offset_minutes) + ' 换绑前 · '}
+                    {title(s)} · {s.key}
                   </option>
                 ))}
               </select>

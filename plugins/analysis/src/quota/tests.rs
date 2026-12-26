@@ -10,7 +10,7 @@ fn point(at: i64, percent: f64, reset: i64) -> Point {
 }
 
 fn current(points: &[Point], to: i64) -> Value {
-    split(points, to, None, None).current.unwrap().value(false)
+    split(points, to, false, None).current.unwrap().value(false)
 }
 
 #[test]
@@ -20,7 +20,7 @@ fn stale_reset_on_boundary_starts_new_cycle_with_no_cross_cycle_forecast() {
         point(100, 2., 100),
         point(105, 25., 400),
     ];
-    let windows = split(&points, 106, None, None);
+    let windows = split(&points, 106, false, None);
     let last = windows.previous.unwrap().value(false);
     let this = windows.current.unwrap().value(false);
     assert_eq!(last["samples"], 1);

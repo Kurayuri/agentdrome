@@ -136,7 +136,7 @@ const curve = {
     cost: null,
   },
 }
-function setup(extra: Action[] = []) {
+function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve]) {
   const user = userEvent.setup()
   const calls: { capability: string; input: Fields }[] = []
   const actions = ['analysis.usage', 'telemetry.summary', 'telemetry.history', 'analysis.quota']
@@ -158,8 +158,8 @@ function setup(extra: Action[] = []) {
       'telemetry.summary': { ...total, groups: [] },
       'analysis.quota': {
         as_of: 62,
-        series: [curve],
-        series_count: 1,
+        series: quotaSeries,
+        series_count: quotaSeries.length,
         failed_observations: 2,
         has_more: false,
       },
@@ -315,6 +315,23 @@ it('keeps missing latency distinct from measured zero and displays coverage and 
   expect(calls.filter((c) => c.capability.includes('quota')).map((c) => c.capability)).toEqual([
     'analysis.quota',
   ])
+})
+
+it('lets a restored quota binding and its older interval be selected independently', async () => {
+  const restored = { ...curve, target_v2: { id: 'p', account_ref: 'a', revision: 'r' } }
+  const prior = { ...restored, current: null, replaced_at: 20 }
+  const { user, choose } = setup([], [restored, prior])
+  await choose('quota')
+  const select = await screen.findByRole('combobox', { name: /选择曲线/ })
+  const [first, second] = within(select).getAllByRole('option') as HTMLOptionElement[]
+  expect(first.value).not.toBe(second.value)
+  expect(second.textContent).toContain('换绑前')
+  await user.selectOptions(select, second)
+  expect(screen.getByText(/目标已于.*换绑/)).toBeTruthy()
+  expect(screen.queryByText(/预计耗尽/)).toBeNull()
+  expect(screen.queryByText(/最近一次重置后/)).toBeNull()
+  await user.selectOptions(select, first)
+  expect(screen.getByText(/预计耗尽/)).toBeTruthy()
 })
 
 it('keeps presentation settings separate from query inputs and validates bounded maps and transforms', () => {

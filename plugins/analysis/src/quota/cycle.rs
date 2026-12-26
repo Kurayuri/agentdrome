@@ -26,7 +26,7 @@ impl Cycle {
         start: Start,
         to: i64,
         reset: Option<i64>,
-        failure: Option<i64>,
+        latest_failed: bool,
     ) -> Self {
         let first = &points[0];
         let last = points.last().unwrap();
@@ -40,7 +40,7 @@ impl Cycle {
             last_at: last.at,
             last_percent: last.percent,
             peak_percent: points.iter().filter_map(|p| p.percent).reduce(f64::max),
-            forecast: forecast::estimate(points, to, reset, failure),
+            forecast: forecast::estimate(points, to, reset, latest_failed),
             cost: Total::default(),
         }
     }
@@ -102,7 +102,7 @@ fn reset(p: &Point) -> Option<i64> {
 pub(super) fn split(
     points: &[Point],
     to: i64,
-    failure: Option<i64>,
+    latest_failed: bool,
     replaced_at: Option<i64>,
 ) -> Cycles {
     let to = replaced_at.unwrap_or(to);
@@ -131,7 +131,7 @@ pub(super) fn split(
         };
         if let Some(new) = transition {
             if new.at > start.at {
-                previous = Some(Cycle::new(&points[index..i], start, new.at, end, None).closed());
+                previous = Some(Cycle::new(&points[index..i], start, new.at, end, false).closed());
             }
             start = new;
             end = next;
@@ -145,7 +145,7 @@ pub(super) fn split(
         start,
         end.unwrap_or(to).min(to),
         end,
-        failure,
+        latest_failed,
     );
     if replaced_at.is_some() || end.is_some_and(|t| t <= to) {
         Cycles {
