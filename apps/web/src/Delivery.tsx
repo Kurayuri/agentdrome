@@ -6,6 +6,7 @@ import { useDashboard } from './dashboard'
 import { DataState, Table, number, translate } from './ui'
 import { Pages, pageSize } from './UsagePages'
 import { DeliverySources, observedAt, SourceNode } from './DeliverySources'
+import { maintenanceAction } from './ledger/maintenance'
 import './delivery.css'
 
 interface Lane {
@@ -166,7 +167,7 @@ function Queue({ action }: { action: Action }) {
 }
 
 export function Delivery() {
-  const { local, snapshot, actions } = useDashboard()
+  const { local, snapshot, actions, launch } = useDashboard()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState('')
   if (local.id !== snapshot.node.id || !local.online) return null
@@ -179,7 +180,8 @@ export function Delivery() {
       a.capability.input_schema.properties?.diagnostics?.type === 'boolean',
   )
   const sources = findAction(actions, 'telemetry.sources')?.capability.effect === 'read'
-  if (!available.length && !sources) return null
+  const maintain = maintenanceAction(actions)
+  if (!available.length && !sources && !maintain) return null
   const current = available.find((a) => a.app === selected) ?? available[0]
   return (
     <section className="panel delivery" aria-label="本机数据维护">
@@ -204,6 +206,18 @@ export function Delivery() {
             </section>
           )}
           {sources && <DeliverySources />}
+          {maintain && (
+            <section className="delivery-section" aria-label="账本保留与清理">
+              <strong>账本保留与清理</strong>
+              <small>
+                按来源节点、应用、渠道和 UTC 日期预览影响。所有配额样本都会保留。
+                操作不可撤销，请先在「账本备份与恢复」中创建备份。
+              </small>
+              <button className="btn small delivery-refresh" onClick={() => launch({ action: maintain })}>
+                压缩或清理账本
+              </button>
+            </section>
+          )}
         </>
       )}
     </section>

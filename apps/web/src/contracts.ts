@@ -150,7 +150,7 @@ export type Reply =
   | { status: 'ok'; result: unknown }
   | { status: 'preview'; result: unknown; operation_id: string }
 
-export type Option = { label: string; value: string; app?: string; kind?: string }
+export type Option = { label: string; value: string; app?: string; kind?: string; custody?: string }
 
 export interface Request {
   action: Action

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { Account, Provider } from './Accounts'
 import { appName, findAction, type Fields } from './contracts'
 import { useDashboard, useRead, useReadEach } from './dashboard'
+import { LocalProxy, availableProxy } from './LocalProxy'
 import { ModelDirectory } from './ModelDirectory'
 import { ProviderTransfer } from './ProviderTransfer'
 import { DataState, Notice, Panel, Table, time, translate } from './ui'
@@ -164,12 +165,13 @@ function Recovery({ items }: { items: Provider[] }) {
 }
 
 export function ProviderTools(props: Tools) {
-  const { actions } = useDashboard()
+  const { actions, local, snapshot: { node } } = useDashboard()
   const [view, change] = useState('')
   const supported = (id: string) => actions.some((a) => a.capability.id === id)
   const tabs = [
     { label: '预设与复用', show: (props.add && supported('provider.presets')) || supported('provider.copy'), body: <Reuse {...props} /> },
     { label: '模型目录', show: supported('model.list'), body: <ModelDirectory {...props} /> },
+    { label: '本机代理', show: availableProxy(actions, local?.id === node.id), body: <LocalProxy {...props} /> },
     { label: '导入导出', show: supported('provider.import') || supported('provider.export'), body: <ProviderTransfer items={props.items} /> },
     { label: '备份与恢复', show: supported('provider.history') || supported('provider.selection'), body: <Recovery items={props.items} /> },
   ].filter((tab) => tab.show)

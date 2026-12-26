@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyLocal } from './local-browser.mjs'
+import { verifyProxy } from './proxy-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
@@ -441,6 +442,7 @@ async function verify() {
   await page.getByRole('button', { name: /切换节点，当前/ }).click()
   await modal.getByRole('button', { name: /Worker/ }).click()
   await page.getByText('中心分配').waitFor()
+  assert.equal(await button('本机代理').count(), 0)
   await button('登录指引', agyLogin).click()
   await button('查询', modal).click()
   await modal.getByText(/目标节点本机的控制台/).waitFor()
@@ -577,6 +579,8 @@ async function verify() {
   await verifyAnalysis({ page, hub, nav, button, modal, billing, capture, verifyMobileTables })
   checkpoint('Review two legacy snapshots and reprice only the selected historical page')
   await verifyMaintenance({ page, hub, temp, nav, button, quick, modal, field, preview, confirm, capture })
+  checkpoint('Verify explicit local proxy setup, public evidence, revocation and mobile layout')
+  await verifyProxy({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
   await verifyLocal({
     page,

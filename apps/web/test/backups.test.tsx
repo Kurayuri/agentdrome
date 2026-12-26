@@ -21,6 +21,19 @@ const preview = { status: 'preview', operation_id: '1', result } as const
 
 afterEach(cleanup)
 
+it('counts retired event markers separately and still accepts older backups', () => {
+  const counts = { ...result.counts, retired: 3 }
+  const updated = { ...preview, result: { ...result, counts, records: 13, duplicates: 11 } }
+  expect(validArchive(preview, id)).toBe(true)
+  expect(validArchive(updated, id)).toBe(true)
+  expect(validArchive({ ...preview, result: { ...result, counts } }, id)).toBe(false)
+  expect(validArchive({ ...preview, result: { ...result, counts: { ...counts, retired: null } } }, id)).toBe(
+    false,
+  )
+  render(<ArchiveResult id={id} reply={updated} />)
+  expect(screen.getByText(/去重标记 3/)).toBeTruthy()
+})
+
 it('checks backup and merge counters and requires a verified receipt on completion', () => {
   expect(validArchive(preview, id)).toBe(true)
   expect(validArchive(preview, 'telemetry.backup')).toBe(false)
