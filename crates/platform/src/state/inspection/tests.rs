@@ -62,18 +62,25 @@ fn stop_before_descending_through_an_unsafe_or_missing_parent() {
 
 #[test]
 fn only_the_final_directory_contributes_the_owner_and_mode_sample() {
+    let directory = |uid, mode| {
+        Some(UnixDirectory {
+            uid,
+            euid: 501,
+            mode,
+        })
+    };
     for (metadata, expected) in [
         (None, PermissionsUnverified),
-        (Some((false, 0o700)), OwnerMismatch),
-        (Some((true, 0o750)), ModeMismatch),
-        (Some((true, 0o600)), ModeMismatch),
-        (Some((true, 0o40700)), OwnerModeMatch),
+        (directory(502, 0o700), OwnerMismatch),
+        (directory(501, 0o750), ModeMismatch),
+        (directory(501, 0o600), ModeMismatch),
+        (directory(501, 0o40700), OwnerModeMatch),
     ] {
         let result = walk(&root(), |p| {
             Ok(Entry::Directory(if p == root() {
                 metadata
             } else {
-                Some((false, 0o755))
+                directory(0, 0o755)
             }))
         });
         assert_eq!(result, expected);
