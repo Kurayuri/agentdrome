@@ -1,0 +1,9 @@
+[package]
+name = "agentdrome-native-spec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+# Only the separate integration build registers a third synthetic client.
+example = []

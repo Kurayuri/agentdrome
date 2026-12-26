@@ -17,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/web"
 PY = [sys.executable, "-B"]
 DEPENDENCIES = {
-    "contracts": set(), "metrics": set(), "platform": set(),
+    "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
     "plugin-sdk": {"contracts"}, "core": {"contracts"}, "transport": {"contracts"},
-    "agent-adapter": {"plugin-sdk", "metrics", "platform"},
-    "agentdrome": {"contracts", "transport", "core", "platform"},
+    "agent-adapter": {"plugin-sdk", "metrics", "platform", "native-spec"},
+    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec"},
 }
-PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics"}
+PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics", "native-spec"}
 NPM = "npm.cmd" if os.name == "nt" else "npm"
 
 

@@ -14,6 +14,7 @@ agentdrome-core = { path = "crates/core" }
 agentdrome-transport = { path = "crates/transport" }
 agentdrome-metrics = { path = "crates/metrics" }
 agentdrome-platform = { path = "crates/platform" }
+agentdrome-native-spec = { path = "crates/native-spec" }
 agentdrome-agent-adapter = { path = "crates/agent-adapter" }
 anyhow = "1"
 async-trait = "0.1"

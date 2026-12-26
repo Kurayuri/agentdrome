@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agentdrome-native-spec.workspace = true
 agentdrome-metrics.workspace = true
 agentdrome-plugin-sdk.workspace = true
 anyhow.workspace = true
