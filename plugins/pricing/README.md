@@ -25,7 +25,7 @@
 ./agentdrome plugin bind pricing.quote litellm --apply
 ```
 
-导入和试算不会更改绑定。只有数据核对通过才切换。切回原手工表可用 `./agentdrome plugin bind pricing.quote pricing --apply`。切换之后新增的覆盖项保留在各自插件中。
+预览会显示 `source_plugin` 与 `target_plugin`。若 `same_implementation` 为真，当前已经绑定目标插件，重复迁入不会写入数据。导入和试算不会更改绑定。只有数据核对通过才切换。切回原手工表可用 `./agentdrome plugin bind pricing.quote pricing --apply`。切换之后新增的覆盖项保留在各自插件中。
 
 ## 更新与回退
 
@@ -34,11 +34,17 @@
 ```sh
 ./agentdrome invoke litellm.refresh
 ./agentdrome invoke litellm.refresh --apply
+./agentdrome invoke litellm.catalog --input '{"source":"staged","model":"gpt-5.4"}'
+./agentdrome invoke litellm.compare --input '{"source":"staged","records":[{"id":"sample","app":"codex","at":1,"model":"gpt-5.4","provider":"p","input":3,"output":2,"source":"fixture"}]}'
 ./agentdrome invoke litellm.update --input '{"source":"staged"}'
 ./agentdrome invoke litellm.update --input '{"source":"staged"}' --apply
 ```
 
 只有确认 `refresh` 才会通过 HTTPS 获取 [LiteLLM 公共目录](https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json)。下载限制为 32 MiB 和 25 秒。校验后仅替换暂存版本。下载或校验失败保留原目录，先查看返回的状态，避免发布旧候选。`update` 核对增删和变更数量，通过临时文件写入、回读、摘要验证和原子替换发布。使用 `source=previous` 回退上次目录，或用 `source=seed` 恢复内置版本。当前目录损坏时优先读取上次有效版本，再退回内置种子，`warning` 会标明异常。
+
+在 Web 的「插件 → 能力与权限」中选择「查看目录与计价规则」或「按本插件试算」。两者都可指定 `active`、`staged`、`previous` 或 `seed`。模型查询中的 `support` 标明目录是否精确命中、别名或规则解析结果、手工覆盖以及基础价可用性。档位和缓存费用还需按实际请求试算。更新预览给出增删及变更数量，并列出最多 20 个示例。
+
+可将 `telemetry.history` 输出中的 `records` 数组粘贴到试算输入，最多 256 条。试算会重新计算明细副本，用 `comparisons` 列出原价和候选价，并跳过日汇总。试算使用当前手工覆盖及规则，全程不改账本。只要指定了完整手工表 `rates` 就不使用目录，此时不能再指定其他目录版本。
 
 离线更新可通过 `./agentdrome invoke litellm.update --input -` 从标准输入传入 `{"source":"inline","models":{...}}`。其中 `models` 是整份 LiteLLM 字典，键为模型名，每个条目至少提供 `litellm_provider`、`input_cost_per_token`、`output_cost_per_token`。原目录中的其他模型会被移除。单价按**每 Token 美元**填写，可用十进制字符串保留精度。内置和导入数据只提取文本费率，不对图像、音频或按缓存寿命计价。
 
@@ -77,3 +83,20 @@
 ```
 
 补价按同条件的 [账本历史](../telemetry/README.md) 逐页处理，每页最多 500 行。`skipped` 显示已定价、未测量和日汇总的跳过数量。`changes` 列出这页能补齐的项目，`estimated_usd` 是拟新增的估算金额。核对后确认该页，再按 `next_offset` 查看后续页。确认时重新检查账本版本、原始记录和完整报价，任一变化都要求重新预览。已有金额包括明确零价保持不变。补价只更新执行操作的这一份账本，不重传模型请求，不修改其他节点的副本。中心需要单独补价。网关与会话应分别选择 `gateway` 和 `sessions` 通道。
+
+## 迁移并切换完整价目表
+
+公开的 `litellm.import` 只处理手工费率合并。需要整体迁移时，先备份源和目标的私有目录。目标插件必须停用，源保持启用。以下以已启用的 `litellm` 迁入新安装的 `price-rules` 为例。若已安装，请跳过安装步骤。
+
+```sh
+./agentdrome plugin install ./agentdrome-price-rules --trust --allow pricing.list
+./agentdrome plugin replace litellm price-rules --group pricing
+./agentdrome plugin replace litellm price-rules --group pricing --apply --expect "$PRICE_PLAN"
+```
+
+执行最后一条命令前，将预览中的 `plan_sha256` 存到环境变量 `PRICE_PLAN`。来源和目标任一改变都应重新预览。目标非空时必须另加 `--overwrite`。先核对 `source_summary`、`destination_summary` 的策略、目录版本、覆盖项数量和规则计数，以及 `incompatible` 缺失能力清单。记录条数包括目录和规则的分块，实际费率条数看 `manual_rates`。
+
+- 迁移保留手工单价、别名、倍率、图案匹配规则及当前、暂存、回退目录。只使用内置种子时无需复制种子内容。目标无法表达源配置时拒绝切换，例如已有本地目录或倍率时不能迁为纯手工，前缀和通配符规则不能迁入精确实现。
+- 目标的计价行为由目标插件决定。手工实现只读取手工表，目录实现会为没有覆盖项的模型查找目录价格，`price-fallback` 对缺价档位使用基础价。规则插件未配置图案时与严格目录采用同一有效报价版本。切换不会对历史账目重新计价。
+- 宿主使用私有分页协议将数据写入目标暂存目录，独立读取并核对全部记录后才同时切换三个计价能力。原文件保留。首次完整迁入后插件通过 `pricing-generation.json` 定位生效目录。
+- 如果中途退出，先检查当前的 `pricing.list` 和绑定。仍在原实现时可重新预演并重试。目标已有写入时重新核对覆盖提示。切换后若新实现已有新增写入，交换来源与目标再迁移回去，可以保留这些改动。

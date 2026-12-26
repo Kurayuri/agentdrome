@@ -29,6 +29,34 @@ pub enum Origin {
     Inline,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    #[default]
+    Active,
+    Staged,
+    Previous,
+    Seed,
+}
+
+impl Source {
+    pub fn schema() -> Value {
+        json!({"type":"string","enum":["active","staged","previous","seed"],"default":"active",
+            "title":"目录版本（生效、暂存、上一个、内置）"})
+    }
+
+    pub fn open(self, dir: &Path) -> Result<Directory> {
+        match self {
+            Self::Active => Directory::current(dir),
+            Self::Staged => Directory::read(&dir.join(STAGED)).context("没有通过校验的暂存目录"),
+            Self::Previous => {
+                Directory::read(&dir.join(PREVIOUS)).context("没有通过校验的上一个目录")
+            }
+            Self::Seed => Directory::seed(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cache {
@@ -161,14 +189,58 @@ impl Directory {
             .iter()
             .filter(|(name, rates)| previous.get(*name).is_some_and(|old| old != *rates))
             .count();
-        json!({"before":self.info(), "after":next.info(), "added":added, "removed":removed, "changed":changed})
+        let mut samples = vec![];
+        for (name, model) in newer {
+            let action = match previous.get(name) {
+                Some(original) if original == model => continue,
+                Some(_) => "changed",
+                None => "added",
+            };
+            samples.push(json!({"model":name,"action":action}));
+            if samples.len() == 20 {
+                break;
+            }
+        }
+        for name in previous
+            .keys()
+            .filter(|name| !newer.contains_key(*name))
+            .take(20 - samples.len())
+        {
+            samples.push(json!({"model":name,"action":"removed"}));
+        }
+        json!({"before":self.info(), "after":next.info(), "added":added, "removed":removed, "changed":changed,
+            "samples":samples,"has_more":added+removed+changed>samples.len()})
     }
 }
 
-pub fn inspect(dir: &Path, input: &Value) -> Result<Value> {
-    let directory = Directory::current(dir)?;
+pub fn inspect(
+    dir: &Path,
+    input: &Value,
+    settings: &crate::settings::Settings,
+    rates: &crate::catalog::Catalog,
+) -> Result<Value> {
+    let source = input
+        .get("source")
+        .cloned()
+        .map(serde_json::from_value::<Source>)
+        .transpose()?
+        .unwrap_or_default();
+    let directory = source.open(dir)?;
     let mut report = directory.info();
+    report["selected"] = json!(source);
     if let Some(model) = input["model"].as_str() {
+        agentdrome_metrics::text(model)?;
+        let override_for = |name: &str| {
+            crate::catalog::key(name, None).is_some_and(|key| rates.contains_key(&key))
+        };
+        let exact = directory.models().contains_key(model);
+        let (resolved, rule) = settings.resolve(model, exact || override_for(model));
+        let price = directory.models().get(resolved);
+        let manual = override_for(resolved);
+        report["support"] = json!({"requested":model,"rule":rule,"model":resolved,"exact_match":exact,
+            "catalog_match":price.is_some(),"manual_override":manual,"standard_available":manual||price.is_some(),
+            "message":if manual||price.is_some() {"基础费率可用。具体档位和缓存费用请用同一版本试算。"}
+                else {"未找到基础费率。若配置了单独的档位价，可通过试算检查该档位。"}});
         report["model"] = json!(model);
         report["model_prices"] = json!(directory.models().get(model));
         report["units"] = json!(
@@ -190,13 +262,9 @@ pub fn update(dir: &Path, call: &Call) -> Result<Value> {
     let before = Directory::current(dir)?;
     let next = match (call.input["source"].as_str(), call.input.get("models")) {
         (Some("inline") | None, Some(models)) => Directory::new(models.clone(), Origin::Inline)?,
-        (Some("staged") | None, None) => {
-            Directory::read(&dir.join(STAGED)).context("no valid staged catalog")?
-        }
-        (Some("previous"), None) => {
-            Directory::read(&dir.join(PREVIOUS)).context("no valid previous catalog")?
-        }
-        (Some("seed"), None) => Directory::seed()?,
+        (Some("staged") | None, None) => Source::Staged.open(dir)?,
+        (Some("previous"), None) => Source::Previous.open(dir)?,
+        (Some("seed"), None) => Source::Seed.open(dir)?,
         _ => anyhow::bail!("select a single catalog source"),
     };
     let mut change = before.changes(&next);
@@ -254,7 +322,8 @@ fn stage(dir: &Path, call: &Call, fetch: impl FnOnce() -> Result<Value>) -> Resu
     let Ok(next) = result else {
         return Ok(
             json!({"status":"failed","error":"refresh_failed","active":current.info(),
-            "message":"下载或校验失败，继续使用原目录。"}),
+            "staged_retained":dir.join(STAGED).try_exists()?,
+            "message":"下载或校验失败，继续使用原目录。若已有暂存版本，该版本来自上次成功下载。"}),
         );
     };
     next.store(dir, STAGED)?;

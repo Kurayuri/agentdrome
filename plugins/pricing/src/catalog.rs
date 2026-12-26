@@ -163,7 +163,13 @@ pub fn unoverride(dir: &Path, call: &Call) -> Result<Value> {
 
 /// Import only what the active plugin exports via pricing.list. Re-read on
 /// confirmation so a concurrent edit on either side invalidates the preview.
-pub fn import(dir: &Path, call: &Call, source: Catalog) -> Result<Value> {
+pub fn import(
+    dir: &Path,
+    call: &Call,
+    source: Catalog,
+    from: Option<&str>,
+    to: &str,
+) -> Result<Value> {
     validate(&source)?;
     let _lock = storage::lock(dir, call)?;
     let mut target = load(dir)?;
@@ -173,13 +179,20 @@ pub fn import(dir: &Path, call: &Call, source: Catalog) -> Result<Value> {
             changes.push(json!({"key":key,"before":target.get(key),"after":rate}));
         }
     }
+    let same = from == Some(to);
+    let message = if same {
+        "当前绑定已经指向本插件，无需重复迁入。要从其他表迁入，请先将计价组绑定到来源插件。"
+    } else {
+        "仅将当前计价插件的手工费率合并为本插件的覆盖项。原表和绑定保持不变，请核对差异后再切换。"
+    };
     let change = json!({
+        "source_plugin":from,"target_plugin":to,"same_implementation":same,
         "source_version":storage::digest(&serde_json::to_vec(&source)?),
         "target_version":storage::digest(&serde_json::to_vec(&target)?),
         "unchanged":source.len()-changes.len(), "changes":changes,
-        "message":"仅将当前计价插件的手工费率合并为本插件的覆盖项。原表和绑定保持不变，请核对差异后再切换。"
+        "message":message
     });
-    if storage::confirmed(call, &change)? {
+    if storage::confirmed(call, &change)? && !changes.is_empty() {
         target.extend(source);
         persist(dir, &target)?;
     }

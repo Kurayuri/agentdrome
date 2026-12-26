@@ -2,6 +2,7 @@
 //! quotation policy and owner of local updates. Candidates can be inspected
 //! and prepared before the active group changes.
 mod catalog;
+mod compare;
 mod directory;
 mod litellm;
 mod migration;
@@ -76,13 +77,20 @@ impl Policy {
         if self == Self::Manual {
             return manifest;
         }
+        let mut comparison = request;
+        comparison["properties"]["source"] = directory::Source::schema();
+        comparison["properties"]["records"]["minItems"] = json!(1);
+        comparison["properties"]["records"]["maxItems"] = json!(256);
+        comparison["properties"]["records"]["title"] =
+            json!("用量明细（可粘贴历史 records 数组，最多 256 条）");
         manifest.permission("network").requires("pricing.list")
             .capability(local("catalog","查看目录与计价规则",Effect::Read)
                 .input(json!({"type":"object","additionalProperties":false,"properties":{
-                    "model":{"type":"string","title":"精确查询单个目录模型（可选）"}}})))
+                    "source":directory::Source::schema(),
+                    "model":{"type":"string","title":"检查单个模型的基础费率和覆盖项（可选）"}}})))
             .capability(local("compare","按本插件试算",Effect::Read)
-                .description("使用本插件的独立目录、规则和覆盖项试算。不会改变当前绑定或账本。")
-                .input(request).output(response))
+                .description("使用本插件指定版本、当前规则和覆盖项试算。历史价格仅在副本中重算，日汇总跳过。")
+                .input(comparison).output(response))
             .capability(local("import","从当前计价插件迁入手工费率",Effect::Write)
                 .description("显式预览每项差异。合并同名覆盖项后再单独绑定计价组。")
                 .input(json!({"type":"object","additionalProperties":false})))
@@ -140,9 +148,11 @@ fn handle(ctx: &mut Context, call: &Call, policy: Policy) -> Result<Value> {
     ensure!(id == policy.id(), "mismatched pricing implementation");
     match operation {
         "catalog" => {
-            let mut info = directory::inspect(dir, &call.input)?;
-            info["settings"] = json!(settings::Settings::load(dir, policy)?);
-            info["rates"] = json!(catalog::load(dir)?);
+            let settings = settings::Settings::load(dir, policy)?;
+            let rates = catalog::load(dir)?;
+            let mut info = directory::inspect(dir, &call.input, &settings, &rates)?;
+            info["settings"] = json!(settings);
+            info["rates"] = json!(rates);
             Ok(info)
         }
         "import" => {
@@ -151,11 +161,14 @@ fn handle(ctx: &mut Context, call: &Call, policy: Policy) -> Result<Value> {
                 dir,
                 call,
                 serde_json::from_value(exported["rates"].clone())?,
+                ctx.resolutions()
+                    .and_then(|r| r["pricing.list"]["id"].as_str()),
+                policy.id(),
             )
         }
         "unoverride" => catalog::unoverride(dir, call),
         "configure" => settings::configure(dir, call, policy),
-        "compare" => estimate(dir, policy, &call.input),
+        "compare" => compare::run(dir, policy, &call.input),
         "refresh" => directory::refresh(dir, call),
         "update" => directory::update(dir, call),
         _ => anyhow::bail!("unsupported pricing capability"),

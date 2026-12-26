@@ -9,7 +9,7 @@ use crate::{
     storage,
 };
 use agentdrome_metrics::{ComponentRates, Components, CostKind, Quote, Usage, money};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rust_decimal::Decimal;
 use std::path::Path;
 
@@ -101,16 +101,29 @@ fn charge(
 
 impl Book {
     pub fn load(dir: &Path, policy: Policy, rates: Option<Catalog>) -> Result<Self> {
+        Self::load_source(dir, policy, rates, crate::directory::Source::Active)
+    }
+
+    pub fn load_source(
+        dir: &Path,
+        policy: Policy,
+        rates: Option<Catalog>,
+        source: crate::directory::Source,
+    ) -> Result<Self> {
         // The v1 inline rate table describes the entire quote, independent
         // from the host's configured prices and matching rules.
         if let Some(table) = rates {
+            ensure!(
+                source == crate::directory::Source::Active,
+                "指定手工费率时不能同时指定其他目录版本"
+            );
             return Self::new(Policy::Manual, table, Settings::default(), None);
         }
         let overrides = catalog::load(dir)?;
         let (settings, directory) = if policy == Policy::Manual {
             (Settings::default(), None)
         } else {
-            (Settings::load(dir, policy)?, Some(Directory::current(dir)?))
+            (Settings::load(dir, policy)?, Some(source.open(dir)?))
         };
         Self::new(policy, overrides, settings, directory)
     }

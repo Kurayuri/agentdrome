@@ -164,6 +164,55 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(host.invoke("telemetry.reprice",apply=True)["repriced"],0)
         self.assertEqual(host.invoke("telemetry.history")["records"][0],row)
 
+    def test_web_import_and_staged_simulation_leave_ledger_and_binding_unchanged(self):
+        host=self.host.start()
+        def web(action, data=None, confirm=False):
+            token=host.endpoint["web"]
+            status,_,body=http(host.base,"/api/v1/invoke",token,
+                               {"capability":action,"input":data or {}})
+            self.assertEqual(status,200)
+            operation=json.loads(body)
+            if not confirm:
+                return operation["result"]
+            status,_,body=http(host.base,"/api/v1/confirm",token,
+                               {"operation_id":operation["operation_id"]})
+            self.assertEqual(status,200)
+            return json.loads(body)["result"]
+
+        self.bind("pricing")
+        web("pricing.save",{"model":"unrelated","input":"3","output":"1"},True)
+        imported=web("litellm.import",confirm=True)
+        self.assertEqual((imported["source_plugin"],imported["target_plugin"]), ("pricing","litellm"))
+        self.assertEqual(imported["changes"][0]["key"],"unrelated")
+        self.bind("litellm")
+        self.assertTrue(web("litellm.import")["same_implementation"])
+        self.assertTrue(web("litellm.refresh")["network"])
+        data=host.home/"data/litellm"
+        self.assertFalse((data/"catalog-staged.json").exists())
+        def update(price):
+            return web("litellm.update",{"source":"inline","models":{"demo":{
+                "litellm_provider":"fixture","input_cost_per_token":price,"output_cost_per_token":"0.000002"}}},True)
+        update("0.000008")
+        (data/"catalog-staged.json").write_bytes((data/"catalog.json").read_bytes())
+        current=update("0.000001")
+        self.assertEqual(current["samples"],[{"model":"demo","action":"changed"}])
+        self.assertTrue(web("litellm.catalog",{"model":"unrelated"})["support"]["manual_override"])
+        self.assertTrue(web("litellm.catalog",{"model":"demo","source":"staged"})["support"]["standard_available"])
+        self.assertFalse(web("litellm.catalog",{"model":"missing"})["support"]["standard_available"])
+        sample_log(host)
+        host.invoke("telemetry.sync",{"quota":False},app="codex",apply=True)
+        history=web("telemetry.history")
+        row=history["records"][0]
+        self.assertEqual(row["cost_usd"],"0.000007")
+        for source in ("staged","previous"):
+            staged=web("litellm.compare",{"source":source,"records":history["records"]})
+            self.assertEqual(staged["comparisons"][0]["before"],"0.000007")
+            self.assertEqual(staged["records"][0]["cost_usd"],"0.000028")
+            self.assertEqual(staged["records"][0]["node"],row["node"])
+        self.assertEqual(web("telemetry.history"),history)
+        self.assertEqual(web("pricing.quote",{"records":[record()]})["records"][0]["cost_usd"],"0.000007")
+        host.invoke("litellm.compare",{"source":"previous","rates":{},"records":[record()]},fail=True)
+
 
 if __name__ == "__main__":
     unittest.main()
