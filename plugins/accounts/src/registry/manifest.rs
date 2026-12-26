@@ -44,6 +44,13 @@ pub fn manifest() -> Manifest {
                 "before":{"type":"integer","minimum":1}}}),
                 ),
         )
+        .capability(Capability::new("account.snapshot", "迁出本机账号公开信息", Read)
+            .visibility(Visibility::Private)
+            .input(json!({"type":"object","additionalProperties":false,"properties":{
+                "limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["string","null"]}}})))
+        .capability(Capability::new("account.restore", "恢复待授权账号", Write)
+            .visibility(Visibility::Private)
+            .input(json!({"type":"object","additionalProperties":false,"required":["page"],"properties":{"page":{"type":"object"}}})))
         .capability(
             Capability::new("account.import", "接收待授权账号", Write)
                 .visibility(Visibility::Private),

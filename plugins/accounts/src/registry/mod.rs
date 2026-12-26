@@ -1,5 +1,6 @@
 mod assignment;
 mod manifest;
+mod migration;
 mod vault;
 
 use agentdrome_plugin_sdk::{Call, Context, Phase, Role, serve};
@@ -9,11 +10,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-fn main() -> Result<()> {
-    serve(manifest::manifest(), handle)
+pub fn run(reauth: bool) -> Result<()> {
+    let mut manifest = manifest::manifest();
+    if reauth {
+        manifest.id = "accounts-reauth".into();
+        manifest.name = "账号管理（重新授权）".into();
+    }
+    serve(manifest, handle)
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Account {
     id: String,
     name: String,
@@ -112,9 +119,14 @@ fn connection(dir: &Path, write: bool) -> Result<Connection> {
     } else {
         Connection::open(path)?
     };
+    db.execute_batch("PRAGMA secure_delete=ON;")?;
+    initialize(&db)?;
+    Ok(db)
+}
+
+fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "PRAGMA secure_delete=ON;
-      CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,public TEXT NOT NULL,secret BLOB);
+        "CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,public TEXT NOT NULL,secret BLOB);
       CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS assignments(
           id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
@@ -122,8 +134,9 @@ fn connection(dir: &Path, write: bool) -> Result<Connection> {
           node TEXT NOT NULL, event TEXT NOT NULL, previous_expiry INTEGER, expires_at INTEGER
       );",
     )?;
-    Ok(db)
+    Ok(())
 }
+
 fn get(db: &Connection, id: &str) -> Result<Account> {
     let data: String = db
         .query_row("SELECT public FROM accounts WHERE id=?1", [id], |r| {
@@ -135,6 +148,12 @@ fn get(db: &Connection, id: &str) -> Result<Account> {
 }
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
+    if matches!(
+        call.capability.as_str(),
+        "account.snapshot" | "account.restore"
+    ) {
+        return migration::handle(ctx.data_dir(), call);
+    }
     let mut db = connection(ctx.data_dir(), call.phase == Phase::Apply)?;
     if matches!(
         call.capability.as_str(),
