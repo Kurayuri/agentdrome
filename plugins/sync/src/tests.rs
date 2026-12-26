@@ -1,6 +1,7 @@
 use super::*;
 use agentdrome_plugin_sdk::Role;
 use tempfile::tempdir;
+mod retry;
 
 fn target(app: &str, role: Role) -> Call {
     Call {
@@ -580,9 +581,18 @@ fn replay_and_conflict_may_overlap_without_dropping_other_uploads() {
         let conflict = conflicts.iter().find(|row| row["position"] == pos).unwrap();
         let id = conflict["id"].as_i64().unwrap();
         c.phase = Phase::Preview;
-        c.preview = Some(q.retry(id, &c, &mut |_, _| panic!()).unwrap());
+        let mut compare = |name: &str, batch: Value| {
+            assert_eq!(name, "telemetry.compare");
+            assert_eq!(pos, 1);
+            assert_eq!(batch, expected(pos as usize));
+            Ok(json!({"higher_revisions":0}))
+        };
+        c.preview = Some(q.retry(id, &c, &mut compare).unwrap());
         c.phase = Phase::Apply;
         q.retry(id, &c, &mut |name, batch| {
+            if name == "telemetry.compare" {
+                return compare(name, batch);
+            }
             assert_eq!(name, "telemetry.ingest");
             assert_eq!(batch, expected(pos as usize));
             Ok(ack())

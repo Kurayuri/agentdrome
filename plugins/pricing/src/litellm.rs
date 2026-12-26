@@ -30,6 +30,21 @@ pub struct Model {
 pub struct Selection {
     pub rates: Units,
     pub above: u64,
+    // Relative to context zero. A rate can change and later return to the
+    // original value, so comparing only the two endpoints is insufficient.
+    pub variable: [bool; 4],
+}
+
+fn tier_long_price(plain: Decimal, short: Decimal, long: Decimal) -> Option<Decimal> {
+    if plain.is_zero() {
+        return None;
+    }
+    if plain == short {
+        return Some(long);
+    }
+    let amount = product(long, short)?;
+    let derived = amount.checked_div(plain)?.normalize();
+    (derived.scale() <= 18 && product(derived, plain)? == amount).then_some(derived)
 }
 
 fn decimal(value: &Value) -> Result<Decimal> {
@@ -179,14 +194,17 @@ impl Model {
 
     pub fn select(&self, tier: &str, context: u64) -> Option<Selection> {
         let schedule = self.prices.get(tier)?;
+        let short = schedule.get(&0).copied().unwrap_or_default();
         let mut chosen = [None; 4];
         let mut threshold = [0; 4];
+        let mut variable = [false; 4];
         let mut highest = 0;
         // Each component can have its own thresholds. A tier-specific long
         // price always takes precedence over the derived long-context rate.
         for (&over, rates) in schedule.range(..context.max(1)) {
             for (i, rate) in rates.iter().enumerate() {
                 if rate.is_some() {
+                    variable[i] |= short[i] != *rate;
                     chosen[i] = *rate;
                     threshold[i] = over;
                     highest = over;
@@ -198,31 +216,31 @@ impl Model {
         }
         if tier != "standard" {
             let base = self.prices.get("standard")?;
+            let plain = base.get(&0)?;
             for (&over, rates) in base.range(1..context.max(1)) {
+                let explicit = schedule.get(&over);
                 for (i, long) in rates.iter().enumerate() {
-                    if over <= threshold[i] || long.is_none() {
+                    let Some(long) = long else { continue };
+                    if explicit.is_some_and(|units| units[i].is_some()) {
                         continue;
                     }
-                    highest = highest.max(over);
-                    // Where only the standard long rate exists, use the
-                    // observed short-tier ratio. No ratio, no invented rate.
-                    chosen[i] = (|| {
-                        let plain = base.get(&0)?[i]?;
-                        let short = schedule.get(&0)?[i]?;
-                        if short == plain {
-                            return *long;
-                        }
-                        let amount = product((*long)?, short)?;
-                        let derived = amount.checked_div(plain)?.normalize();
-                        (derived.scale() <= 18 && product(derived, plain)? == amount)
-                            .then_some(derived)
-                    })();
+                    // Earlier effective bands still matter to a turn total,
+                    // even when a later explicit rate applies at its endpoint.
+                    let price = plain[i]
+                        .zip(short[i])
+                        .and_then(|(p, s)| tier_long_price(p, s, *long));
+                    variable[i] |= short[i] != price;
+                    if over > threshold[i] {
+                        highest = highest.max(over);
+                        chosen[i] = price;
+                    }
                 }
             }
         }
         Some(Selection {
             rates: chosen,
             above: highest,
+            variable,
         })
     }
 }
@@ -248,6 +266,27 @@ mod tests {
         assert_eq!(pair(272_000), [Some(6.into()), Some(20.into())]);
         assert_eq!(pair(272_001), [Some(Decimal::new(75, 1)), Some(20.into())]);
         assert!(model.select("flex", 0).is_none());
+    }
+
+    #[test]
+    fn explicit_tier_prices_shadow_only_the_same_component_and_boundary() {
+        let models = parse(json!({"test":{
+            "litellm_provider":"local","input_cost_per_token":"1e-6","output_cost_per_token":"2e-6",
+            "input_cost_per_token_priority":"3e-6","output_cost_per_token_priority":"4e-6",
+            "input_cost_per_token_above_1k_tokens":"5e-6",
+            "output_cost_per_token_above_1k_tokens":"6e-6",
+            "input_cost_per_token_above_1k_tokens_priority":"3e-6",
+            "output_cost_per_token_above_2k_tokens_priority":"4e-6"
+        }}))
+        .unwrap();
+        let model = &models["test"];
+        let low = model.select("priority", 1000).unwrap();
+        let mid = model.select("priority", 2000).unwrap();
+        let high = model.select("priority", 2001).unwrap();
+        assert_eq!(low.variable, [false; 4]);
+        assert_eq!(mid.rates[..2], [Some(3.into()), Some(12.into())]);
+        assert_eq!(low.rates, high.rates);
+        assert_eq!(high.variable, [false, true, false, false]);
     }
 
     #[test]

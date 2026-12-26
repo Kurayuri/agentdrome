@@ -145,7 +145,8 @@ def refresh(binary, home):
         jobs = optional(lambda: Jobs.parse(_request(port, token, "local", {"action": "jobs"})))
         usage = optional(summary)
         status = "partial" if None in (peers, collection, jobs, usage) else "online"
-        return View(Report(status, now, usage, collection, jobs, peers), port)
+        report = Report(status, now, usage, collection, jobs, peers)
+        return View(report.current_usage(time.time()), port)
     except Expired:
         return View(Report("expired", now))
     except UNAVAILABLE:

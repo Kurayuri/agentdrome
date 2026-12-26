@@ -28,6 +28,13 @@ def amount(raw):
         return "$" + format(value, ",.6f").rstrip("0").rstrip(".")
 
 
+def group_note(usage):
+    if not usage or not usage.prompt_model_groups:
+        return ""
+    return (f"含 {usage.prompt_model_groups:,} 条 Grok Build 汇总。"
+            "每个「提示词 × 模型」计一条，可能包含多次调用。")
+
+
 def lines(report):
     out = dict.fromkeys(("requests", "tokens", "cost", "sources", "scheduled", "last", "peers"), "—")
     if not report.connected:
@@ -48,22 +55,26 @@ def lines(report):
             out["last"] += "\n" + " · ".join(states)
     if usage := report.usage:
         out["requests"] = f"{usage.requests:,}"
+        if not usage.requests:
+            out["cost"] = "暂无记录"
+            return out
+        unit = "条" if usage.prompt_model_groups else "次"
         tokens = usage.input + usage.output + usage.cache_read + usage.cache_write
         out["tokens"] = f"{tokens:,}"
-        missing = usage.requests > 0 and usage.unknown_token_requests == usage.requests
+        missing = usage.unknown_token_requests == usage.requests
         if missing:
             out["tokens"] = "未知"
             out["sources"] = "无可用计量"
         elif usage.unknown_token_requests:
-            out["tokens"] += f" · {usage.unknown_token_requests:,} 次未知"
+            out["tokens"] += f" · {usage.unknown_token_requests:,} {unit}未知"
         elif usage.unknown_token_requests is None:
             out["tokens"] += " · 覆盖未知"
-        if usage.unknown_requests == usage.requests and usage.requests:
-            out["cost"] = f"{usage.requests:,} 次费用未知"
+        if usage.unknown_requests == usage.requests:
+            out["cost"] = f"{usage.requests:,} {unit}费用未知"
         else:
             out["cost"] = f"记录 {amount(usage.recorded_usd)} · 估算 {amount(usage.estimated_usd)}"
             if usage.unknown_requests:
-                out["cost"] += f"\n另有 {usage.unknown_requests:,} 次未知"
+                out["cost"] += f"\n另有 {usage.unknown_requests:,} {unit}未知"
         if not missing:
             out["sources"] = (f"新输入 {usage.input:,} · 输出 {usage.output:,}\n"
                               f"缓存读取 {usage.cache_read:,} · 写入 {usage.cache_write:,}")
