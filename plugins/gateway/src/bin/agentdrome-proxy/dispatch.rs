@@ -4,7 +4,7 @@ use super::{
     Host, Route,
     attempts::{self, Health, Previous},
     load,
-    quota::{Balance, Catalog},
+    quota::{self, Balance},
 };
 use agentdrome_plugin_sdk::Call;
 use anyhow::{Context as _, Result, ensure};
@@ -108,7 +108,6 @@ fn snapshot<'a>(
     mask: u8,
     boot: Option<Uuid>,
 ) -> Result<Vec<Candidate<'a>>> {
-    let mut catalog = Catalog::default();
     // Fixed and ordered dispatches need no ledger lookups. The local status
     // page shows available evidence regardless of the active strategy.
     let show_balance = boot.is_none()
@@ -121,17 +120,18 @@ fn snapshot<'a>(
             continue;
         }
         let health = attempts::health(db, route, boot, now)?;
-        let balance = if show_balance {
-            catalog.balance(ctx, route, node, now)
-        } else {
-            None
-        };
         candidates.push(Candidate {
             route,
             weight,
             health,
-            balance,
+            balance: None,
         });
+    }
+    if show_balance {
+        let balances = quota::balances(ctx, candidates.iter().map(|c| c.route), node, now);
+        for c in &mut candidates {
+            c.balance = balances.get(c.route.provider_id.as_str()).copied();
+        }
     }
     Ok(candidates)
 }
@@ -255,7 +255,9 @@ fn validate<'a>(
 
 fn select<'a>(
     ctx: &mut impl Host,
+    db: &Connection,
     req: &Dispatch,
+    mask: u8,
     candidates: &[Candidate<'a>],
     previous: &[Previous],
     now: i64,
@@ -269,7 +271,7 @@ fn select<'a>(
             reason: "fixed".into(),
         }));
     };
-    let input = json!({"version":1,"protocol":primary.protocol,"model":primary.model,
+    let mut input = json!({"version":1,"protocol":primary.protocol,"model":primary.model,
         "fixed":primary.provider_id,"now":now,"session_hash":req.session_hash,"request_id":req.request_id,
         "allow_retry":routing.allow_retry,
         "authorized":candidates.iter().map(|c|json!({"id":c.route.provider_id,
@@ -277,6 +279,25 @@ fn select<'a>(
         "candidates":candidates.iter().map(Candidate::input).collect::<Vec<_>>(),
         "attempts":previous.iter().map(|p|json!({"id":p.id,"revision":p.revision,"state":p.state,
             "stream_started":false,"possibly_billed":false})).collect::<Vec<_>>()});
+    // Older v1 implementations reject unknown fields. Only offer a
+    // preference to a policy that explicitly declares support for it.
+    if previous.is_empty()
+        && routing.selector.id == "routing-weighted"
+        && ctx
+            .resolutions()
+            .and_then(|r| r["routing.select"]["input_fields"].as_array())
+            .is_some_and(|fields| fields.iter().any(|key| key == "preferred"))
+        && let Some((id, revision, account)) = attempts::preferred(db, &primary.app, req, mask)?
+        && candidates.iter().any(|c| {
+            c.route.provider_id == id
+                && c.route.provider_revision == revision
+                && c.route.account_revision == account
+                && c.health.level() == "healthy"
+                && c.balance.is_none_or(|b| b.percent > 0.)
+        })
+    {
+        input["preferred"] = json!({"id":id,"revision":revision});
+    }
     let advice = serde_json::from_value(ctx.call("routing.select", input)?)?;
     validate(advice, &routing.selector.id, candidates, previous)
 }
@@ -322,7 +343,7 @@ pub(super) fn dispatch(
         }
     }
     let candidates = snapshot(ctx, &call.local_node, db, now, &route, mask, Some(req.boot))?;
-    let selection = match select(ctx, &req, &candidates, &previous, now) {
+    let selection = match select(ctx, db, &req, mask, &candidates, &previous, now) {
         Ok(Some(s)) => s,
         Ok(None) => return Ok(stop("no_eligible_route")),
         Err(_) => return Ok(stop("invalid_selection")),

@@ -243,16 +243,75 @@ fn a_session_is_stable_across_order_request_and_nonzero_quota_changes() {
     v["session_hash"] = json!(key);
     let first = plan(&v, Policy::Weighted);
     assert!(!first.to_string().contains(&key));
+    let winner = order(&first)[0];
+    v["preferred"] = json!({"id":winner,"revision":1});
     v["request_id"] = json!(D);
     v["candidates"].as_array_mut().unwrap().reverse();
     for c in v["candidates"].as_array_mut().unwrap() {
-        if c["id"] == order(&first)[0] {
+        if c["id"] == winner {
             c["quota_percent"] = json!(1);
         }
     }
     assert_eq!(plan(&v, Policy::Weighted), first);
-    v["attempts"] = json!([attempt(order(&first)[0], "rejected")]);
+    v["attempts"] = json!([attempt(winner, "rejected")]);
     let retry = plan(&v, Policy::Weighted);
     assert_eq!(order(&retry), order(&first)[1..]);
     assert_eq!(retry["decision"], "retry");
+}
+
+#[test]
+fn new_sessions_share_traffic_with_untried_routes_by_remaining_weight() {
+    let mut v = snapshot();
+    v["candidates"][0]["health"] = json!("unknown");
+    v["candidates"][0]["weight"] = json!(10);
+    v["candidates"][0]["quota_percent"] = json!(10);
+    v["candidates"][2]["quota_percent"] = json!(0);
+    assert_eq!(order(&plan(&v, Policy::Ordered)), [B, C, A]);
+    let mut input = input::parse("codex", &v).unwrap();
+    let mut counts = [0, 0];
+    for (i, percent) in [10., 100.].into_iter().enumerate() {
+        input.candidates[0].quota_percent = Some(percent);
+        for n in 1..=1024 {
+            input.session_hash = Some(format!("{n:064x}"));
+            let first = json!(select(&input, Policy::Weighted));
+            counts[i] += usize::from(order(&first)[0] == A);
+            assert!(!order(&first).contains(&C));
+        }
+    }
+    // At equal effective weights A receives about half the sessions. When
+    // its balance recovers, the 10:1 configured ratio applies.
+    assert!((455..570).contains(&counts[0]), "{counts:?}");
+    assert!((900..970).contains(&counts[1]), "{counts:?}");
+}
+
+#[test]
+fn a_preference_cannot_restore_a_blocked_stale_or_unauthorized_route() {
+    let mut v = snapshot();
+    v["preferred"] = json!({"id":A,"revision":1});
+    assert!(input::parse("codex", &v).is_err());
+    v["session_hash"] = json!("a".repeat(64));
+    for bad in [
+        json!({"id":D,"revision":1}),
+        json!({"id":A,"revision":2}),
+        json!({"id":A,"revision":1,"extra":true}),
+        json!([A, 1]),
+        Value::Null,
+    ] {
+        let mut invalid = v.clone();
+        invalid["preferred"] = bad;
+        assert!(input::parse("codex", &invalid).is_err());
+    }
+    for (field, value) in [
+        ("quota_percent", json!(0)),
+        ("health", json!("unhealthy")),
+        ("failures", json!(3)),
+    ] {
+        let mut blocked = v.clone();
+        blocked["candidates"][0][field] = value;
+        assert!(!order(&plan(&blocked, Policy::Weighted)).contains(&A));
+    }
+    v["attempts"] = json!([attempt(B, "rejected")]);
+    let on_retry = plan(&v, Policy::Weighted);
+    v.as_object_mut().unwrap().remove("preferred");
+    assert_eq!(on_retry, plan(&v, Policy::Weighted));
 }

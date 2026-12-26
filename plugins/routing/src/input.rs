@@ -29,8 +29,8 @@ pub enum Health {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Grant {
-    id: Uuid,
+pub struct Grant {
+    pub id: Uuid,
     revision: u64,
 }
 
@@ -107,6 +107,7 @@ pub struct Input {
     pub candidates: Vec<Candidate>,
     pub now: i64,
     pub session_hash: Option<String>,
+    pub preferred: Option<Grant>,
     pub request_id: Option<Uuid>,
     #[serde(default)]
     pub allow_retry: bool,
@@ -116,6 +117,10 @@ pub struct Input {
 
 pub fn parse(app: &str, value: &Value) -> Result<Input> {
     // Do not propagate serde's free-form field values into error messages.
+    ensure!(
+        value.is_object() && value.get("preferred").is_none_or(Value::is_object),
+        "invalid routing request"
+    );
     let input =
         Input::deserialize(value).map_err(|_| anyhow::anyhow!("invalid routing request"))?;
     ensure!(
@@ -171,6 +176,17 @@ pub fn parse(app: &str, value: &Value) -> Result<Input> {
         );
     }
     ensure!(candidates.contains_key(&input.fixed), "unknown fixed route");
+    if let Some(prior) = &input.preferred {
+        ensure!(
+            input.session_hash.is_some()
+                && candidates.get(&prior.id).is_some_and(|c| {
+                    c.revision == prior.revision
+                        && c.model == input.model
+                        && c.protocol == input.protocol
+                }),
+            "invalid session preference"
+        );
+    }
     let mut tried = BTreeSet::new();
     for a in &input.attempts {
         ensure!(

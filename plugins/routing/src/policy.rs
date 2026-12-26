@@ -93,18 +93,17 @@ impl Candidate {
     }
 
     fn score(&self, input: &Input) -> f64 {
-        // Weighted rendezvous. The selection key is already opaque. A
-        // session keeps its winner as balances fluctuate above zero.
+        // A new session and an ordinary request use the same effective
+        // weights. A prior success is considered separately, after filtering.
         let mut hash = Sha256::new();
         hash.update(b"agentdrome-routing-v1\0");
         let mut weight = f64::from(self.weight);
+        if let Some(remaining) = self.quota_percent {
+            weight *= remaining.max(1e-9) / 100.0;
+        }
         if let Some(session) = &input.session_hash {
             hash.update(session.as_bytes());
         } else {
-            // Missing quota is neutral. Filter known depletion before ranking.
-            if let Some(remaining) = self.quota_percent {
-                weight *= remaining.max(1e-9) / 100.0;
-            }
             let Some(request) = input.request_id else {
                 // Offline comparisons without a sampling key rank by weight.
                 return -weight;
@@ -169,19 +168,24 @@ pub fn select(input: &Input, policy: Policy) -> Plan {
             eligible.push((candidate, score));
         }
     }
-    // Stable order for equally healthy candidates in the ordered policy.
-    eligible.sort_by(|(a, x), (b, y)| {
-        (a.health == Health::Unknown)
-            .cmp(&(b.health == Health::Unknown))
-            .then_with(|| x.total_cmp(y))
-            .then_with(|| {
-                if policy == Policy::Weighted {
-                    a.id.cmp(&b.id)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-    });
+    if policy == Policy::Weighted {
+        // A previous success on one lease cannot starve routes which have
+        // not yet received traffic. Never use a preference during a retry.
+        let preferred = |c: &Candidate| {
+            input.attempts.is_empty()
+                && c.health == Health::Healthy
+                && c.failures == 0
+                && input.preferred.as_ref().is_some_and(|p| p.id == c.id)
+        };
+        eligible.sort_by(|(a, x), (b, y)| {
+            preferred(b)
+                .cmp(&preferred(a))
+                .then_with(|| x.total_cmp(y))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    } else if policy == Policy::Ordered {
+        eligible.sort_by_key(|(c, _)| c.health == Health::Unknown);
+    }
     plan.candidates = eligible
         .into_iter()
         .map(|(c, _)| c.route(c.reason(input, policy)))
