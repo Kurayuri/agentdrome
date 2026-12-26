@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, CircleCheck, LoaderCircle } from 'lucide-react'
-import { record, scope, type Option, type Reply, type Request, type Schema } from './contracts'
+import { findAction, record, scope, type Option, type Reply, type Request, type Schema } from './contracts'
 import { ApiError } from './api'
 import { fieldName, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
@@ -341,6 +341,14 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
   const client = useQueryClient()
   const { action, options, fixed } = request
   const { capability } = action
+  const isAccount = capability.id === 'account.save'
+  // Discard the credential form if a refreshed snapshot reports an owner
+  // change during a CLI handover.
+  const unavailableAccount =
+    isAccount &&
+    (local.id !== node.id ||
+      capability.visibility !== 'local' ||
+      findAction(actions, capability.id, action.app, action.instance)?.plugin !== action.plugin)
   const changeCaller = ['caller.save', 'caller.revoke'].includes(capability.id)
   const unavailableCaller =
     changeCaller &&
@@ -389,7 +397,6 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     (blocked || quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
   const guidance = done && capability.id === 'telemetry.sync' ? syncGuidance(reply.result) : ''
   const schema = capability.input_schema
-  const isAccount = capability.id === 'account.save'
   const isLogin = capability.id === 'account.login' && ['codex', 'agy'].includes(action.app)
   const [loginAccount, setLoginAccount] = useState<unknown>()
   const isProvider = capability.id === 'provider.save'
@@ -416,6 +423,15 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
   const needsKey = isAccount && kind === 'api_key' && (!input?.id || input?.status !== 'ready')
   const title = request.title || capability.title || capability.id
   const detail = [node.name, node.id, scope(action), capability.id].filter(Boolean).join('  /  ')
+
+  if (unavailableAccount)
+    return (
+      <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
+        <div className="modal-body">
+          <Notice>本机账号库已切换或不可用，请关闭窗口并刷新后核对账号。</Notice>
+        </div>
+      </Modal>
+    )
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

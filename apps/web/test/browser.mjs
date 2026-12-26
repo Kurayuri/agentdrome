@@ -15,6 +15,7 @@ import { verifyLocal } from './local-browser.mjs'
 import { verifyProxy } from './proxy-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
 import { verifyCallers } from './callers-browser.mjs'
+import { verifyAccountTransfer } from './account-transfer-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
 
@@ -337,17 +338,20 @@ async function verify() {
   await confirm()
   await binding.waitFor({ state: 'hidden' })
   checkpoint('Preview a shared-state binding group')
-  const group = hub.json('plugin', 'bind', 'account.list', 'accounts', '--apply').result.bindings
+  const accounts = page.getByRole('row').filter({ hasText: 'account.list' })
+  await accounts.getByText('整组绑定').waitFor()
+  assert.equal(await button('解绑', accounts).count(), 0)
+  const group = hub.json('plugin', 'bind', 'provider.list', 'providers', '--apply').result.bindings
   assert(group.length > 1)
   await button('刷新').click()
-  const accounts = page.getByRole('row').filter({ hasText: 'account.list' })
-  await button('解绑', accounts).click()
+  const providers = page.getByRole('row').filter({ hasText: 'provider.list' })
+  await button('解绑', providers).click()
   await preview()
   await modal.getByText('将同时解除绑定 ' + group.length + ' 项能力').waitFor()
   for (const binding of group) assert((await modal.textContent()).includes(binding.capability))
   await capture('group-preview')
   await confirm()
-  await accounts.waitFor({ state: 'hidden' })
+  await providers.waitFor({ state: 'hidden' })
   await button('停用', plugin).click()
   await preview()
   await confirm()
@@ -615,6 +619,11 @@ async function verify() {
   })
   checkpoint('Pin local proxy callers to a provider revision, update their budget and revoke')
   await verifyCallers({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
+  checkpoint('Transfer account metadata via CLI, reauthorize in the console and verify rollback')
+  await verifyAccountTransfer({
+    page, hub, candidate: join(dirname(exe), 'agentdrome-accounts-reauth'),
+    nav, button, modal, field, preview, confirm, capture, verifyMobileTables,
+  })
   checkpoint('Save local indexing settings and verify browser trust across a restart')
   await verifyLocal({
     page,

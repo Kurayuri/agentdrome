@@ -1,4 +1,5 @@
 import { Suites } from './Suites'
+import { AccountTransfers, accountTransfer } from './AccountTransfers'
 import { ManagedTransfers, pinnedSelection } from './ManagedTransfers'
 import { useState } from 'react'
 import { Box, ChevronDown, Puzzle, Search } from 'lucide-react'
@@ -63,7 +64,7 @@ function bindingLabel(action: Action) {
   return [action.capability.id, group && '整组', target].filter(Boolean).join(' · ')
 }
 
-function PluginRow({ entry }: { entry: Plugin }) {
+function PluginRow({ entry, standby }: { entry: Plugin; standby?: boolean }) {
   const { snapshot, local, actions, launch } = useDashboard()
   const { manifest, enabled, error, status, builtin } = entry
   const isLocal = snapshot.node.id === local.id
@@ -123,7 +124,7 @@ function PluginRow({ entry }: { entry: Plugin }) {
               卸载
             </button>
           )}
-          {isLocal && (enabled || status !== 'failed') && (
+          {isLocal && !standby && (enabled || status !== 'failed') && (
             <button
               className="btn small"
               onClick={() =>
@@ -140,6 +141,7 @@ function PluginRow({ entry }: { entry: Plugin }) {
         </div>
       </header>
       {manifest.description && <p className="muted">{manifest.description}</p>}
+      {standby && <p className="muted">账号库迁移候选需保持停用，请按本机终端步骤切换。</p>}
       {error && <Notice>{error}</Notice>}
       {missing.length > 0 && (
         <p className="grant-note">
@@ -196,6 +198,9 @@ export function Plugins() {
     launch,
   } = useDashboard()
   const locked = new Set([...ledger, ...(snapshot.requires_transfer ?? [])])
+  const accountGroup = bindingGroup(snapshot, 'account.list')
+  if (accountGroup?.members.some((id) => locked.has(id)))
+    accountGroup.members.forEach((id) => locked.add(id))
   const conflicts = choices(allConflicts, locked)
   const alternatives = choices(allAlternatives, locked)
   const stale = snapshot.bindings.some(
@@ -219,6 +224,7 @@ export function Plugins() {
       .includes(filter.toLowerCase()),
   )
   const isLocal = snapshot.node.id === local.id
+  const accounts = isLocal && local.online ? accountTransfer(snapshot, actions) : undefined
   const bindings = snapshot.bindings.filter(
     (binding) =>
       (!ledger.has(binding.capability) || binding.capability === 'telemetry.summary') &&
@@ -232,6 +238,7 @@ export function Plugins() {
     <>
       {isLocal && <Suites />}
       {isLocal && <ManagedTransfers />}
+      {accounts && <AccountTransfers key={accounts.from + accounts.step} plan={accounts} />}
       {ledgerConflict && (
         <Notice>用量账本暂不可用。请在目标节点检查插件状态，并通过命令行整体切换账本。</Notice>
       )}
@@ -272,7 +279,7 @@ export function Plugins() {
         }
       >
         {list.map((p) => (
-          <PluginRow key={p.manifest.id} entry={p} />
+          <PluginRow key={p.manifest.id} entry={p} standby={p.manifest.id === accounts?.to} />
         ))}
         {!list.length && <Empty title={filter ? '没有匹配的插件' : '暂未安装插件'} icon={Box} />}
         <p className="panel-note">
