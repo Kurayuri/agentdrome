@@ -124,20 +124,78 @@ pub fn owns_loopback(process: &Process, port: u16) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::Shutdown,
+        os::{fd::OwnedFd, unix::process::ExitStatusExt},
+        process::{Child, Command, Stdio},
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    struct Echo {
+        child: Child,
+        stream: UnixStream,
+    }
+
+    impl Echo {
+        fn start() -> Result<Self> {
+            // The child waits for input instead of expiring while the parent
+            // is descheduled. Only the parent's individual I/O is timed.
+            let (stream, endpoint) = UnixStream::pair()?;
+            stream.set_read_timeout(Some(TIMEOUT))?;
+            stream.set_write_timeout(Some(TIMEOUT))?;
+            let child = Command::new("/bin/cat")
+                .env_clear()
+                .stdin(OwnedFd::from(endpoint.try_clone()?))
+                .stdout(OwnedFd::from(endpoint))
+                .stderr(Stdio::null())
+                .spawn()?;
+            Ok(Self { child, stream })
+        }
+
+        fn round_trip(&mut self, marker: u8) -> Result<()> {
+            let mut received = [0];
+            self.stream.write_all(&[marker])?;
+            self.stream.read_exact(&mut received)?;
+            assert_eq!(received, [marker]);
+            Ok(())
+        }
+    }
+
+    impl Drop for Echo {
+        fn drop(&mut self) {
+            let _ = self.stream.shutdown(Shutdown::Both);
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+
     #[test]
-    fn stale_pid_never_gets_a_signal() {
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("5")
-            .spawn()
-            .unwrap();
-        let original = Process::inspect(child.id()).unwrap();
+    fn stale_pid_never_gets_a_signal() -> Result<()> {
+        let mut echo = Echo::start()?;
+        echo.round_trip(b'a')?;
+        let original = Process::inspect(echo.child.id())?;
         let stale = Process {
             start: original.start + 1,
             ..original.clone()
         };
-        assert!(stale.stop().is_err());
-        assert!(child.try_wait().unwrap().is_none());
-        original.stop().unwrap();
-        child.wait().unwrap();
+        assert_eq!(
+            stale.stop().unwrap_err().to_string(),
+            "process identity changed before stop"
+        );
+        echo.round_trip(b'b')?;
+        original.stop()?;
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = echo.child.try_wait()? {
+                assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "test child did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }

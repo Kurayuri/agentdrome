@@ -1,9 +1,9 @@
-//! Operating-system integration for native agents. Process ownership, file
-//! permissions and desktop lifecycle are implemented only for Linux.
+//! Local state diagnostics and child peer checks are separate from the
+//! Linux backends that manage agents, private files and desktop processes.
 pub mod proxy;
 pub mod state;
 
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod peer;
 #[cfg(windows)]
 mod windows_identity;

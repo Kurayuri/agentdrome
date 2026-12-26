@@ -28,6 +28,17 @@ Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离�
 
 原有的 `usage` 和 `usage-rescan` 仅在 Linux 声明 `runtime.transcripts` 依赖，用于发现受管目录。非 Linux 构建保留默认目录的解析代码，节点服务仍然关闭。
 
+## 验证自己启动的子进程
+
+平台库提供 `agentdrome_platform::peer::verify_child`。父进程传入启动时保留的 `Child` 和刚接受的连接。函数核对进程仍存活、通信对端的进程号和用户，检测到挂断时拒绝，不消费通信内容。它不接受外部指定的进程号，不查找已有客户端或尝试登录。此接口供原生后端集成，独立于节点服务是否启用。仅有这项验证不会让 `compiled.native_ipc` 变为可用。
+
+- Linux 和 macOS 使用绑定到本机地址的 Unix 流套接字，核对内核提供的对端信息。对端关闭写端也会拒绝，单独关闭读端可能无法检测。
+- Windows 要求父进程持有自己创建、独占的单实例可读命名管道服务端。创建时必须使用 `FILE_FLAG_FIRST_PIPE_INSTANCE` 和 `PIPE_REJECT_REMOTE_CLIENTS`。调用者负责限制本机连接。验证时核对管道方向、父子进程号和进程所属用户。
+
+结果仅反映检查时观察到的连接，不能排除稍后退出、断开或转交。不要在检查期间复用服务端。每次接收新连接均需重新核对，业务授权仍由宿主处理。
+
+可用 `cargo test --locked --offline -p agentdrome-platform peer::` 运行隔离回归。测试只启动临时子进程，还检查错误对端、退出和断连。Linux 上已验证 Unix 流的行为。Windows GNU 构建在隔离 Wine 10 中运行过父子进程和管道测试，尚需在 Windows 上复核。macOS 只完成交叉编译检查。
+
 ## 分开记录构建与运行
 
 从仓库或独立源码包根目录运行。需要 Python 3.10 以上、与工作区兼容的 Rust、已缓存的锁文件依赖及所选目标标准库。工作区完整检查还依赖能编译目标 C 代码的工具链。脚本使用 `--offline --locked`，不会安装编译器、下载 SDK 或执行交叉生成的二进制文件。
