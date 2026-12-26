@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { Account, Provider } from './Accounts'
+import { nativeApps, protocols } from './native/catalog'
 import { appName, findAction, type Fields } from './contracts'
 import { useDashboard, useRead, useReadEach } from './dashboard'
 import { LocalProxy, availableProxy } from './LocalProxy'
@@ -29,8 +30,14 @@ function Reuse({ people, items, add }: Tools) {
   const copy = findAction(actions, 'provider.copy')
   const [source, setSource] = useState('')
   const original = items.find((p) => p.id === source && !p.assigned)
-  const compatible = (protocol: string, account: Account) =>
-    account.kind === (protocol === 'native' ? 'native' : 'api_key')
+  const schema = findAction(actions, 'provider.save')?.capability.input_schema ?? {}
+  function compatible(protocol: string, account: Account, copying = false) {
+    const allowed = protocols(schema, account)
+    if (allowed.includes(protocol)) return true
+    const target = nativeApps(schema).find((r) => r.app === account.app)
+    return copying && protocol !== 'native' && target?.direct && allowed.includes(target.direct) &&
+      !target.proxy_only.includes(protocol)
+  }
   return (
     <>
       {add && templates.supported && (
@@ -72,7 +79,7 @@ function Reuse({ people, items, add }: Tools) {
                 目标应用与账号
                 <select name="account_id" required defaultValue="">
                   <option value="">选择同类型账号</option>
-                  {people.filter((a) => compatible(original.protocol, a)).map((a) => (
+                  {people.filter((a) => compatible(original.protocol, a, true)).map((a) => (
                     <option key={a.id} value={a.id}>
                       {appName(a.app)} · {a.name} · {translate(a.custody)}
                     </option>

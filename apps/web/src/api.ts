@@ -1,5 +1,6 @@
 import type { Action, Audit, Diagnostics, Fields, Reply, Snapshot } from './contracts'
 import type { LibraryCommand, LibraryReply } from './reader/protocol'
+import { nativeExtension } from './native/actions'
 import { projectAction, record } from './contracts'
 
 export const tokenKey = 'agentdrome.token'
@@ -155,6 +156,8 @@ export function apiClient(token: string, expire: () => void) {
     const expected_plugin =
       node === options?.localNode &&
       ((capability.id === 'account.save' && capability.effect === 'write') ||
+        (capability.id === 'provider.save' && capability.effect === 'write') ||
+        nativeExtension(action) ||
         (capability.id === 'account.verify_default' && capability.effect === 'read') ||
         (capability.id === 'simulation.compare' && capability.effect === 'read') ||
         projectAction(capability.id))
@@ -177,9 +180,9 @@ export function apiClient(token: string, expire: () => void) {
     audit: (node: string, signal?: AbortSignal) =>
       request<{ entries: Audit[] }>('audit?node=' + encodeURIComponent(node), undefined, signal),
     invoke,
-    async read<T>(node: string, action: Action, input: Fields, signal: AbortSignal) {
+    async read<T>(node: string, action: Action, input: Fields, signal: AbortSignal, localNode?: string) {
       if (action.capability.effect !== 'read') throw new ApiError('此操作必须先预览。', 'preview_required')
-      const reply = await invoke(node, action, input, { signal })
+      const reply = await invoke(node, action, input, { signal, localNode })
       if (reply.status !== 'ok') throw new ApiError('读取请求需要确认，已停止。', 'unexpected_preview')
       return reply.result as T
     },

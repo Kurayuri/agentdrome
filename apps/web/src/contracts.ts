@@ -4,6 +4,7 @@ export type Fields = Record<string, unknown>
 export const projectAction = (id: string) => /^(mcp|resources|projects)\./.test(id)
 
 export interface Schema {
+  'x-native-apps'?: unknown
   'x-presentation'?: unknown
   'x-host-roles'?: unknown
   type?: string
@@ -162,6 +163,8 @@ export interface Request {
   title?: string
   options?: Record<string, Option[]>
   fixed?: boolean
+  /** Display check for a managed provider's login command. Never submitted. */
+  accountRef?: string
 }
 
 export const roleName = (role: Host['role']) => ({ standalone: '单机', hub: '中心', node: '节点' })[role]
@@ -171,6 +174,7 @@ export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
 export function visible(cap: Capability, local: boolean, role?: Host['role']) {
   // Reading conversation text requires an independent, expiring local grant.
   if (cap.id?.startsWith('sessions.') || cap.id?.startsWith('session_migration.')) return false
+  if (['runtime.launch', 'runtime.transcripts'].includes(cap.id)) return false
   // Account snapshots are exchanged by the local CLI only. A misdeclared
   // manifest must not expose a transfer action in the command palette.
   if (['account.snapshot', 'account.restore', 'plugin.replace'].includes(cap.id)) return false

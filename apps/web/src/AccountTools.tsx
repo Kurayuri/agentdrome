@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { Account } from './Accounts'
+import { instanceCommand } from './native/commands'
 import { appName, findAction, type Action, type Fields } from './contracts'
 import { useDashboard, useReadEach } from './dashboard'
 import { Empty, Notice, Panel, Pending, Table, time, translate } from './ui'
@@ -81,8 +82,10 @@ function Profiles({ app, people }: { app: string; people: Account[] }) {
                 </span>
               </td>
               <td>
-                {p.status === 'configured' ? (
+                {p.status === 'configured' && instanceCommand(p.command, app, p.id) ? (
                   <code className="break-all select-all">{p.command}</code>
+                ) : p.status === 'configured' ? (
+                  '启动命令与受管实例不一致'
                 ) : (
                   translate(p.status)
                 )}

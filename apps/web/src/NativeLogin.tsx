@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { findAction, record, type Action } from './contracts'
 import { useDashboard } from './dashboard'
 import { DefaultLoginLink } from './DefaultLogin'
+import { nativeExtension } from './native/actions'
+import { loginCommand } from './native/commands'
 import { Badge, Notice, translate } from './ui'
 
 type Check = {
@@ -45,10 +47,13 @@ export function NativeLogin({
 
   const selected = typeof accountId === 'string' && !!accountId
   const scope = selected ? 'managed_cli' : 'current_login'
+  const extension = nativeExtension(action)
   if (
     !record(guide) ||
     guide.status !== 'action_required' ||
     typeof guide.command !== 'string' ||
+    !loginCommand(guide.command, action.app, accountId) ||
+    (extension && (guide.app !== action.app || guide.scope !== scope)) ||
     guide.account_id !== accountId ||
     (guide.app !== undefined && guide.app !== action.app) ||
     (guide.scope !== undefined && guide.scope !== scope)
@@ -62,6 +67,7 @@ export function NativeLogin({
     localDefault &&
     verify?.app === action.app &&
     verify.capability.effect === 'read' &&
+    (!extension || (verify.plugin === action.plugin && verify.capability.visibility === 'local')) &&
     (!selected || (typeof version === 'number' && Number.isSafeInteger(version) && version > 0))
   const stale = check && ['binding_changed', 'binding_missing'].includes(check.status)
   const needsLogin = check && ['auth_expired', 'signed_out'].includes(check.status)
@@ -75,7 +81,9 @@ export function NativeLogin({
     setError('')
     try {
       const input = selected ? { account_id: accountId, account_revision: version } : {}
-      const data = await api.read<unknown>(node.id, verify, input, controller.signal)
+      const data = extension
+        ? await api.read<unknown>(node.id, verify, input, controller.signal, local.id)
+        : await api.read<unknown>(node.id, verify, input, controller.signal)
       if (controller.signal.aborted) return
       if (
         !record(data) ||
@@ -91,7 +99,7 @@ export function NativeLogin({
         ) ||
         typeof data.message !== 'string' ||
         data.verified !== (data.status === 'verified') ||
-        (data.verified && (!selected || action.app !== 'codex' || data.login_status !== 'authenticated')) ||
+        (data.verified && (!selected || (!extension && action.app !== 'codex') || data.login_status !== 'authenticated')) ||
         (data.status === 'authenticated' && (selected || data.login_status !== 'authenticated')) ||
         (selected &&
           !['binding_changed', 'binding_missing'].includes(data.status) &&
@@ -129,7 +137,9 @@ export function NativeLogin({
           </dd>
         </div>
       </dl>
-      {typeof guide.message === 'string' && <p className="helper">{guide.message}</p>}
+      {extension ? (
+        <p className="helper">仅在本机终端按客户端指引登录。演示时只使用合成身份，请勿输入真实凭据。</p>
+      ) : typeof guide.message === 'string' && <p className="helper">{guide.message}</p>}
       {action.instance !== 'default' && <Notice>以上指引用于默认客户端。请在桌面应用内单独核实登录。</Notice>}
       {node.id !== local.id && <p className="helper">请在目标节点本机的控制台或 CLI 核实登录。</p>}
       {canVerify && (

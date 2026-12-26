@@ -15,7 +15,11 @@ import {
 } from './contracts'
 import { ApiError } from './api'
 import { fieldName, multiline, readFields, safeResult, secret } from './fields'
-import { useDashboard } from './dashboard'
+import { useDashboard, useRead } from './dashboard'
+import type { Account } from './Accounts'
+import { accountChoices, accountReferences, compatibleSave, nativeApps, providerChoices } from './native/catalog'
+import { authorized, nativeExtension } from './native/actions'
+import { nativeResult, sameSelection } from './native/commands'
 import { syncGuidance } from './UsageSync'
 import { collectors } from './applications'
 import { NativeLogin } from './NativeLogin'
@@ -135,26 +139,6 @@ function Field({
       {help && <small>{help}</small>}
     </label>
   )
-}
-
-// Account compatibility is part of the provider.save contract. Limit the
-// choices for known protocols while retaining extensions declared by a plugin.
-function providerChoices(options: Record<string, Option[]>, schema: Schema, app: unknown, id: unknown) {
-  const accounts = options.account_id.filter((a) => a.app === app)
-  const account = accounts.find((a) => a.value === id)
-  const protocols = schema.properties?.protocol?.enum?.map(String).filter((key) => {
-    if (key === 'native') return account?.kind === 'native'
-    if (key === 'gemini') return account?.kind === 'api_key' && app === 'agy'
-    if (key === 'chat' || key === 'anthropic')
-      return account?.kind === 'api_key' && app === 'codex' && account.custody === 'local'
-    if (key === 'responses') return account?.kind === 'api_key' && app === 'codex'
-    return true
-  })
-  return {
-    ...options,
-    account_id: accounts,
-    protocol: protocols?.map((value) => ({ value, label: translate(value) })),
-  }
 }
 
 function Result({
@@ -355,6 +339,8 @@ type DialogProps = { request: Request; onClose: () => void }
 export function ActionDialog({ request, onClose }: DialogProps) {
   if (request.action.capability.id === 'account.verify_default')
     return <DefaultLoginDialog request={request} onClose={onClose} />
+  if (request.action.capability.id === 'provider.save' && !request.options?.account_id)
+    return <ProviderDialog request={request} onClose={onClose} />
   return request.action.capability.id === maintenanceId ? (
     <MaintenanceDialog action={request.action} onClose={onClose} />
   ) : (
@@ -362,13 +348,18 @@ export function ActionDialog({ request, onClose }: DialogProps) {
   )
 }
 
+// The command palette has no preloaded account choices. Resolve the same
+// compatible accounts as the main editor, never accept an arbitrary ID.
+function ProviderDialog({ request, onClose }: DialogProps) {
+  const { snapshot, local } = useDashboard()
+  const accounts = useRead<{ accounts: Account[] }>('account.list', {}, snapshot.node.id === local.id)
+  const options = { account_id: accountReferences(accounts.data?.accounts ?? []) }
+  return <CapabilityDialog request={{ ...request, options }} onClose={onClose} />
+}
+
 function CapabilityDialog({ request, onClose }: DialogProps) {
-  const {
-    api,
-    local,
-    actions,
-    snapshot: { node, supports_expected_plugin },
-  } = useDashboard()
+  const { api, local, actions, snapshot } = useDashboard()
+  const { node, supports_expected_plugin } = snapshot
   const client = useQueryClient()
   const { action, options } = request
   const { capability } = action
@@ -460,17 +451,30 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
     (blocked || quotaFailure || ['failed', 'partial', 'unsupported', 'unavailable'].includes(String(status)))
   const guidance = done && capability.id === 'telemetry.sync' ? syncGuidance(reply.result) : ''
   const schema = capability.input_schema
-  const isLogin = capability.id === 'account.login' && ['codex', 'agy'].includes(action.app)
+  const isLogin = capability.id === 'account.login'
   const [loginAccount, setLoginAccount] = useState<unknown>()
   const isProvider = capability.id === 'provider.save'
   const isInstance = capability.id === 'instance.save'
-  const [kind, setKind] = useState(input?.kind)
-  const [custody, setCustody] = useState(input?.custody)
+  const [kind, setKind] = useState(input?.kind ?? 'native')
+  const [custody, setCustody] = useState(input?.custody ?? 'local')
   const [app, setApp] = useState(input?.app)
   const [accountId, setAccountId] = useState(input?.account_id)
   const [balance, setBalance] = useState(input?.balance_method ?? 'none')
-  const choices: Record<string, Option[] | undefined> | undefined =
-    isProvider && options?.account_id ? providerChoices(options, schema, app, accountId) : options
+  const hub = node.role === 'hub'
+  const choices: Record<string, Option[] | undefined> | undefined = isProvider
+    ? providerChoices(schema, options?.account_id ?? [], app, accountId)
+    : isAccount
+      ? { ...options, ...accountChoices(schema, app, kind, hub) }
+      : options
+  const extension = nativeExtension(action)
+  const catalog = isProvider || isAccount
+  const current = catalog && findAction(actions, capability.id, action.app, action.instance)
+  const staleCatalog = catalog && (
+    !current || node.id !== local.id || current.plugin !== action.plugin ||
+    current.capability.effect !== 'write' || current.capability.visibility !== 'local' ||
+    !nativeApps(schema).length || (isAccount && input?.id && !compatibleSave(schema, input, hub)) ||
+    JSON.stringify(current.capability.input_schema) !== JSON.stringify(schema)
+  )
   // Keep related fields together even when the wire schema has sorted keys.
   const order = isAccount
     ? ['id', 'name', 'app', 'kind', 'custody', 'api_key', 'nodes', 'group', 'tags']
@@ -503,6 +507,14 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         </div>
       </Modal>
     )
+  if (staleCatalog || (extension && !authorized(snapshot, node.id === local.id, actions, action)))
+    return (
+      <Modal title={title} detail={detail} onClose={onClose} busy={busy}>
+        <div className="modal-body">
+          <Notice>无法核对当前应用、协议或本机适配器绑定。请关闭窗口并刷新后重新确认。</Notice>
+        </div>
+      </Modal>
+    )
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -525,8 +537,10 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
           values = { id, name, app, kind, custody, api_key: values.api_key }
         }
         if (checkRevision && input?.id && revision !== undefined) values.if_revision = revision
+        if (catalog && !compatibleSave(schema, values, hub, isProvider ? options?.account_id : undefined))
+          throw new Error('当前账号、托管位置或协议不适用于所选应用，请重新选择。')
         response =
-          (localAccount || project) && supports_expected_plugin === true
+          (catalog || project || extension) && supports_expected_plugin === true
             ? await api.invoke(node.id, action, values, { localNode: local.id })
             : await api.invoke(node.id, action, values)
         if (capability.id === 'proxy.configure' && response.status === 'preview')
@@ -545,7 +559,10 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
       ) {
         throw new ApiError('调用方授权与提交的范围或版本不一致。', 'invalid_response')
       }
-      setReply({ ...response, result: safeResult(response.result, schema, capability.output_schema) })
+      if (extension && !sameSelection(action, response.result, values, reply?.result, request.accountRef))
+        throw new ApiError('适配器回执与所选账号、实例或供应商不一致。', 'invalid_response')
+      const result = safeResult(response.result, schema, capability.output_schema)
+      setReply({ ...response, result: extension && !isLogin ? nativeResult(action, result, request.accountRef) : result })
       if (response.status === 'ok' && !isRead) void client.invalidateQueries()
     } catch (cause) {
       if (isAccount && cause instanceof ApiError && cause.code === 'conflict') {
@@ -590,7 +607,15 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
             if (target.name === 'account_id') setAccountId(target.value)
           }
           if (isAccount) {
-            if (target.name === 'kind') setKind(target.value)
+            if (target.name === 'app') {
+              setApp(target.value)
+              setKind(accountChoices(schema, target.value, undefined, hub).kind[0]?.value ?? '')
+              setCustody('local')
+            }
+            if (target.name === 'kind') {
+              setKind(target.value)
+              setCustody('local')
+            }
             if (target.name === 'custody') setCustody(target.value)
           }
         }}
@@ -623,7 +648,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
                     <input type="hidden" key={key} name={key} value={String(input[key])} />
                   ) : null
                 }
-                if (options && (isAccount || isProvider || isInstance)) {
+                if (isAccount || (options && (isProvider || isInstance))) {
                   if (
                     isProvider &&
                     key === 'balance_method' &&
@@ -653,9 +678,11 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
                 return (
                   <Field
                     key={
-                      isProvider && ['protocol', 'balance_method'].includes(key)
-                        ? key + String(accountId)
-                        : key
+                      isProvider && ['protocol', 'balance_method', 'account_id', 'base_url'].includes(key)
+                        ? JSON.stringify([key, app, key === 'account_id' ? '' : accountId])
+                        : isAccount && ['kind', 'custody', 'api_key', 'nodes'].includes(key)
+                          ? JSON.stringify([key, app, key === 'kind' ? '' : kind, key === 'api_key' ? custody : ''])
+                          : key
                     }
                     name={key}
                     field={
@@ -669,13 +696,15 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
                       (isProvider && key === 'base_url' && balance !== 'none'),
                     )}
                     initial={
-                      key === 'balance_method' && isProvider
-                        ? balance
-                        : key === 'custody'
-                          ? custody
-                          : key === 'protocol' && choices?.protocol?.length === 1
-                            ? choices.protocol[0].value
-                            : input?.[key]
+                      key === 'kind' && isAccount
+                        ? kind
+                        : key === 'balance_method' && isProvider
+                          ? balance
+                          : key === 'custody' && isAccount
+                            ? custody
+                            : key === 'protocol' && choices?.protocol?.length === 1
+                              ? choices.protocol[0].value
+                              : input?.[key]
                     }
                     options={choices?.[key]}
                   />
