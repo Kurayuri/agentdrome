@@ -300,6 +300,63 @@ class ExtraIngest(unittest.TestCase):
         self.assertEqual(rows(hub), local)
         self.assertEqual(hub.invoke("telemetry.summary")["estimated_usd"], "0.000159")
 
+    def test_retry_cannot_publish_a_superseded_draft_or_its_unpaired_correction(self):
+        node, hub = self.node, self.hub
+        self.install()
+        rates = {"output": "2", "cache_read": "0.5", "cache_write": "3"}
+        pricing(node, "claude", input="1", **rates)
+        pricing(node, "claude", input="4", tier="priority", **rates)
+        file = self.samples["claude"]
+        event = json.loads(file.read_text())
+        sibling = json.loads(file.read_text())
+        sibling["message"]["id"] = "msg_sibling"
+        usage = event["message"]["usage"]
+        usage["service_tier"] = "priority"
+        write_lines(file, event)
+        self.assertEqual(node.invoke("telemetry.sync", app="claude", apply=True)["pending"], 0)
+
+        address = "wss://127.0.0.1:" + str(port())
+        hub.pair(node)
+        node.pair(hub, address)
+        del usage["service_tier"]
+        usage["output_tokens"] = 21
+        write_lines(file, event, sibling)
+        reply = node.run("invoke", "telemetry.sync", "--app", "claude", "--apply", fail=True)
+        self.assertEqual(json.loads(reply.stdout)["result"]["pending"], 1)
+        issue, = node.invoke("telemetry.conflicts", app="claude")["conflicts"]
+        retry = {"id": issue["id"]}
+
+        # The original hub is entitled to the accepted sibling only.
+        # The complete correction was collected while unpaired.
+        node.json("pair", "remove", hub.id)
+        usage["service_tier"] = "priority"
+        write_lines(file, event, sibling)
+        self.assertEqual(node.invoke("telemetry.sync", app="claude", apply=True)["pending"], 1)
+        rows = {r["id"]: r for r in node.invoke("telemetry.history")["records"]}
+        self.assertEqual((rows[IDS["claude"]]["revision"], rows[IDS["claude"]]["cost_usd"]),
+                         (3, "0.0000955"))
+        preview = node.invoke("telemetry.retry", retry, app="claude")
+        draft, = preview["original"]["records"]
+        self.assertEqual((draft["revision"], draft["cost_usd"]), (2, "0.0000655"))
+        self.assertEqual(node.invoke("telemetry.conflicts", app="claude")["conflicts"], [issue])
+        receipt = node.invoke("telemetry.retry", retry, app="claude", apply=True)
+        for report in [preview, receipt]:
+            self.assertTrue(report["superseded"])
+            self.assertIn("更高修订", report["message"])
+            self.assertIn("未核实中心", report["message"])
+        self.assertFalse(receipt["queued"])
+        state = node.invoke("telemetry.health", app="claude")
+        self.assertEqual((state["pending"], state["paused"], state["quarantined"]), (1, 1, 0))
+
+        node.json("pair", "add", node.root / ("peer-" + hub.id), "--endpoint", address)
+        hub.start("--peer-listen", address.removeprefix("wss://"))
+        node.start()
+        until(lambda: hub.online(node), "original hub online")
+        until(lambda: node.invoke("telemetry.health", app="claude")["pending"] == 0,
+              "original sibling delivered", seconds=45)
+        self.assertEqual(hub.invoke("telemetry.history")["records"], [rows["session:msg_sibling"]])
+        self.assertEqual({r["id"]: r for r in node.invoke("telemetry.history")["records"]}, rows)
+
     def test_long_context_is_unknown_for_groups_only_and_old_estimates_are_frozen(self):
         node = self.node
         model = MODELS["grokbuild"]
