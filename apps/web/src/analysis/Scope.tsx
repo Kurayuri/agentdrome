@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Filter } from 'lucide-react'
-import { appName, findAction, type Fields } from '../contracts'
+import { appName, findAction, type Fields, type Schema } from '../contracts'
+import { channels, gatewayNote, instanceHint, instanceLabel } from '../ledger/usage'
 import { applicationIds, sourceLabels } from '../applications'
 import { useDashboard } from '../dashboard'
 import { Modal, Notice } from '../ui'
@@ -27,13 +28,13 @@ const names: Record<string, string> = {
   sessions: '本地会话与导入',
   gateway: '网关计量',
 }
-function available(id: QueryName, props: Fields) {
+function available(id: QueryName, props: Record<string, Schema>) {
   const quota = id.includes('quota')
   const keys: Key[] = ['node', 'app', 'account_ref', 'provider']
   if (quota) keys.push('target_id')
   else keys.push('model', 'instance', 'kind', 'source')
   if (id === 'analysis.quota') keys.push('metric')
-  if (!quota || id === 'analysis.quota') keys.push('channel')
+  if ((!quota || id === 'analysis.quota') && channels(props.channel)) keys.push('channel')
   return keys.filter((k) => Object.hasOwn(props, k))
 }
 
@@ -140,6 +141,7 @@ function InputForm({
             </datalist>
           </div>
           {keys.includes('source') && <small>精确匹配去重后的计量来源。压缩的会话日汇总仅保留 retained_sessions。</small>}
+          {keys.includes('instance') && <small>{instanceHint}</small>}
           {error && <Notice>{error}</Notice>}
         </div>
         <footer>
@@ -163,7 +165,7 @@ export function Filters({
   update: (value: Scope) => void
 }) {
   const [editing, setEditing] = useState(false)
-  const { actions } = useDashboard()
+  const { actions, snapshot } = useDashboard()
   const keys = available(query, findAction(actions, query)?.capability.input_schema?.properties ?? {})
   const offset = scope.utc_offset_minutes
   const quota = query.includes('quota')
@@ -183,11 +185,12 @@ export function Filters({
           return (
             <span key={k}>
               {quota && k === 'channel' ? '周期费用来源' : labels[k]} ·{' '}
-              {k === 'kind' || k === 'channel' ? names[v] : k === 'app' ? appName(v) : v}
+              {k === 'kind' || k === 'channel' ? names[v] : k === 'app' ? appName(v) : k === 'instance' ? instanceLabel(v) : v}
             </span>
           )
         })}
       </div>
+      {scope.channel === 'gateway' && <small>{gatewayNote(snapshot.node.role)}</small>}
       {editing && (
         <InputForm
           keys={keys}

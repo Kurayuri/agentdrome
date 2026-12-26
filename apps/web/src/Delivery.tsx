@@ -42,7 +42,7 @@ function laneName(lane: string) {
     case 'quota':
       return '当前配额'
     case 'gateway':
-      return '中心网关'
+      return '网关实测'
     default:
       return '指定配额 · ' + lane.slice(6, 18)
   }

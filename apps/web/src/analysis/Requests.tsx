@@ -8,6 +8,7 @@ import { DataState, Empty, Panel, Table, number, translate } from '../ui'
 import { usd } from './data'
 import { ledgerInput, stamp, type Scope } from './dates'
 import { QueryInfo } from './Scope'
+import { gatewayReader } from '../ledger/usage'
 import { reviewed } from './views'
 
 const keys = { tier: '服务等级', effort: '推理强度', status: '请求状态' }
@@ -147,7 +148,9 @@ export function Requests({ scope, drill, clear }: { scope: Scope; drill?: Drill;
         )
       }
     >
-      {!!scope.source && !supportsSource ? (
+      {scope.channel === 'gateway' && !gatewayReader(actions, 'telemetry.history') ? (
+        <Empty title="当前账本不支持单独查询网关明细，无法按相同范围查看请求" />
+      ) : !!scope.source && !supportsSource ? (
         <Empty title="当前账本不支持计量来源筛选，无法按相同范围查看请求" />
       ) : reviewed(actions, 'telemetry.history') ? (
         <Rows key={JSON.stringify(drill)} scope={{ ...scope, ...drill?.filters }} />

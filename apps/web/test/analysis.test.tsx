@@ -15,7 +15,7 @@ import { knownCost } from '../src/analysis/data'
 
 const host: Host = { id: 'home', name: 'Studio', role: 'hub', online: true, last_seen: 1 }
 function action(id: string): Action {
-  const keys = ['from', 'to', 'channel', 'model', 'node', 'app', 'account_ref', 'provider', 'display', 'kind']
+  const keys = ['from', 'to', 'instance', 'model', 'node', 'app', 'account_ref', 'provider', 'display', 'kind']
   if (id === 'analysis.usage') keys.push('source')
   return {
     app: '',
@@ -30,8 +30,11 @@ function action(id: string): Action {
       resource: '',
       description: '',
       presentation: 'dashboard',
-      output_schema: {},
-      input_schema: { properties: Object.fromEntries(keys.map((k) => [k, {}])) },
+      output_schema: id === 'telemetry.history' ? { type: 'object', required: ['records', 'has_more'] } : {},
+      input_schema: { properties: {
+        ...Object.fromEntries(keys.map((k) => [k, {}])),
+        channel: { type: 'string', enum: ['sessions', 'gateway'] },
+      } },
     },
   }
 }
@@ -189,7 +192,7 @@ function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve]) {
   )
   const choose = (name: string) =>
     user.selectOptions(screen.getByRole('combobox', { name: '报表视图' }), name)
-  return { user, choose, calls }
+  return { user, choose, calls, actions }
 }
 
 afterEach(() => {
@@ -279,6 +282,25 @@ it('does not broaden a source-filtered report when the history reader is older',
   for (const call of calls.slice(previous)) {
     expect(call).toMatchObject({ capability: 'analysis.usage', input: { source: 'grok_session' } })
   }
+})
+
+it.each([true, false])('shows gateway scope and never drills down to session history (supported %s)', async (supported) => {
+  const { user, actions, calls } = setup()
+  if (!supported) delete actions.find((a) => a.capability.id === 'telemetry.history')!.capability.input_schema.properties!.channel
+  await user.click(screen.getByRole('button', { name: '筛选报表' }))
+  const modal = within(screen.getByRole('dialog'))
+  await user.selectOptions(modal.getByLabelText('用量来源'), 'gateway')
+  await user.type(modal.getByLabelText('实例'), 'managed_cli')
+  expect(modal.getByText(/managed_cli 表示受管 CLI/)).toBeTruthy()
+  calls.length = 0
+  await user.click(modal.getByRole('button', { name: '应用筛选' }))
+  await screen.findByText(/其他设备的本机代理用量留在各自账本/)
+  expect(screen.getByText(/受管 CLI（具名实例未知）/)).toBeTruthy()
+  if (!supported) await screen.findByText(/当前账本不支持单独查询网关明细/)
+  const history = calls.filter((c) => c.capability === 'telemetry.history')
+  expect(history.length).toBe(supported ? 1 : 0)
+  expect(calls.some((c) => c.capability === 'analysis.usage')).toBeTruthy()
+  for (const { input } of calls) expect(input).toMatchObject({ channel: 'gateway', instance: 'managed_cli' })
 })
 
 it('uses the same filters for totals and history, keeping tier, outcome and effort filters local to drilldown', async () => {

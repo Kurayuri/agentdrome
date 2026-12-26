@@ -540,7 +540,7 @@ function CapabilityDialog({ request, onClose }: DialogProps) {
         if (catalog && !compatibleSave(schema, values, hub, isProvider ? options?.account_id : undefined))
           throw new Error('当前账号、托管位置或协议不适用于所选应用，请重新选择。')
         response =
-          (catalog || project || extension) && supports_expected_plugin === true
+          (catalog || project || extension || capability.id === 'telemetry.reprice') && supports_expected_plugin === true
             ? await api.invoke(node.id, action, values, { localNode: local.id })
             : await api.invoke(node.id, action, values)
         if (capability.id === 'proxy.configure' && response.status === 'preview')

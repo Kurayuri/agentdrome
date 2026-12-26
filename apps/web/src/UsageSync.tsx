@@ -137,6 +137,7 @@ function lastError(data?: Health) {
 }
 
 export function GatewayStatus({ health, source }: { health: StatusRows; source: string }) {
+  const hub = useDashboard().snapshot.node.role === 'hub'
   const alerts: string[] = []
   for (const { action, data, error } of health) {
     const app = appName(action.app)
@@ -150,14 +151,15 @@ export function GatewayStatus({ health, source }: { health: StatusRows; source: 
       const scope = source && !byNode ? '全部来源' : ''
       alerts.push(app + ' ' + scope + '有 ' + number(pending) + ' 条网关记录待入账。')
       if (data?.gateway_incompatible_nodes?.some((node) => !source || source === node)) {
-        alerts.push('中心账本未确认新版计量字段，已保留原始批次。请升级中心账本插件。')
+        alerts.push('账本未确认新版计量字段，已保留原始批次。请升级' + (hub ? '中心' : '当前设备的') + '账本插件。')
       }
     }
   }
   if (!alerts.length) return null
   return (
     <Notice>
-      {alerts.join(' ')} 汇总只含已入账的请求。中心会定期重试已配对节点的记录，待入账数量不受时间筛选影响。
+      {alerts.join(' ')} 汇总只含已入账的请求，待入账数量不受时间筛选影响。
+      {hub && '中心仅为仍配对的来源节点和本机重试入账。'}
     </Notice>
   )
 }

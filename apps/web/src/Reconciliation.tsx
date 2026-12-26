@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { appName,findAction,type Fields } from './contracts'
-import { useDashboard,useRead } from './dashboard'
+import { appName,type Fields } from './contracts'
+import { useRead } from './dashboard'
 import { DataState, Empty, Modal, Table, number, time } from './ui'
 import { Pages, pageSize } from './UsagePages'
 
@@ -81,13 +81,11 @@ function Excluded({input,nodeName,change}:{input:Fields&{offset:number};nodeName
   </DataState>
 }
 
-export function Reconciliation({filter,canCompare,nodeName,onClose}:{
-  filter:Fields;canCompare:boolean;nodeName:Name;onClose:()=>void
+export function Reconciliation({filter,comparison,excluded,nodeName,onClose}:{
+  filter:Fields;comparison:boolean;excluded:boolean;nodeName:Name;onClose:()=>void
 }){
-  const {actions}=useDashboard()
-  const comparison=canCompare && !!findAction(actions,'telemetry.reconcile')
-  const excluded=!!findAction(actions,'telemetry.exclusions')
-  const [compare,setCompare]=useState(comparison)
+  const [selected,setCompare]=useState(comparison)
+  const compare=comparison&&(selected||!excluded)
   const [offset,setOffset]=useState(0)
   const view={input:{...filter,limit:pageSize,offset},nodeName,change:setOffset}
   return <Modal className="usage-tools" title="核账与排除原因" detail="按当前节点、应用与时间范围核对。单侧的模型、账号等筛选不参与核账。" onClose={onClose}>
@@ -96,7 +94,7 @@ export function Reconciliation({filter,canCompare,nodeName,onClose}:{
         <button aria-pressed={compare} onClick={()=>{setCompare(true);setOffset(0)}}>会话与网关</button>
         <button aria-pressed={!compare} onClick={()=>{setCompare(false);setOffset(0)}}>旧账排除原因</button>
       </div>}
-      {compare&&comparison?<Comparisons {...view}/>:<Excluded {...view}/>}
+      {compare?<Comparisons {...view}/>:excluded&&<Excluded {...view}/>}
     </div>
   </Modal>
 }

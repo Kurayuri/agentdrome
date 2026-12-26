@@ -157,6 +157,7 @@ export function apiClient(token: string, expire: () => void) {
       node === options?.localNode &&
       ((capability.id === 'account.save' && capability.effect === 'write') ||
         (capability.id === 'provider.save' && capability.effect === 'write') ||
+        (capability.id === 'telemetry.reprice' && capability.effect === 'write' && capability.visibility === 'local') ||
         nativeExtension(action) ||
         (capability.id === 'account.verify_default' && capability.effect === 'read') ||
         (capability.id === 'simulation.compare' && capability.effect === 'read') ||
