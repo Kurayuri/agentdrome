@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Offline target graph, compile, artifact and native checks. Python 3.10+, stdlib only."""
+import argparse
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
+TARGETS = (*DEFAULT, "x86_64-pc-windows-gnu", "aarch64-pc-windows-msvc", "x86_64-apple-darwin")
+# These tools must fail before the plugin SDK accepts a manifest request.
+LINUX_ONLY = ("reader", "session-migration", "projects", "mcp", "resources")
+# A useful lower bound when a target SDK or cross C compiler is not available.
+RUST_ONLY = (
+    "contracts", "metrics", "platform", "plugin-sdk", "agent-adapter", "codex", "antigravity",
+    *LINUX_ONLY, "analysis", "checks", "display", "filters", "routing",
+)
+
+
+def cargo(command, *args, capture=False):
+    cmd = ("cargo", command, "--locked", "--offline", *args)
+    print("+", *cmd, flush=True)
+    return subprocess.run(cmd, cwd=ROOT, check=True, encoding="utf-8",
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def graph(target):
+    def packages(*args):
+        tree = cargo("tree", "--target", target, "--prefix", "none", "--edges", "normal",
+                     *args, capture=True)
+        return {line.split()[0] for line in tree.splitlines() if line}
+
+    # The host needs platform-neutral state placement. Native adapters must
+    # remain diagnostics only. Review any new direct OS integration explicitly.
+    platform = packages("--depth", "1", "-p", "agentdrome-platform")
+    unexpected = platform - {"agentdrome-platform", "agentdrome-native-spec", "anyhow", "serde", "url"}
+    if unexpected:
+        raise SystemExit(f"{target}: review new platform dependencies {sorted(unexpected)}")
+    host = packages("--depth", "1", "-p", "agentdrome")
+    if "agentdrome-platform" not in host or "rustix" in host:
+        raise SystemExit(f"{target}: check the host's portable state boundary")
+    local = {"agentdrome-" + name for name in LINUX_ONLY}
+    deps = packages(*(arg for name in sorted(local) for arg in ("-p", name)))
+    if deps - local - {"anyhow"}:
+        raise SystemExit(f"{target}: unexpected dependencies in Linux-only plugin stubs")
+    if "rustix" in packages("--depth", "1", "-p", "agentdrome-usage"):
+        raise SystemExit(f"{target}: unexpected native dependency in session collection")
+    adapters = ("-p", "agentdrome-codex", "-p", "agentdrome-antigravity",
+                "-p", "agentdrome-agent-adapter")
+    # tempfile in the portable SDK itself uses rustix on Unix.
+    if (packages(*adapters) & {"agentdrome-platform", "zstd"}
+            or "rustix" in packages("--depth", "1", *adapters)):
+        raise SystemExit(f"{target}: unexpected native adapter dependency")
+    print(f"{target}: graph only (no compilation)", flush=True)
+
+
+def verify_binary(file, target):
+    """Verify the expected 64-bit executable type and CPU without running it."""
+    arm = target.startswith("aarch64-")
+    with file.open("rb") as stream:
+        header = stream.read(64)
+        if len(header) != 64:
+            raise SystemExit(f"{file.name}: incomplete header")
+        if "-windows-" in target:
+            offset, = struct.unpack_from("<I", header, 60)
+            if header[:2] != b"MZ" or not 64 <= offset <= 1048576:
+                raise SystemExit(f"{file.name}: invalid DOS header")
+            stream.seek(offset)
+            pe = stream.read(26)
+            machine = 0xaa64 if arm else 0x8664
+            if (len(pe) != 26 or pe[:6] != struct.pack("<4sH", b"PE\0\0", machine)
+                    or (struct.unpack_from("<H", pe, 22)[0] & 0x2002) != 0x0002
+                    or pe[24:] != b"\x0b\x02"):
+                raise SystemExit(f"{file.name}: expected {target} PE32+")
+        else:
+            magic, cpu, _, kind = struct.unpack_from("<IIII", header)
+            if (magic, cpu, kind) != (0xfeedfacf, 0x100000c if arm else 0x1000007, 2):
+                raise SystemExit(f"{file.name}: expected {target} Mach-O executable")
+
+
+def compile_target(args, target):
+    graph(target)
+    libdir = Path(subprocess.check_output(
+        ["rustc", "--print", "target-libdir", "--target", target], cwd=ROOT,
+        encoding="utf-8").strip())
+    if not any(libdir.glob("libstd-*.rlib")):
+        raise SystemExit(f"{target}: Rust standard library missing. No component was installed.")
+    scope = ["--workspace"]
+    if args.rust_only:
+        scope = [arg for name in RUST_ONLY for arg in ("-p", "agentdrome-" + name)]
+    cargo("check", "--target", target, *scope, "--all-targets")
+    label = f"{len(RUST_ONLY)} Rust packages" if args.rust_only else "workspace"
+    print(f"{target}: {label} checked, including test code (not executed)", flush=True)
+    if args.action == "check":
+        return
+    libraries = args.libraries or args.rust_only
+    output = cargo("build", "--target", target, *scope, "--lib" if libraries else "--bins",
+                   "--message-format=json-render-diagnostics", capture=True)
+    metadata = json.loads(cargo("metadata", "--no-deps", "--format-version", "1", capture=True))
+    kind = "lib" if libraries else "bin"
+    expected = {t["name"] for p in metadata["packages"]
+                if not args.rust_only or p["name"].removeprefix("agentdrome-") in RUST_ONLY
+                for t in p["targets"] if kind in t["kind"] and not t.get("required-features")}
+    seen = set()
+    for line in output.splitlines():
+        artifact = json.loads(line)
+        if artifact["reason"] != "compiler-artifact" or kind not in artifact["target"]["kind"]:
+            continue
+        name = artifact["target"]["name"]
+        if name not in expected:
+            continue
+        if libraries:
+            if not any(f.endswith(".rlib") and Path(f).is_file() for f in artifact["filenames"]):
+                raise SystemExit(f"{target}: missing compiled library {name}")
+        else:
+            verify_binary(Path(artifact["executable"]), target)
+        seen.add(name)
+    required = "agentdrome_platform" if libraries else "agentdrome"
+    if required not in seen or expected - seen:
+        raise SystemExit(f"{target}: missing {kind} artifacts {sorted(expected - seen)}")
+    evidence = ("libraries built (no executable link)" if libraries
+                else "executable headers verified (not executed)")
+    print(f"{target}: {len(seen)} {evidence}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("graph", "check", "build"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--target", choices=TARGETS, action="append",
+                         help="repeat to select targets, default Windows MSVC x64 and macOS ARM64")
+        if action != "graph":
+            cmd.add_argument("--rust-only", action="store_true",
+                             help="check a restricted package set, build libraries only")
+        if action == "build":
+            cmd.add_argument("--libraries", action="store_true", help="skip executable linking")
+    smoke = actions.add_parser("smoke", help="run on the actual OS, only with a trusted local build")
+    smoke.add_argument("--bin", type=Path, required=True)
+    args = parser.parse_args()
+    if args.action == "smoke":
+        subprocess.run([sys.executable, "-B", ROOT / "tests/framework/platforms.py",
+                        "--bin", args.bin.resolve(strict=True), "-v"], check=True)
+        return
+    for target in args.target or DEFAULT:
+        if args.action == "graph":
+            graph(target)
+        else:
+            compile_target(args, target)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

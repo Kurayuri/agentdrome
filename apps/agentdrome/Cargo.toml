@@ -9,6 +9,7 @@ agentdrome-native-spec.workspace = true
 agentdrome-core.workspace = true
 agentdrome-transport.workspace = true
 agentdrome-contracts.workspace = true
+agentdrome-platform.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 axum.workspace = true
@@ -29,7 +30,6 @@ sha2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-agentdrome-platform.workspace = true
 ring.workspace = true
 rusqlite.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }

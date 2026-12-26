@@ -4,6 +4,7 @@ use agentdrome_core::{Member as M, Suite};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(super) const SUITES: &[Suite] = &[
+    #[cfg(target_os = "linux")]
     Suite {
         id: "codex",
         name: "Codex",
@@ -32,6 +33,7 @@ pub(super) const SUITES: &[Suite] = &[
             M::optional("session-migration", "session_migration.list", "codex"),
         ],
     },
+    #[cfg(target_os = "linux")]
     Suite {
         id: "agy",
         name: "Antigravity",

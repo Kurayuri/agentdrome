@@ -27,6 +27,7 @@ const BUNDLED: &[&str] = &[
     "callers",
     "kicker",
     "lmfpd",
+    #[cfg(target_os = "linux")]
     "reader",
     #[cfg(target_os = "linux")]
     "session-migration",
@@ -144,6 +145,7 @@ const ACCOUNTS: &[&str] = &[
     "assignment.history",
 ];
 
+#[cfg(target_os = "linux")]
 const MCP: &[&str] = &[
     "mcp.list",
     "mcp.save",
@@ -155,6 +157,7 @@ const MCP: &[&str] = &[
     "mcp.rollback",
 ];
 
+#[cfg(target_os = "linux")]
 const RESOURCES: &[&str] = &[
     "resources.list",
     "resources.get",
@@ -169,6 +172,7 @@ const RESOURCES: &[&str] = &[
     "resources.recover",
 ];
 
+#[cfg(target_os = "linux")]
 const PROJECTS: &[&str] = &[
     "projects.list",
     "projects.save",
@@ -193,7 +197,9 @@ const CALLERS: &[&str] = &[
 ];
 
 pub fn grants(new_home: bool) -> Grants {
-    let grants = state::policy(Grants::default())
+    let grants = state::policy(Grants::default());
+    #[cfg(target_os = "linux")]
+    let grants = grants
         .scoped(crate::library::MIGRATION)
         .application_group(crate::library::MIGRATION)
         .default_application_group("session-migration", crate::library::MIGRATION, "codex")
@@ -203,6 +209,18 @@ pub fn grants(new_home: bool) -> Grants {
         .own("mcp", MCP)
         .own("resources", RESOURCES)
         .own("projects", PROJECTS)
+        .allow("usage", "runtime.transcripts")
+        .allow("projects", "provider.selection")
+        .allow("projects", "instance.list")
+        .allow("projects", "mcp.list")
+        .allow("projects", "mcp.plan")
+        .allow("projects", "mcp.sync")
+        .allow("projects", "mcp.rollback")
+        .allow("projects", "resources.list")
+        .allow("projects", "resources.plan")
+        .allow("projects", "resources.set")
+        .allow("projects", "resources.rollback");
+    let grants = grants
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
         .serialized_service("caller.check")
@@ -239,16 +257,6 @@ pub fn grants(new_home: bool) -> Grants {
             "model.list",
             "model.alias",
         ])
-        .allow("projects", "provider.selection")
-        .allow("projects", "instance.list")
-        .allow("projects", "mcp.list")
-        .allow("projects", "mcp.plan")
-        .allow("projects", "mcp.sync")
-        .allow("projects", "mcp.rollback")
-        .allow("projects", "resources.list")
-        .allow("projects", "resources.plan")
-        .allow("projects", "resources.set")
-        .allow("projects", "resources.rollback")
         .allow("models", "provider.discovery")
         .allow("providers", "account.resolve")
         .allow("importer", "catalog.import")
@@ -281,7 +289,6 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("proxy", "gateway.local.gemini")
         .allow("proxy", "gateway.local.chat")
         .allow("proxy", "gateway.local.anthropic")
-        .allow("usage", "runtime.transcripts")
         .application_group(&["usage.collect"])
         .review_binding("usage.collect", "telemetry.review")
         .allow("sync", "telemetry.compare")
@@ -321,4 +328,37 @@ pub fn grants(new_home: bool) -> Grants {
             .allow("gateway", family[0])
             .child_timeout("gateway", family[0], 2)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUNDLED, suites::SUITES};
+
+    #[test]
+    fn distribution_only_recommends_supported_native_tools() {
+        let linux = cfg!(target_os = "linux");
+        for plugin in [
+            "codex",
+            "antigravity",
+            "reader",
+            "session-migration",
+            "projects",
+            "mcp",
+            "resources",
+        ] {
+            assert_eq!(BUNDLED.contains(&plugin), linux, "{plugin}");
+            let recommended = SUITES
+                .iter()
+                .flat_map(|suite| suite.members)
+                .any(|member| member.plugin == plugin);
+            assert_eq!(recommended, linux, "{plugin}");
+        }
+        assert!(!BUNDLED.contains(&"extra-usage"));
+        assert!(SUITES.iter().all(|suite| {
+            suite
+                .members
+                .iter()
+                .all(|member| member.plugin != "extra-usage")
+        }));
+    }
 }

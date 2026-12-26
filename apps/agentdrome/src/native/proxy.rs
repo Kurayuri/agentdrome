@@ -1,10 +1,30 @@
 //! Run one local child with a loopback credential. External commands and
 //! arguments never become part of a host RPC, audit entry, or profile.
-use super::{Client, Command, LaunchPlan, OsString, Path, Result, Value, ensure, json};
+use super::{Client, OsString, Path, Result};
+#[cfg(target_os = "linux")]
+use super::{Command, LaunchPlan, Value, ensure, json};
+#[cfg(target_os = "linux")]
 use agentdrome_native_spec::{Route, lookup};
+#[cfg(target_os = "linux")]
 use anyhow::Context;
+#[cfg(target_os = "linux")]
 use serde::Deserialize;
 
+// Never request even a temporary credential on a host with no private state
+// backend. Keep this check at the bridge as well as at CLI dispatch.
+#[cfg(not(target_os = "linux"))]
+pub async fn run(
+    _: &Client,
+    _: &Path,
+    _: &str,
+    _: Option<String>,
+    _: Option<OsString>,
+    _: Vec<OsString>,
+) -> Result<()> {
+    anyhow::bail!("unsupported_platform: 本机代理启动当前仅支持 Linux")
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
@@ -17,6 +37,7 @@ struct Grant {
     revision: u64,
 }
 
+#[cfg(target_os = "linux")]
 impl Grant {
     fn apply(&self, command: &mut Command) -> Result<()> {
         for key in [
@@ -58,7 +79,6 @@ impl Grant {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     fn profile(&self, cmd: &mut Command, dir: &Path) -> Result<()> {
         use agentdrome_native_spec::Api;
         use agentdrome_platform::files::{atomic_json, ensure_private_dir, read_owned};
@@ -108,6 +128,7 @@ impl Grant {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub async fn run(
     client: &Client,
     dir: &Path,
@@ -154,22 +175,11 @@ pub async fn run(
         "本机代理地址或会话不匹配"
     );
     if native {
-        #[cfg(target_os = "linux")]
         grant.profile(&mut command, dir)?;
-        #[cfg(not(target_os = "linux"))]
-        anyhow::bail!("原生代理启动仅支持 Linux");
     } else {
         grant.apply(&mut command)?;
     }
     command.args(args);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(command.exec().into())
-    }
-    #[cfg(not(unix))]
-    {
-        ensure!(command.status()?.success(), "代理客户端返回失败");
-        Ok(())
-    }
+    use std::os::unix::process::CommandExt;
+    Err(command.exec().into())
 }

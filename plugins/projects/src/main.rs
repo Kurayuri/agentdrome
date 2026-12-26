@@ -8,6 +8,8 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    eprintln!("Workspace profiles currently require the Linux client adapters.");
+    eprintln!(
+        "unsupported_platform: Workspace profiles currently require the Linux client adapters."
+    );
     std::process::exit(1);
 }

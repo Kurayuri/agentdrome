@@ -16,20 +16,26 @@ pub(crate) mod proxy;
 pub(crate) mod resume;
 use crate::client::Client;
 use agentdrome_contracts::{Fault, Outcome};
+#[cfg(target_os = "linux")]
 use agentdrome_native_spec::{Api, lookup};
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
+#[cfg(target_os = "linux")]
+use anyhow::{Context, ensure};
+#[cfg(target_os = "linux")]
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{ffi::OsString, path::Path};
+#[cfg(target_os = "linux")]
 use std::{
-    ffi::OsString,
     io::{self, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
 };
 
 /// The plugin chooses a profile, never an executable. The local host resolves
 /// the same binary and default home that it supplied to the adapter, even if
 /// the invoking terminal has a different environment from the running service.
+#[cfg(target_os = "linux")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchPlan {
@@ -106,6 +112,12 @@ fn format_instance_command(result: &mut Value, home: Option<&Path>) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+pub async fn credential(_: &Client, _: &str, _: &str, _: u64) -> Result<()> {
+    anyhow::bail!("unsupported_platform: 原生凭据助手当前仅支持 Linux")
+}
+
+#[cfg(target_os = "linux")]
 pub async fn credential(client: &Client, app: &str, provider: &str, revision: u64) -> Result<()> {
     ensure!(
         lookup(app).and_then(|spec| spec.direct) == Some(Api::ResponsesHelper)
@@ -171,7 +183,7 @@ pub async fn launch(
     _: Option<uuid::Uuid>,
     _: Vec<OsString>,
 ) -> Result<()> {
-    anyhow::bail!("该平台未启用原生客户端启动")
+    anyhow::bail!("unsupported_platform: 该平台未启用原生客户端启动")
 }
 
 #[cfg(test)]

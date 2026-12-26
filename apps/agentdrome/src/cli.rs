@@ -5,6 +5,7 @@ mod display;
 mod ledger;
 mod local;
 mod pair;
+mod platform;
 mod proxy;
 mod quota;
 #[cfg(target_os = "linux")]
@@ -34,6 +35,12 @@ use std::{
 };
 
 #[derive(Parser)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    command(
+        after_help = "Only local platform diagnostics, help and version are available on this build. Node operations require a supported private storage backend."
+    )
+)]
 #[command(
     name = "agentdrome",
     version,
@@ -70,6 +77,8 @@ impl From<Mode> for Role {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Show local state placement and compiled backends without opening a node
+    Platform,
     /// Initialize a private home and an identity. Omit for standalone use
     Init {
         #[arg(long, value_enum)]
@@ -380,18 +389,6 @@ fn plugin_action(command: PluginCommand) -> Result<(Invoke, bool)> {
     Ok((Invoke::new(cap, input), apply))
 }
 
-fn home_dir() -> Result<PathBuf> {
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        return Ok(state.join("agentdrome"));
-    }
-    Ok(
-        PathBuf::from(std::env::var_os("HOME").context("provide --home")?)
-            .join(".local/state/agentdrome"),
-    )
-}
 impl Cli {
     pub async fn run(self) -> Result<()> {
         // Reject accidental local changes before opening or initializing the
@@ -400,10 +397,11 @@ impl Cli {
             self.node.is_empty() || self.command.targetable(),
             "This command is local only. Run it on the intended host without --node."
         );
-        let dir = match self.home {
-            Some(p) => std::path::absolute(p)?,
-            None => home_dir()?,
-        };
+        if matches!(self.command, Command::Platform) {
+            return platform::show(self.home.as_deref(), self.json);
+        }
+        agentdrome_platform::state::require_host()?;
+        let dir = agentdrome_platform::state::resolve(self.home.as_deref())?.path;
         #[cfg(target_os = "linux")]
         if !matches!(
             &self.command,
@@ -630,6 +628,7 @@ mod tests {
     #[test]
     fn only_forwarded_commands_can_take_a_node_target() {
         for (args, expected) in [
+            ("platform", false),
             ("init --role hub", false),
             ("pair remove device", false),
             ("serve", false),
