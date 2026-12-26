@@ -144,7 +144,15 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
             &tx,
             &call.node,
             &call.app,
-            call.role == Role::Hub,
+            call.role == Role::Hub
+                || (!call.node.is_empty()
+                    && call.node == call.local_node
+                    && call.input["records"].as_array().is_some_and(|rows| {
+                        rows.iter().all(|row| {
+                            row["source"] != "gateway"
+                                || row["metadata_v2"]["source_ref"] == "proxy:local"
+                        })
+                    })),
             call.input.clone(),
         )?,
         "telemetry.summary"

@@ -1,4 +1,4 @@
-//! Hub-only inbox for locally observed responses. No session cursor, prompts,
+//! Sender-local inbox for hub and on-device observations. No session cursor, prompts,
 //! client credentials or upstream payloads enter this database.
 use super::collect::{Invoke, price, receipt_conflicts};
 use agentdrome_metrics::{CostKind, Evidence, Usage, text};
@@ -26,7 +26,7 @@ pub(crate) const SCHEMA: &str = "
 pub fn health(dir: &Path, req: &Call, status: &mut Value) -> Result<()> {
     let path = dir.join("gateway.db");
     let mut counts = BTreeMap::new();
-    if req.role == Role::Hub
+    if (req.role == Role::Hub || req.node == req.local_node)
         && let Some(db) = crate::queue::reader(&path)?
     {
         let mut query = db.prepare("SELECT node,count(*) FROM inbox WHERE app=?1 GROUP BY node")?;
@@ -270,13 +270,20 @@ pub fn deliver(
     req: &Call,
     mut invoke: impl FnMut(&str, Value) -> Result<Value>,
 ) -> Result<Value> {
+    let local = !req.node.is_empty() && req.node == req.local_node;
     ensure!(
-        req.role == Role::Hub && req.phase == Phase::Apply,
-        "gateway delivery requires a hub"
+        (req.role == Role::Hub || local) && req.phase == Phase::Apply,
+        "gateway delivery requires the actual sender"
     );
     text(&req.node)?;
     let single = match req.capability.as_str() {
-        "telemetry.observe" => Some(measurement(req)?),
+        "telemetry.observe" => {
+            let row = measurement(req)?;
+            let marked_local =
+                row.metadata.as_ref().and_then(|m| m.source_ref.as_deref()) == Some("proxy:local");
+            ensure!(marked_local == local, "incorrect gateway origin");
+            Some(row)
+        }
         "telemetry.flush" => None,
         _ => anyhow::bail!("invalid gateway operation"),
     };

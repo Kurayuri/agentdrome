@@ -1,6 +1,7 @@
 //! JSON and SSE framing only. Ignore a malformed event without carrying its
 //! partial counters forward. Never change the bytes sent to the application.
 use super::Meter;
+use crate::protocol::Protocol;
 use serde_json::Value;
 
 pub(super) const LIMIT: usize = 4 * 1024 * 1024;
@@ -15,17 +16,24 @@ pub(super) struct Frames {
 }
 
 impl Meter {
+    fn malformed_event(&mut self) {
+        self.sample = None;
+        self.anthropic = Default::default();
+    }
+
     fn end_event(&mut self) {
         if !self.terminal() {
             if self.frames.overflow {
-                self.sample = None;
+                self.malformed_event();
             } else if self.frames.event.trim_ascii() == b"[DONE]" {
-                self.outcome = Some("success");
+                if self.protocol != Protocol::Anthropic {
+                    self.outcome = Some("success");
+                }
             } else if !self.frames.event.is_empty() {
                 if let Ok(event) = serde_json::from_slice::<Value>(&self.frames.event) {
                     self.observe(&event);
                 } else {
-                    self.sample = None;
+                    self.malformed_event();
                 }
             }
         }
@@ -46,6 +54,15 @@ impl Meter {
                 b"response.failed" => Some("response.failed"),
                 b"response.incomplete" => Some("response.incomplete"),
                 b"response.cancelled" | b"response.canceled" => Some("response.cancelled"),
+                b"response.output_text.delta" => Some("response.output_text.delta"),
+                b"response.function_call_arguments.delta" => {
+                    Some("response.function_call_arguments.delta")
+                }
+                b"message_start" => Some("message_start"),
+                b"content_block_start" => Some("content_block_start"),
+                b"content_block_delta" => Some("content_block_delta"),
+                b"message_delta" => Some("message_delta"),
+                b"message_stop" => Some("message_stop"),
                 b"error" => Some("error"),
                 _ => None,
             };
@@ -105,7 +122,10 @@ impl Meter {
             self.end_event();
         } else if !self.frames.overflow {
             if let Ok(body) = serde_json::from_slice::<Value>(&self.frames.buffer) {
-                if let Some(items) = body.as_array().filter(|_| self.gemini) {
+                if let Some(items) = body
+                    .as_array()
+                    .filter(|_| self.protocol == Protocol::Gemini)
+                {
                     for item in items {
                         self.observe(item);
                     }
@@ -113,7 +133,7 @@ impl Meter {
                     self.observe(&body);
                     // A compact response can contain output but no explicit
                     // status or usage. Empty or pending JSON is not success.
-                    if !self.gemini
+                    if self.protocol == Protocol::Responses
                         && self.outcome.is_none()
                         && body.get("status").is_none()
                         && body.get("type").is_none()

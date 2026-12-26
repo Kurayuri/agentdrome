@@ -65,6 +65,7 @@ fn round(items: &Value, role: Role, connected: bool, after: Option<&Key>) -> Vec
         }
         let job = match item["kind"].as_str() {
             Some("gateway") if role == Role::Hub => Job::Flush,
+            Some("local_gateway") => Job::Flush,
             Some("staged") => Job::Resume(lane.into()),
             Some("outbox") if role == Role::Node && connected => Job::Deliver(lane.into()),
             _ => continue,
@@ -116,7 +117,9 @@ async fn flush_gateway(app: &App, product: &str) -> Outcome<()> {
         return Ok(());
     };
     for node in app.network.nodes() {
-        if node.role != Role::Node || !pending.contains_key(&node.id) {
+        let allowed = node.id == app.core.node.id
+            || (app.core.node.role == Role::Hub && node.role == Role::Node);
+        if !allowed || !pending.contains_key(&node.id) {
             continue;
         }
         let flush = Invoke::new("telemetry.flush", json!({})).app(product);

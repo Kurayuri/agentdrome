@@ -187,6 +187,7 @@ pub fn copy(ctx: &mut Context, db: &mut Connection, call: &Call) -> Result<Value
     let app = account["app"].as_str().context("无效目标账号")?;
     let protocol = match (source.protocol.as_str(), app) {
         ("native", _) => "native",
+        ("chat" | "anthropic", "codex") => source.protocol.as_str(),
         (_, "codex") => "responses",
         (_, "agy") => "gemini",
         _ => anyhow::bail!("目标应用不支持此协议"),

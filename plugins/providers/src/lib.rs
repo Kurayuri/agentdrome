@@ -122,7 +122,37 @@ fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
                     "请重新启用供应商以应用最新配置"
                 );
                 ensure!(p.protocol != "native", "原生账号不提供 API Key");
-                if !p.assigned {
+                if let Some(route) = input.get("proxy") {
+                    ensure!(
+                        !gateway
+                            && !p.assigned
+                            && p.custody == "local"
+                            && !call.node.is_empty()
+                            && call.node == call.local_node
+                            && call.app == p.app
+                            && route["provider_id"] == p.id
+                            && route["provider_revision"] == p.revision
+                            && route["account_id"] == p.account_id
+                            && route["account_revision"].is_u64()
+                            && route["model"] == p.model
+                            && route["protocol"] == p.protocol
+                            && route["base_url"] == p.base_url,
+                        "本机代理的授权范围已改变"
+                    );
+                    let key = ctx.call(
+                        "account.resolve",
+                        json!({
+                            "id":p.account_id, "local_revision":route["account_revision"],
+                            "custody":p.custody, "app":p.app
+                        }),
+                    )?;
+                    response["api_key"] = key["api_key"].clone();
+                    response["account_revision"] = route["account_revision"].clone();
+                } else if !p.assigned {
+                    ensure!(
+                        !matches!(p.protocol.as_str(), "chat" | "anthropic"),
+                        "此协议仅能通过本机代理使用"
+                    );
                     let key = ctx.call(
                         "account.resolve",
                         json!({"id":p.account_id,"gateway":gateway}),

@@ -25,7 +25,7 @@ fn endpoint(p: &Provider) -> Result<Url> {
     );
     let base = url.path().trim_end_matches('/');
     let path = match p.protocol.as_str() {
-        "responses" => format!("{base}/models"),
+        "responses" | "chat" | "anthropic" => format!("{base}/models"),
         "gemini" if base.ends_with("/v1beta") || base.ends_with("/v1") => format!("{base}/models"),
         "gemini" => format!("{base}/v1beta/models"),
         _ => anyhow::bail!("当前协议不支持远程模型列表"),
@@ -88,7 +88,8 @@ fn parse(value: &Value, gemini: bool) -> Result<Model> {
     })
 }
 
-fn fetch(url: Url, key: &str, gemini: bool, probe: bool) -> Result<Vec<Model>, &'static str> {
+fn fetch(url: Url, key: &str, protocol: &str, probe: bool) -> Result<Vec<Model>, &'static str> {
+    let gemini = protocol == "gemini";
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -106,17 +107,25 @@ fn fetch(url: Url, key: &str, gemini: bool, probe: bool) -> Result<Vec<Model>, &
             if token.len() > 2048 || !seen.insert(token.clone()) {
                 return Err("invalid_response");
             }
-            page.query_pairs_mut()
-                .append_pair(if gemini { "pageToken" } else { "after" }, &token);
+            page.query_pairs_mut().append_pair(
+                match protocol {
+                    "gemini" => "pageToken",
+                    "anthropic" => "after_id",
+                    _ => "after",
+                },
+                &token,
+            );
         }
         let budget = Duration::from_secs(18)
             .checked_sub(start.elapsed())
             .ok_or("timeout")?;
         let request = client.get(page).timeout(budget);
-        let result = if gemini {
-            request.header("x-goog-api-key", key)
-        } else {
-            request.bearer_auth(key)
+        let result = match protocol {
+            "gemini" => request.header("x-goog-api-key", key),
+            "anthropic" => request
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01"),
+            _ => request.bearer_auth(key),
         }
         .send()
         .map_err(|e| {
@@ -222,7 +231,7 @@ pub fn run(ctx: &mut Context, call: &Call, directory: &Directory) -> Result<Valu
         .context("账号未授权")?;
     let start = Instant::now();
     let probe = call.capability == "provider.probe";
-    let models = fetch(url, key, p.protocol == "gemini", probe);
+    let models = fetch(url, key, &p.protocol, probe);
     let elapsed = start.elapsed().as_millis();
     let mut row = json!({"provider_id":p.id,"latency_ms":elapsed,"inference":false});
     if Directory::read(ctx)

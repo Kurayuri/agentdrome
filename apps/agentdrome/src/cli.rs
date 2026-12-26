@@ -3,6 +3,7 @@ mod display;
 mod ledger;
 mod local;
 mod pair;
+mod proxy;
 mod quota;
 #[cfg(target_os = "linux")]
 mod service;
@@ -91,6 +92,11 @@ enum Command {
         #[command(subcommand)]
         command: local::Collection,
     },
+    /// Manage a device-only, opt-in model proxy. Never changes default launch settings
+    Proxy {
+        #[command(subcommand)]
+        command: proxy::Proxy,
+    },
     /// Back up this host's ledger or merge missing entries from a local backup
     Ledger {
         #[command(subcommand)]
@@ -157,6 +163,9 @@ enum Command {
     /// Run the selected managed CLI profile in this terminal
     Launch {
         app: String,
+        /// Use this app's approved local proxy in a dedicated profile
+        #[arg(long, conflicts_with_all=["account","instance"])]
+        proxy: bool,
         #[arg(long)]
         account: Option<String>,
         /// Launch a saved local CLI instance, with its own project and arguments
@@ -389,6 +398,7 @@ impl Cli {
                 let client = Client::open(&dir).await?;
                 match cmd {
                     Command::Collection { command } => command.run(&client).await?,
+                    Command::Proxy { command } => command.run(&client, &dir).await?,
                     Command::Ledger { command } => command.run(&client).await?,
                     Command::Session { command } => command.run(&client).await?,
                     Command::Nodes => client.rpc("snapshot", json!({})).await?["nodes"].take(),
@@ -456,7 +466,10 @@ impl Cli {
                     } => {
                         return native::credential(&client, &app, &provider, revision).await;
                     }
-                    Command::Launch { app, account, instance, args } => {
+                    Command::Launch { app, account, instance, proxy, args } => {
+                        if proxy {
+                            return native::proxy::run(&client, &dir, &app, None, args).await;
+                        }
                         return native::launch(client, &app, account, instance, args).await;
                     }
                     _ => unreachable!(),

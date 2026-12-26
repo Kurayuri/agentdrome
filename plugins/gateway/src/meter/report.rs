@@ -1,11 +1,12 @@
 use super::{Counts, Meter};
+use crate::protocol::Protocol;
 use agentdrome_metrics::{CostKind, Usage};
 
 impl Meter {
     /// The host keeps one tentative, sanitized observation until finalization.
     /// If the caller disconnects the child can be killed before it sees EOF.
     pub fn provisional(&self, status: Option<u16>) -> Usage {
-        if self.gemini_finished {
+        if self.finished {
             self.report("success", status, self.sample, Some(self.elapsed()))
         } else {
             self.report("cancelled", status, None, None)
@@ -13,7 +14,7 @@ impl Meter {
     }
 
     pub fn failed(&self, status: Option<u16>) -> Usage {
-        if self.gemini_finished {
+        if self.finished {
             return self.provisional(status);
         }
         self.report("failed", status, None, Some(self.elapsed()))
@@ -27,7 +28,7 @@ impl Meter {
             "failed"
         } else {
             self.outcome
-                .unwrap_or(if self.sample.is_some() || self.gemini_finished {
+                .unwrap_or(if self.sample.is_some() || self.finished {
                     "success"
                 } else {
                     "incomplete"
@@ -61,7 +62,12 @@ impl Meter {
             .or_else(|| self.request_model.clone());
         Usage {
             id: self.id.clone(),
-            app: if self.gemini { "agy" } else { "codex" }.into(),
+            app: if self.protocol == Protocol::Gemini {
+                "agy"
+            } else {
+                "codex"
+            }
+            .into(),
             provider: meta.provider_ref.clone().expect("resolved provider"),
             at: self.at,
             source: "gateway".into(),

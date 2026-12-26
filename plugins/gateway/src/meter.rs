@@ -1,8 +1,11 @@
 //! Passive accounting for submitted requests. The stream parser is bounded.
 //! Only counters and allowlisted identifiers ever reach the local ledger.
+mod anthropic;
+mod chat;
 mod frames;
 mod report;
 
+use crate::protocol::{Protocol, gemini_route};
 use agentdrome_metrics::{Evidence, UsageMetadata, observed};
 use frames::Frames;
 use serde_json::Value;
@@ -75,9 +78,11 @@ pub struct Target<'a> {
 
 pub struct Meter {
     id: String,
-    gemini: bool,
-    // A Gemini candidate can finish before a separate usage-only trailer.
-    gemini_finished: bool,
+    protocol: Protocol,
+    // Chat and Gemini can finish all choices before a usage-only trailer.
+    finished: bool,
+    chat: chat::Choices,
+    anthropic: anthropic::Progress,
     request_model: Option<String>,
     effort: Option<String>,
     at: i64,
@@ -92,18 +97,19 @@ pub struct Meter {
 
 impl Meter {
     pub fn new(protocol: &str, path: &str, request: &Value, target: Target<'_>) -> Self {
-        let gemini = protocol == "gemini";
-        let request_model = if gemini {
-            path.split_once("/models/")
-                .and_then(|(_, tail)| tail.split_once(':'))
-                .and_then(|(model, _)| observed::model(model))
+        let protocol =
+            Protocol::parse(protocol).expect("gateway validates the route before metering");
+        let request_model = if protocol == Protocol::Gemini {
+            gemini_route(path).and_then(|(model, _)| observed::model(model))
         } else {
             request["model"].as_str().and_then(observed::model)
         };
         Self {
             id: format!("gateway:{}", Uuid::new_v4()),
-            gemini,
-            gemini_finished: false,
+            protocol,
+            finished: false,
+            chat: chat::Choices::new(request),
+            anthropic: anthropic::Progress::default(),
             request_model,
             effort: observed::effort(request),
             at: SystemTime::now()
@@ -164,51 +170,62 @@ impl Meter {
         if !item.is_object() || self.terminal() {
             return;
         }
-        let delta = if self.gemini {
-            item["candidates"].as_array().is_some_and(|a| {
-                a.iter().any(|c| {
-                    c["content"]["parts"]
-                        .as_array()
-                        .is_some_and(|parts| !parts.is_empty())
-                })
-            })
-        } else {
-            matches!(
-                item["type"].as_str(),
-                Some("response.output_text.delta" | "response.function_call_arguments.delta")
-            ) && item["delta"].as_str().is_some_and(|s| !s.is_empty())
-        };
-        if self.first_token_ms.is_none() && delta {
+        let event = item["type"].as_str().or(self.frames.event_type);
+        match self.protocol {
+            Protocol::Responses => self.observe_responses(item, event),
+            Protocol::Gemini => self.observe_gemini(item),
+            Protocol::Chat => self.observe_chat(item, event),
+            Protocol::Anthropic => self.observe_anthropic(item, event),
+        }
+    }
+
+    fn first_token(&mut self) {
+        if self.first_token_ms.is_none() {
             self.first_token_ms = Some(self.start.elapsed().as_millis() as u64);
             self.changed = true;
         }
-        if self.gemini {
-            self.metadata(item, "modelVersion", "responseId");
-            let complete = item["candidates"].as_array().is_some_and(|candidates| {
-                !candidates.is_empty()
-                    && candidates
-                        .iter()
-                        .all(|c| c["finishReason"].as_str().is_some_and(|s| !s.is_empty()))
-            });
-            // Counts are cumulative. Discard provisional counts after more
-            // content arrives. A trailer can contain the final usage alone.
-            if delta || complete || item.get("usageMetadata").is_some() {
-                self.sample = gemini(&item["usageMetadata"]);
-                self.gemini_finished = complete || (self.gemini_finished && !delta);
-                // Let the host retain this completed result if the client
-                // closes now. Continue listening for cumulative usage.
-                self.changed |= self.gemini_finished;
-            }
-            if item.get("error").is_some_and(|v| !v.is_null()) {
-                // A failure can report billed output. Discard earlier partial
-                // counts unless this specific response contains a measurement.
-                self.sample = gemini(&item["usageMetadata"]);
-                self.gemini_finished = false;
-                self.outcome = Some("failed");
-            }
-            return;
+    }
+
+    fn observe_gemini(&mut self, item: &Value) {
+        let delta = item["candidates"].as_array().is_some_and(|a| {
+            a.iter().any(|c| {
+                c["content"]["parts"]
+                    .as_array()
+                    .is_some_and(|parts| !parts.is_empty())
+            })
+        });
+        if delta {
+            self.first_token();
         }
-        let event = item["type"].as_str().or(self.frames.event_type);
+        self.metadata(item, "modelVersion", "responseId");
+        let complete = item["candidates"].as_array().is_some_and(|candidates| {
+            !candidates.is_empty()
+                && candidates
+                    .iter()
+                    .all(|c| c["finishReason"].as_str().is_some_and(|s| !s.is_empty()))
+        });
+        // Counts are cumulative. Discard provisional counts after more
+        // content arrives. A trailer can contain the final usage alone.
+        if delta || complete || item.get("usageMetadata").is_some() {
+            self.sample = gemini(&item["usageMetadata"]);
+            self.finished = complete || (self.finished && !delta);
+            self.changed |= self.finished;
+        }
+        if item.get("error").is_some_and(|v| !v.is_null()) {
+            self.sample = gemini(&item["usageMetadata"]);
+            self.finished = false;
+            self.outcome = Some("failed");
+        }
+    }
+
+    fn observe_responses(&mut self, item: &Value, event: Option<&str>) {
+        if matches!(
+            event,
+            Some("response.output_text.delta" | "response.function_call_arguments.delta")
+        ) && item["delta"].as_str().is_some_and(|s| !s.is_empty())
+        {
+            self.first_token();
+        }
         let response = item.get("response").unwrap_or(item);
         if item["type"].is_null() || item["response"].is_object() {
             self.metadata(response, "model", "id");

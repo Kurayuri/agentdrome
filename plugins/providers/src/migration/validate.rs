@@ -21,6 +21,12 @@ fn provider(p: &Provider) -> Result<()> {
         matches!(p.custody.as_str(), "local" | "hub"),
         "托管位置无效"
     );
+    if matches!(p.protocol.as_str(), "chat" | "anthropic") {
+        ensure!(
+            !p.assigned && p.custody == "local",
+            "代理协议仅允许本机账号"
+        );
+    }
     if !p.assigned {
         ensure!(
             p.revision > 0

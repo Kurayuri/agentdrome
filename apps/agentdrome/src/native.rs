@@ -1,5 +1,6 @@
 //! Terminal bridge for the native CLIs. Never pass a key in argv, profiles or
 //! logs. Managed homes are explicitly selected by the product plugin.
+pub(crate) mod proxy;
 use crate::client::Client;
 use agentdrome_contracts::{Fault, Outcome};
 use agentdrome_core::private_dir;

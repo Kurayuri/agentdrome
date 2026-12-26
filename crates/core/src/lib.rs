@@ -471,6 +471,27 @@ impl Core {
     ) -> Outcome<Value> {
         self.service_checked(req, source, stream, |_| Ok(())).await
     }
+    /// Authorize the actual stream recipient before spawning it or passing
+    /// any bytes. A registry change may affect later streams but cannot
+    /// change an established stream or its dependency graph.
+    pub async fn stream_checked(
+        &self,
+        req: &Invoke,
+        source: &str,
+        stream: Stream,
+        admit: impl FnOnce(&Capability, &PluginInfo, Option<&str>) -> Outcome<()> + Send,
+    ) -> Outcome<Value> {
+        let snapshot = self.registry.read().await.clone();
+        let p = snapshot.select(req)?;
+        admit(
+            p.capability(&req.capability)?,
+            &p.info,
+            snapshot.installed_digest(p.id()),
+        )?;
+        let call = self.prepare(req, source, Phase::Apply, None);
+        self.executor(&snapshot).call(p, &call, Some(stream)).await
+    }
+
     /// Admission is checked against the exact manifest pinned for the call.
     /// A prior discovery probe cannot guarantee that a binding stayed put.
     pub async fn service_checked(
@@ -483,14 +504,10 @@ impl Core {
         // The write gate is always acquired *before* the registry. A read
         // (notably a credential callback) must never queue behind its caller.
         // A stream pins its plugin for its lifetime but is not a state writer.
-        if stream.is_some() {
-            // Pin the whole dependency graph, but never hold the registry
-            // read lock during generation. Control operations remain available.
-            let snapshot = self.registry.read().await.clone();
-            let p = snapshot.select(req)?;
-            admit(p.capability(&req.capability)?)?;
-            let call = self.prepare(req, source, Phase::Apply, None);
-            return self.executor(&snapshot).call(p, &call, stream).await;
+        if let Some(stream) = stream {
+            return self
+                .stream_checked(req, source, stream, |cap, _, _| admit(cap))
+                .await;
         }
         let writes = self
             .registry

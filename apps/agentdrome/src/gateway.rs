@@ -1,7 +1,7 @@
 //! Split local measurements from the application response. Only response
 //! frames cross the peer link. The host supplies the authenticated node ID.
 use crate::host::App;
-use agentdrome_contracts::{Fault, Invoke, Outcome};
+use agentdrome_contracts::{Effect, Fault, Invoke, Outcome, Visibility};
 use agentdrome_transport::Events;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -17,12 +17,18 @@ struct Observation<'a> {
 }
 
 impl Observation<'_> {
-    fn submit(&mut self, record: Value) {
+    fn submit(&mut self, mut record: Value) {
         if self.complete {
             return;
         }
         self.complete = true;
         self.pending = None;
+        if self.peer == self.host.core.node.id {
+            let Some(meta) = record.get_mut("metadata_v2").and_then(Value::as_object_mut) else {
+                return;
+            };
+            meta.insert("source_ref".into(), json!("proxy:local"));
+        }
         let observe = Invoke::new("telemetry.observe", json!({"record":record})).app(self.app);
         let core = self.host.core.clone();
         let source = self.peer.to_owned();
@@ -45,11 +51,41 @@ impl Drop for Observation<'_> {
 }
 
 impl App {
-    pub async fn gateway(&self, req: &Invoke, peer: &str, events: Events) -> Outcome<Value> {
+    pub async fn gateway(
+        &self,
+        req: &Invoke,
+        peer: &str,
+        events: Events,
+        local: Option<&Value>,
+    ) -> Outcome<Value> {
         let (tx, mut rx) = mpsc::channel::<Value>(8);
         // A gateway can emit a final observation and then report a transport
         // error. Drain those frames before propagating its error.
-        let call = async { Ok(self.core.service(req, peer, Some(tx)).await) };
+        let call = async {
+            Ok(self
+                .core
+                .stream_checked(req, peer, tx, |cap, plugin, digest| {
+                    if let Some(route) = local {
+                        let approved = &route["adapter"];
+                        if cap.visibility != Visibility::Private
+                            || cap.effect != Effect::Write
+                            || approved["id"] != plugin.manifest.id
+                            || approved["version"] != plugin.manifest.version
+                            || approved["digest"] != json!(digest)
+                            || !["model-content", "network"]
+                                .iter()
+                                .all(|name| plugin.manifest.permissions.iter().any(|v| v == name))
+                            || !["provider.resolve", "proxy.resolve"]
+                                .iter()
+                                .all(|grant| plugin.grants.iter().any(|g| g == grant))
+                        {
+                            return Err(Fault::new("forbidden", "代理实现或授权已改变"));
+                        }
+                    }
+                    Ok(())
+                })
+                .await)
+        };
         let pump = async {
             let mut observation = Observation {
                 host: self,

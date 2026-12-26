@@ -34,8 +34,8 @@ impl Queue {
         let mut result = self.health()?;
         if opts.diagnostics {
             let mut rows = self.lanes(limit + 1, opts.offset)?;
-            if rows.len() <= limit && call.role == Role::Hub {
-                // Local lanes precede the hub inbox in one stable page.
+            if rows.len() <= limit && (call.role == Role::Hub || call.node == call.local_node) {
+                // Local lanes precede the sender's inbox in one stable page.
                 let skip = if rows.is_empty() && opts.offset > 0 {
                     let total: usize = self.db.query_row(
                         &format!("SELECT count(*) FROM ({LANES})"),
