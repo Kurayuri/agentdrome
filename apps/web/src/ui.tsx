@@ -17,6 +17,13 @@ export function time(at?: number, full = true) {
 }
 
 const labels: Record<string, string> = {
+  mcp: 'MCP 服务',
+  skill: '技能',
+  prompt: '提示词',
+  provider: '供应商',
+  instance: '实例',
+  default_client: '默认客户端',
+  user: '当前用户',
   none: '关闭',
   credit_grants: '信用额度（Credit Grants 兼容）',
   deepseek: '余额（DeepSeek 兼容）',

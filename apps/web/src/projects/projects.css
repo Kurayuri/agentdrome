@@ -1,0 +1,109 @@
+.project-config {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.project-switch,
+.project-actions,
+.project-choice,
+.project-message {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.project-switch,
+.project-choice,
+.project-message {
+  justify-content: space-between;
+}
+.project-switch .tabs {
+  flex-wrap: wrap;
+}
+.project-config .panel-head {
+  flex-wrap: wrap;
+}
+.project-config td {
+  white-space: normal;
+  max-width: 30rem;
+}
+.project-config td .stack,
+.project-choice span {
+  display: grid;
+  gap: 2px;
+}
+.project-config small {
+  color: var(--muted);
+  font-size: 0.89em;
+  overflow-wrap: anywhere;
+}
+.project-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 22px 22px;
+}
+.project-edit h3 {
+  flex: 1;
+  min-width: 145px;
+  font-size: 1.08rem;
+  font-weight: 650;
+}
+.project-choice {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 0 12px;
+}
+.project-choice .check-field {
+  flex: 1;
+  min-width: 150px;
+}
+.project-choice select {
+  max-width: 100%;
+  border: 1px solid var(--line);
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+.project-edit .field input {
+  width: 100%;
+}
+.project-config .check-field {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.project-config .check-field input {
+  flex: none;
+  accent-color: var(--indigo);
+}
+.project-diff {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin: 12px 0;
+  max-height: 44vh;
+  overflow: auto;
+  color: var(--ink);
+  font-size: 0.9em;
+  background: #f8f9fc;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .project-edit {
+    padding: 12px;
+  }
+  .project-config td {
+    max-width: none;
+  }
+  .project-switch .tabs button {
+    padding-inline: 7px;
+  }
+  .project-config .check-field,
+  .project-config .btn {
+    min-height: 36px;
+  }
+  .project-actions h3 {
+    flex-basis: 100%;
+  }
+}

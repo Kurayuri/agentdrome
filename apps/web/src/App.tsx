@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  FolderKanban,
   History,
   KeyRound,
   LayoutDashboard,
@@ -43,6 +44,7 @@ import { NotificationListener } from './Notifications'
 import { Badge, Brand, Empty, Modal, Notice, Pending, time, translate } from './ui'
 
 const Analysis = lazy(() => import('./analysis/Analysis'))
+const Projects = lazy(() => import('./projects/Projects'))
 const Accounts = lazy(() => import('./Accounts').then(({ Accounts }) => ({ default: Accounts })))
 const Plugins = lazy(() => import('./Plugins').then(({ Plugins }) => ({ default: Plugins })))
 const Usage = lazy(() => import('./Usage').then(({ Usage }) => ({ default: Usage })))
@@ -51,6 +53,7 @@ const pages = [
   { id: 'nodes', label: '节点管理', title: '节点管理', icon: Network, view: Nodes },
   { id: 'agents', label: 'Agent 实例', title: 'Agent 实例', icon: Cpu, view: Agents },
   { id: 'accounts', label: '账号与供应商', title: '账号与供应商', icon: UsersRound, view: Accounts },
+  { id: 'projects', label: '项目配置', title: '项目配置', icon: FolderKanban, view: Projects },
   { id: 'usage', label: '用量与配额', title: '用量与配额', icon: ChartNoAxesCombined, view: Usage },
   { id: 'analysis', label: '分析看板', title: '分析看板', icon: ChartColumn, view: Analysis },
   { id: 'plugins', label: '插件管理', title: '插件管理', icon: Boxes, view: Plugins },

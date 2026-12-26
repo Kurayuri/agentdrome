@@ -1,4 +1,5 @@
 export type Fields = Record<string, unknown>
+export const projectAction = (id: string) => /^(mcp|resources|projects)\./.test(id)
 
 export interface Schema {
   'x-presentation'?: unknown
