@@ -80,7 +80,9 @@ function mount(results: Record<string, unknown>, node = home, enhanced = false, 
   }
   if (enhanced) {
     for (const row of dashboard.actions.slice(0, 2)) {
-      Object.assign(row.capability.input_schema.properties!, { account_map: { type: 'array' } })
+      Object.assign(row.capability.input_schema.properties!, {
+        account_map: { type: 'array' }, account_alias: { type: 'string' }, tier: { type: 'string' },
+      })
     }
     dashboard.actions.push(action('telemetry.reconcile'), action('telemetry.exclusions'))
   }
@@ -304,6 +306,34 @@ it.each([['managed_cli', '受管 CLI（具名实例未知）'], ['named-01', 'na
     await user.click(await screen.findByRole('button', { name: '计量明细' }))
     expect(screen.getByText(label)).toBeTruthy()
     expect(events.filter((e) => e.capability === 'telemetry.history').at(-1)?.input.instance).toBe(instance)
+  },
+)
+
+it.each(['binding', 'history', 'schema'])(
+  'pauses an active filter instead of widening the query after a %s change',
+  async (change) => {
+    const { user, refresh, events } = mount({
+      'telemetry.history': { records: [{ ...measured, cost_kind: 'unknown', cost_usd: undefined }] },
+    }, home, true, true)
+    await user.click(screen.getByRole('button', { name: '筛选与账号映射' }))
+    await user.type(screen.getByLabelText('实例'), 'managed_cli')
+    await user.click(screen.getByRole('button', { name: '应用筛选' }))
+    await screen.findByRole('button', { name: '补齐本页费用' })
+    const applied = events.length
+    refresh((actions) => {
+      const [summary, history] = actions
+      if (change === 'binding') summary.plugin = history.plugin = 'replacement'
+      if (change === 'history') history.plugin = 'replacement'
+      if (change === 'schema') delete history.capability.input_schema.properties!.instance
+    })
+    const clear = await screen.findByRole('button', { name: '清除用量筛选' })
+    expect(screen.queryByRole('button', { name: '补齐本页费用' })).toBeNull()
+    expect(events.slice(applied).some((e) => ['telemetry.summary', 'telemetry.history'].includes(e.capability))).toBe(false)
+    await user.click(clear)
+    await screen.findByRole('button', { name: '计量明细' })
+    const latest = events.filter((e) => e.capability === 'telemetry.history').at(-1)!
+    expect(latest.input).not.toHaveProperty('instance')
+    expect(latest.input.offset).toBe(0)
   },
 )
 

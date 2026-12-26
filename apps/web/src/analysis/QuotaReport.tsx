@@ -5,7 +5,7 @@ import { Pages, pageSize } from '../UsagePages'
 import { DataState, Empty, Panel, Table, number } from '../ui'
 import type { TargetRef } from '../quota'
 import { Chart } from './Chart'
-import { knownCost, type Totals } from './data'
+import { knownAmount, knownCost, type Totals } from './data'
 import { stamp, type Scope } from './dates'
 import { QueryInfo } from './Scope'
 
@@ -106,7 +106,7 @@ function Cycles({ series, offset }: { series: Series; offset: number }) {
                 <td>
                   {cycle.cost ? (
                     <div className="stack">
-                      <span title={cycle.cost.cost_usd}>{knownCost(cycle.cost)}</span>
+                      <span title={knownAmount(cycle.cost)}>{knownCost(cycle.cost)}</span>
                       <small>
                         {number(cycle.cost.requests)} 次 · {number(cycle.cost.unknown_requests)} 次费用未知
                       </small>

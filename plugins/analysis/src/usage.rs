@@ -99,9 +99,9 @@ impl Key {
             ),
             Self::BoundProvider(n, a, id) => (
                 format!("{n} / {a} / {id}"),
-                json!({"node":n,"app":a,"provider":id}),
+                json!({"node":n,"app":a,"provider_ref":id}),
             ),
-            Self::Provider(p) => (p.clone(), json!({"provider":p})),
+            Self::Provider(p) => (p.clone(), json!({"unbound_provider":p})),
             Self::Unknown => ("未归属".into(), Value::Null),
         }
     }

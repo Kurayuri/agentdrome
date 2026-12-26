@@ -215,7 +215,10 @@ function Recent({ report, targets }: { report: QuotaReport; targets: QuotaTarget
         {report.items.map((row) => {
           const ref = row.target_v2
           const key = binding(row.node, row.app, ref)
-          const target = directory.get(key)
+          const entry = directory.get(key)
+          const unverifiedLogin =
+            ref.id === 'native:current' && (!ref.pool_ref || ref.pool_ref !== entry?.pool_ref)
+          const target = unverifiedLogin ? undefined : entry
           const host = nodes.find((n) => n.id === row.node)
           const success = row.last_success_at
           return (
@@ -232,7 +235,7 @@ function Recent({ report, targets }: { report: QuotaReport; targets: QuotaTarget
               </td>
               <td className="wrap">
                 <span className="stack">
-                  {ref.id === 'native:current' && !ref.pool_ref ? (
+                  {unverifiedLogin ? (
                     <small>采样时的登录，无法核实为同一账号</small>
                   ) : (
                     target?.account_name || ref.account_ref || '—'
@@ -253,7 +256,7 @@ function Recent({ report, targets }: { report: QuotaReport; targets: QuotaTarget
                 ) : (
                   <div className="stack">
                     <small>
-                      {row.status !== 'ok' && '历史值 · '}
+                      {(row.status !== 'ok' || unverifiedLogin) && '历史值 · '}
                       {age(success)} · {date(success)}
                     </small>
                     {row.metrics.map((metric, i) => (

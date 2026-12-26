@@ -57,6 +57,8 @@ pub struct Filter {
     from: Option<i64>,
     to: Option<i64>,
     provider: Option<String>,
+    provider_ref: Option<String>,
+    unbound_provider: Option<String>,
     model: Option<String>,
     source: Option<String>,
     instance: Option<String>,
@@ -99,6 +101,21 @@ impl Filter {
                 self.node.is_some() && self.app.is_some(),
                 "account_ref requires node and app"
             );
+        }
+        if let Some(id) = &self.provider_ref {
+            text(id)?;
+            ensure!(
+                self.unbound_provider.is_none(),
+                "conflicting provider scopes"
+            );
+            let (Some(node), Some(app)) = (&self.node, &self.app) else {
+                anyhow::bail!("provider_ref requires node and app");
+            };
+            text(node)?;
+            text(app)?;
+        }
+        if let Some(raw) = &self.unbound_provider {
+            text(raw)?;
         }
         Ok((from, to))
     }
@@ -155,6 +172,10 @@ impl Filter {
         bind("node=?", &self.node);
         bind("app=?", &self.app);
         if quota {
+            ensure!(
+                self.provider_ref.is_none() && self.unbound_provider.is_none(),
+                "provider ownership filters require usage records"
+            );
             bind("json_extract(body,'$.metric.quota.status')=?", &self.status);
             bind(
                 "json_extract(body,'$.metric.quota.target_v2.id')=?",
@@ -190,6 +211,16 @@ impl Filter {
             bind(
                 "? IN (provider,json_extract(body,'$.metric.usage.metadata_v2.provider_ref'))",
                 &self.provider,
+            );
+            // A ranking's ownership key narrows the user's broad provider
+            // selection. Apply both before ordering or paging the result.
+            bind(
+                "json_extract(body,'$.metric.usage.metadata_v2.provider_ref')=?",
+                &self.provider_ref,
+            );
+            bind(
+                "provider=? AND json_extract(body,'$.metric.usage.metadata_v2.provider_ref') IS NULL",
+                &self.unbound_provider,
             );
         }
         if let (Some(alias), Some(map)) = (&self.account_alias, &aliases) {

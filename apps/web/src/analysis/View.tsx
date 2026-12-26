@@ -4,12 +4,21 @@ import { useDashboard, useRead } from '../dashboard'
 import { Pages, pageSize } from '../UsagePages'
 import { DataState, Empty, Modal, Notice, Panel, Table, number } from '../ui'
 import { ledgerInput, stamp, type Scope } from './dates'
-import { usd } from './data'
+import { costSummary, hasPrice, usd } from './data'
 import { reviewed, valueAt, type Section, type View } from './views'
 import { QueryInfo } from './Scope'
 
-function display(row: Fields, f: Section['fields'][number], offset: number) {
-  const val = valueAt(row, f.path)
+// Coverage belongs to the same aggregate as the amount, e.g. details, daily or total.
+function coverage(row: Fields, path: string) {
+  const prefix = path.slice(0, path.lastIndexOf('.') + 1)
+  if (!['cost_usd', 'estimated_usd', 'recorded_usd'].includes(path.slice(prefix.length))) return
+  const requests = valueAt(row, prefix + 'requests')
+  const unknown_requests = valueAt(row, prefix + 'unknown_requests')
+  if (typeof requests === 'number' && typeof unknown_requests === 'number')
+    return { requests, unknown_requests }
+}
+
+function format(val: ReturnType<typeof valueAt>, f: Section['fields'][number], offset: number) {
   if (val == null) return '—'
   if (f.format === 'time') return typeof val === 'number' ? stamp(val, offset) : '—'
   if (f.format === 'usd') return usd(val)
@@ -17,21 +26,30 @@ function display(row: Fields, f: Section['fields'][number], offset: number) {
   return String(val)
 }
 
+function display(row: Fields, f: Section['fields'][number], offset: number) {
+  const text = format(valueAt(row, f.path), f, offset)
+  const counts = coverage(row, f.path)
+  return counts ? costSummary(counts, text) : text
+}
+
 function Bars({ rows, section, offset }: { rows: Fields[]; section: Section; offset: number }) {
   const [label, amount] = section.fields
-  const sizes = rows.map((row) => Number(valueAt(row, amount.path)))
+  const sizes = rows.map((row) => {
+    const counts = coverage(row, amount.path)
+    const value = valueAt(row, amount.path)
+    return value == null || (counts && !hasPrice(counts)) ? NaN : Number(value)
+  })
   const maximum = Math.max(1, ...sizes.filter(Number.isFinite))
   return (
     <div className="report-bars" aria-label={amount.label}>
       {rows.map((row, i) => (
         <div key={i}>
           <span>{display(row, label, offset)}</span>
-          <meter
-            aria-label={amount.label}
-            min={0}
-            max={maximum}
-            value={Math.max(0, Number.isFinite(sizes[i]) ? sizes[i] : 0)}
-          />
+          {Number.isFinite(sizes[i]) ? (
+            <meter aria-label={amount.label} min={0} max={maximum} value={Math.max(0, sizes[i])} />
+          ) : (
+            <span />
+          )}
           <strong>{display(row, amount, offset)}</strong>
         </div>
       ))}

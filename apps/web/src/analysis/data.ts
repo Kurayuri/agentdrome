@@ -68,8 +68,21 @@ export function usd(value: unknown) {
   if (Number(value) > 0 && Number(value) < 1e-9) return '< $0.000000001'
   return '$' + decimal.format(value as Intl.StringNumericLiteral)
 }
-export const knownCost = (total: Totals) =>
-  total.requests && total.unknown_requests === total.requests ? '未计价' : usd(total.cost_usd)
+
+// The ledger sums priced rows only. An empty sum and a known zero have the same decimal.
+type Charges = Pick<Totals, 'requests' | 'unknown_requests'>
+export const hasPrice = (data: Charges) => data.unknown_requests < data.requests
+export const knownAmount = (data: Totals) => (hasPrice(data) ? data.cost_usd : undefined)
+const missingPrice = (data: Charges) => (data.requests ? '未计价' : '—')
+export const knownCost = (data: Totals) => (hasPrice(data) ? usd(data.cost_usd) : missingPrice(data))
+
+export function costSummary(data: Charges, formatted: string) {
+  if (!hasPrice(data)) return missingPrice(data)
+  return data.unknown_requests
+    ? formatted + ' · ' + data.unknown_requests.toLocaleString('zh-CN') + ' 次费用未知'
+    : formatted
+}
+
 export const measured = (total: Totals) => !total.requests || total.unknown_token_requests !== total.requests
 
 export function percent(value: number | null) {

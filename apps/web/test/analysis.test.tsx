@@ -89,7 +89,6 @@ const performance = {
   first_token_ms: missing,
   interval_ms: missing,
 }
-const stats = { total, performance, details: total, daily: zero }
 const entry = {
   id: 'abc',
   app: 'codex',
@@ -140,8 +139,9 @@ const curve = {
     cost: null,
   },
 }
-function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve]) {
+function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve], billing = total, hidden = billing) {
   const user = userEvent.setup()
+  const stats = { total: billing, performance, details: billing, daily: zero }
   const calls: { capability: string; input: Fields }[] = []
   const actions = ['analysis.usage', 'telemetry.summary', 'telemetry.history', 'analysis.quota']
     .map(action)
@@ -152,14 +152,20 @@ function setup(extra: Action[] = [], quotaSeries: Fields[] = [curve]) {
     const result: Fields = {
       'analysis.usage': {
         ...stats,
+        ...(input.display ? { hidden_count: 1, hidden_total: hidden } : {}),
         unbucketed: zero,
         trend: [{ ...stats, from: input.from, to: input.from + day }],
-        groups: [{ ...stats, label: 'm', filter: { model: 'm' } }],
-        group_count: 1,
+        groups: input.group_by === 'provider'
+          ? [
+              { ...stats, label: 'edge / codex / work', filter: { node: 'edge', app: 'codex', provider_ref: 'work' } },
+              { ...stats, label: 'raw', filter: { unbound_provider: 'raw' } },
+            ]
+          : [{ ...stats, label: 'm', filter: { model: 'm' } }],
+        group_count: input.group_by === 'provider' ? 2 : 1,
         has_more: false,
       },
       'telemetry.history': { records: [entry], has_more: false },
-      'telemetry.summary': { ...total, groups: [] },
+      'telemetry.summary': { ...billing, groups: [{ ...billing, model: 'm' }] },
       'analysis.quota': {
         as_of: 62,
         series: quotaSeries,
@@ -212,6 +218,7 @@ it('keeps a fixed UTC offset, exclusive end and clipped weekly buckets', () => {
   })
   expect(dateRange('2025-02-29', '2025-03-01', 0)).toBeNull()
   expect(dateRange('2026-01-02', '2026-01-01', 0)).toBeNull()
+  expect(knownCost(zero)).toBe('—')
   expect(knownCost({ ...zero, requests: 1, unknown_requests: 1 })).toBe('未计价')
   expect(knownCost({ ...zero, requests: 1 })).toBe('$0.00')
 })
@@ -249,7 +256,42 @@ it('checks the reviewed contract, dependency, field set and fallback renderer', 
   expect(drillInput({ node: 'other' }, { node: 'home' })).toBeNull()
   expect(drillInput({ channel: 'gateway' }, {})).toBeNull()
   expect(drillInput({ account_ref: 'a' }, {})).toBeNull()
+  const filters = { provider_ref: { type: 'string' }, unbound_provider: { type: 'string' } }
+  expect(drillInput({ provider: 'legacy' }, {}, filters)).toBeNull()
+  expect(drillInput({ provider_ref: 'a' }, {}, filters)).toBeNull()
+  expect(drillInput({ unbound_provider: 'p', provider_ref: 'a', node: 'n', app: 'app' }, {}, filters)).toBeNull()
+  expect(drillInput({ provider_ref: 'a', node: 'n', app: 'app' }, { node: 'other' }, filters)).toBeNull()
   expect(drillInput({ app: 'codex', model: 'm' }, { app: 'codex' })).toEqual({ app: 'codex', model: 'm' })
+})
+
+it.each([true, false])('keeps provider ownership drills precise across ledger versions (supported %s)', async (supported) => {
+  const { actions, calls, user } = setup()
+  if (supported) {
+    const fields = actions.find((a) => a.capability.id === 'telemetry.history')!.capability.input_schema.properties!
+    fields.provider_ref = { type: 'string' }
+    fields.unbound_provider = { type: 'string' }
+  }
+  await user.click(screen.getByRole('button', { name: '筛选报表' }))
+  const modal = within(screen.getByRole('dialog'))
+  await user.type(modal.getByLabelText('供应商或引用'), 'raw')
+  await user.click(modal.getByRole('button', { name: '应用筛选' }))
+  await user.selectOptions(screen.getByLabelText('分组方式'), 'provider')
+  const bound = within((await screen.findByText('edge / codex / work')).closest('tr')!)
+  const raw = within(screen.getByText('raw', { selector: 'strong' }).closest('tr')!)
+  if (!supported) {
+    expect(bound.getByText('无法精确下钻')).toBeTruthy()
+    expect(raw.getByText('无法精确下钻')).toBeTruthy()
+    expect(bound.queryByRole('button', { name: '查看记录' })).toBeNull()
+    expect(raw.queryByRole('button', { name: '查看记录' })).toBeNull()
+    return
+  }
+  const last = () => calls.filter((c) => c.capability === 'telemetry.history').at(-1)?.input
+  await user.click(bound.getByRole('button', { name: '查看记录' }))
+  expect(last()).toMatchObject({ provider: 'raw', provider_ref: 'work', node: 'edge', app: 'codex' })
+  expect(last()).not.toHaveProperty('unbound_provider')
+  await user.click(raw.getByRole('button', { name: '查看记录' }))
+  expect(last()).toMatchObject({ provider: 'raw', unbound_provider: 'raw' })
+  expect(last()).not.toHaveProperty('provider_ref')
 })
 
 it('renders approved views without invoking the presenter or forwarding its input', async () => {
@@ -260,6 +302,84 @@ it('renders approved views without invoking the presenter or forwarding its inpu
   expect(call.capability).toBe('telemetry.summary')
   expect(Object.keys(call.input).sort()).toEqual(['from', 'to'])
   expect(calls.some((c) => c.capability === 'report.sample')).toBe(false)
+})
+
+const amounts = [
+  { unknown: 2, cost: '0', label: '未计价', summary: '未计价', maximum: '—' },
+  { unknown: 0, cost: '0', label: '$0.00', summary: '$0.00', maximum: '$0.00' },
+  { unknown: 1, cost: '0', label: '$0.00', summary: '$0.00 · 1 次费用未知', maximum: '$0.00' },
+  { unknown: 1, cost: '0.01', label: '$0.01', summary: '$0.01 · 1 次费用未知', maximum: '$0.01' },
+]
+
+function hideModel() {
+  localStorage.setItem(
+    'agentdrome.report-layout.v1.home',
+    JSON.stringify({ view: 'exact', models: [{ id: 'hidden', hidden: true }] }),
+  )
+}
+
+it('does not apply the overall price coverage to an unpriced hidden subset', async () => {
+  hideModel()
+  setup([], [], total, { ...zero, requests: 1, unknown_requests: 1 })
+  expect(await screen.findByText('已隐藏 1 组，包含 1 次请求 · 未计价')).toBeTruthy()
+  expect(screen.getByText('$0.001', { selector: 'dd' })).toBeTruthy()
+})
+
+it.each(amounts)('distinguishes unknown and zero charges in reports ($summary)', async ({
+  unknown, cost, label, summary, maximum,
+}) => {
+  hideModel()
+  const billing = { ...total, unknown_requests: unknown, cost_usd: cost, estimated_usd: cost }
+  const series = { ...curve, current: { ...curve.current, cost: billing } }
+  const { user, choose } = setup([], [series], billing)
+  expect(await screen.findByText('已隐藏 1 组，包含 2 次请求 · ' + summary)).toBeTruthy()
+  const heading = screen.getByText('已知费用', { selector: 'dt' }).parentElement!
+  const row = screen.getByText('m', { selector: 'strong' }).closest('tr')!
+  const title = unknown === 2 ? null : cost
+  expect(within(heading).getByText(label).getAttribute('title')).toBe(title)
+  expect(within(row).getByText(label).getAttribute('title')).toBe(title)
+  await user.selectOptions(screen.getByLabelText('趋势指标'), 'cost')
+  expect(screen.getByText('最高 ' + maximum)).toBeTruthy()
+  const day = screen.getByRole('button', { name: (name) => name.endsWith(' · ' + summary) })
+  expect(day.getAttribute('data-level')).toBe(unknown === 2 ? 'unknown' : cost === '0' ? '0' : '4')
+  await choose('quota')
+  const cycle = (await screen.findByText('本周期')).closest('tr')!
+  expect(within(cycle).getByText(label).getAttribute('title')).toBe(title)
+})
+
+it.each(amounts)('applies pricing coverage to extension cards and charts ($summary)', async ({
+  unknown, cost, summary,
+}) => {
+  const presenter = action('report.sample')
+  presenter.capability.output_schema['x-presentation'] = {
+    version: 1,
+    views: ['telemetry.summary', 'analysis.usage'].map((query, index) => ({
+      id: query,
+      title: query,
+      placement: 'analysis',
+      query,
+      components: [
+        { title: '金额', type: 'cards', fields: [
+          { label: '估算', path: index ? 'details.estimated_usd' : 'estimated_usd', format: 'usd' },
+          ...(index ? [{ label: '日汇总', path: 'daily.recorded_usd', format: 'usd' }] : []),
+        ] },
+        { title: '分组', type: 'chart', rows: 'groups', fields: [
+          { label: '分组名称', path: index ? 'label' : 'model' },
+          { label: '分组小计', path: index ? 'total.cost_usd' : 'cost_usd', format: 'usd' },
+        ] },
+      ],
+    })),
+  }
+  const billing = { ...total, unknown_requests: unknown, cost_usd: cost, estimated_usd: cost }
+  const { choose } = setup([presenter], [], billing)
+  for (const query of ['telemetry.summary', 'analysis.usage']) {
+    await choose(query + ' · unit')
+    expect((await screen.findAllByText(summary)).length).toBe(2)
+    if (query === 'analysis.usage') expect(screen.getByText('—', { selector: 'dd' })).toBeTruthy()
+    const meter = screen.queryByRole('meter', { name: '分组小计' })
+    if (unknown === 2) expect(meter).toBeNull()
+    else expect(meter?.getAttribute('value')).toBe(cost)
+  }
 })
 
 it('explains blocked presentations without running their declared query', async () => {

@@ -142,6 +142,9 @@ it('distinguishes an unpriced route from a request without a route', () => {
     reason: 'no_eligible_route',
   })
   const compared = report(reply, batch(sample('codex')))[2]
-  expect(compared).toMatchObject({ unknown: 1, stopped: 1, selected: 1 })
+  expect(compared).toMatchObject({ unknown: 1, stopped: 1, selected: 1, subtotal: null })
   expect(compared.decisions[1].route).toBeUndefined()
+  Object.assign(p, { unknown_requests: 0 })
+  Object.assign(p.decisions[0], { estimated_usd: '0' })
+  expect(report(reply, batch(sample('codex')))[2].subtotal).toBe('0')
 })

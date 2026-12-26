@@ -25,8 +25,8 @@ const labels = {
   granted: '浏览器已允许通知。',
 }
 const hints: Record<Topic, string> = {
-  low: '使用本机最近一小时内的成功读数，跳过已重置的窗口和无法计算比例的余额。',
-  expired: '本机配额查询报告授权失效，或本机中心托管的节点授权已到期。',
+  low: '按额度池判断本机最近一小时内的成功读数，跳过已重置的窗口和无法计算比例的余额。',
+  expired: '本机最近一小时内有配额目标报告授权失效，或本机中心托管的节点授权已到期。',
   collection: '本机定时用量或配额采集失败、部分完成。',
   offline: '本机快照中的配对节点处于离线状态。',
 }
@@ -78,6 +78,7 @@ export function NotificationSettings() {
       <div className="local-form">
         <p className="helper">
           逐项开启后，提醒仅在本机控制台页面打开且已登录时随数据刷新。浏览器暂停页面时可能延迟。
+          配额提醒依据采样时的账号，切换登录后请核对最新观测。
           同一问题恢复前只提醒一次。不会触发配额查询、模型请求或向外部发送消息。
         </p>
         {blocked ? (
@@ -187,15 +188,19 @@ function Monitor({ api, snapshot, at, prefs }: { api: Api; snapshot: Snapshot; a
   const actions = useMemo(() => discover(snapshot, true).actions, [snapshot])
   const quota = readable(actions, 'telemetry.quota_status')
   const grants = role === 'hub' ? readable(actions, 'account.topology') : undefined
+  // On opt-in or a restored capability, recheck the local source even if
+  // another panel left a recent result in the query cache.
   const readings = useQuery({
     queryKey: ['notifications', id, quota?.plugin, 'quota'],
     queryFn: ({ signal }) => quotaSamples(api, id, quota!, signal),
     enabled: !!quota && (prefs.low || prefs.expired),
+    staleTime: 0,
   })
   const topology = useQuery({
     queryKey: ['read', id, grants?.plugin, 'account.topology', '', 'default', {}],
     queryFn: ({ signal }) => api.read(id, grants!, {}, signal),
     enabled: !!grants && prefs.expired,
+    staleTime: 0,
   })
   const jobs = useQuery({
     queryKey: ['local', id, 'jobs'],
@@ -211,26 +216,34 @@ function Monitor({ api, snapshot, at, prefs }: { api: Api; snapshot: Snapshot; a
       return reply.result
     },
     enabled: prefs.collection,
+    staleTime: 0,
   })
 
+  const now = Math.floor(Date.now() / 1000)
   const quotaState = useMemo(
-    () => readings.data && quotaConditions(readings.data, id, prefs.threshold, Math.floor(Date.now() / 1000)),
-    [id, readings.data, readings.dataUpdatedAt, prefs.threshold],
+    () => readings.data && quotaConditions(readings.data, id, prefs.threshold, now),
+    [id, readings.data, prefs.threshold, now],
   )
   const grantState = useMemo(() => grantConditions(topology.data), [topology.data])
   const jobState = useMemo(() => jobConditions(jobs.data), [jobs.data])
   const peers = useMemo(() => peerConditions(snapshot.nodes, id), [snapshot.nodes, id])
-  const valid = !!quota && readings.isSuccess && !readings.isFetching
+  const valid = !!quota && readings.isSuccess && readings.fetchStatus === 'idle'
   useAlerts(id, 'quota', valid ? quotaState?.low : undefined, readings.dataUpdatedAt, prefs)
   useAlerts(id, 'auth', valid ? quotaState?.expired : undefined, readings.dataUpdatedAt, prefs)
   useAlerts(
     id,
     'grants',
-    grants && topology.isSuccess && !topology.isFetching ? grantState : undefined,
+    grants && topology.isSuccess && topology.fetchStatus === 'idle' ? grantState : undefined,
     topology.dataUpdatedAt,
     prefs,
   )
-  useAlerts(id, 'jobs', jobs.isSuccess && !jobs.isFetching ? jobState : undefined, jobs.dataUpdatedAt, prefs)
+  useAlerts(
+    id,
+    'jobs',
+    jobs.isSuccess && jobs.fetchStatus === 'idle' ? jobState : undefined,
+    jobs.dataUpdatedAt,
+    prefs,
+  )
   useAlerts(id, 'nodes', peers, at, prefs)
   return null
 }

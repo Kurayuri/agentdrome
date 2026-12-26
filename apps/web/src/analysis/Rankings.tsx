@@ -1,8 +1,11 @@
-import { appName, record, type Fields } from '../contracts'
+import { appName, findAction, record, type Fields, type Schema } from '../contracts'
 import { useState } from 'react'
+import { useDashboard } from '../dashboard'
 import { Modal, Table, number } from '../ui'
 import {
   hitRate,
+  hasPrice,
+  knownAmount,
   knownCost,
   measured,
   percent,
@@ -13,16 +16,20 @@ import {
   type Totals,
 } from './data'
 import type { Drill } from './Requests'
+import { supportsProviderScope } from './provider'
 
-const safeFilters = ['app', 'node', 'model', 'provider', 'account_ref', 'account_alias']
+// Older provider rankings emitted the manual search field. It can match both
+// an attributed row and an unrelated raw provider, so never drill using it.
+const safeFilters = ['app', 'node', 'model', 'provider_ref', 'unbound_provider', 'account_ref', 'account_alias']
 /** Supplements the selected report scope. Never accept a new channel, range or arbitrary input. */
-export function drillInput(extra: unknown, scope: Fields): Fields | null {
+export function drillInput(extra: unknown, scope: Fields, history?: Record<string, Schema>): Fields | null {
   if (!record(extra) || !Object.keys(extra).length) return null
   for (const [key, value] of Object.entries(extra)) {
     if (!safeFilters.includes(key) || typeof value !== 'string' || !value.length) return null
     if (Object.hasOwn(scope, key) && scope[key] !== value) return null
   }
   const result = { ...scope, ...extra }
+  if (!supportsProviderScope(result, history)) return null
   if (result.account_ref && !(result.node && result.app)) return null
   if (result.account_alias && !result.account_map) return null
   return extra
@@ -58,8 +65,8 @@ export function Summary({
       </div>
       <div>
         <dt>已知费用</dt>
-        <dd title={data.cost_usd}>{knownCost(data)}</dd>
-        {data.unknown_requests < data.requests && (
+        <dd title={knownAmount(data)}>{knownCost(data)}</dd>
+        {hasPrice(data) && (
           <small>
             记录 {usd(data.recorded_usd)} · 估算 {usd(data.estimated_usd)}
           </small>
@@ -118,14 +125,16 @@ export function PerformanceSummary({ data: p }: { data: Performance }) {
 
 function Sources({ row, scope, select }: { row: Group; scope: Fields; select: (d: Drill) => void }) {
   const [open, show] = useState(false)
-  const filters = drillInput(row.filter, scope)
+  const { actions } = useDashboard()
+  const history = findAction(actions, 'telemetry.history')?.capability.input_schema.properties
+  const filters = drillInput(row.filter, scope, history)
   if (!row.members?.length || (row.members.length === 1 && row.members[0].label === row.label)) {
     return filters ? (
       <button className="link" onClick={() => select({ label: row.label, filters })}>
         查看记录
       </button>
     ) : (
-      <small>归属不明</small>
+      <small>{row.filter ? '无法精确下钻' : '归属不明'}</small>
     )
   }
   return (
@@ -141,7 +150,7 @@ function Sources({ row, scope, select }: { row: Group; scope: Fields; select: (d
         >
           <div className="modal-body">
             {row.members.map((m, i) => {
-              const input = drillInput(m.filter, scope)
+              const input = drillInput(m.filter, scope, history)
               return (
                 <button
                   className="report-member link"
@@ -184,7 +193,7 @@ export function Rankings({
   const columns = performance
     ? ['分组', '明细请求', '端到端', '首 Token', '后续 Token 间隔', '失败率', '下钻']
     : ['分组', '已知费用', '费用未知', countLabel, '已知 Token', '缓存读取占比', '下钻']
-  const max = Math.max(...rows.map((r) => Number(r.total.cost_usd)))
+  const max = Math.max(0, ...rows.filter((r) => hasPrice(r.total)).map((r) => Number(r.total.cost_usd)))
   return (
     <Table columns={columns}>
       {rows.map((row, i) => {
@@ -217,8 +226,8 @@ export function Rankings({
               : [
                   <td key="cost">
                     <div className="stack">
-                      <strong title={total.cost_usd}>{knownCost(total)}</strong>
-                      {max > 0 && total.unknown_requests < total.requests && (
+                      <strong title={knownAmount(total)}>{knownCost(total)}</strong>
+                      {max > 0 && hasPrice(total) && (
                         <meter
                           aria-label={label + ' 本页费用对比'}
                           max={max}

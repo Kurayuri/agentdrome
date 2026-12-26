@@ -29,6 +29,14 @@ pub fn query_schema(op: &str) -> Value {
             for key in ["tier", "effort", "instance", "source"] {
                 fields.insert(key.into(), json!({"type":"string"}));
             }
+            fields.insert(
+                "provider_ref".into(),
+                json!({"type":"string","title":"绑定的供应商引用（须同时指定节点和应用）"}),
+            );
+            fields.insert(
+                "unbound_provider".into(),
+                json!({"type":"string","title":"未绑定供应商引用的原始供应商标识"}),
+            );
             fields.insert("kind".into(),json!({"type":"string","enum":["detail","daily"],"title":"记录类型（省略时包含明细与日汇总）"}));
             fields.insert(
                 "channel".into(),
