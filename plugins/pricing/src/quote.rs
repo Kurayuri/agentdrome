@@ -46,6 +46,13 @@ impl Tariff {
             .zip(self.selection.rates)
             .all(|(n, unit)| n == 0 || unit.is_some())
     }
+
+    fn varies_for(&self, counts: [u64; 4]) -> bool {
+        counts
+            .into_iter()
+            .zip(self.selection.variable)
+            .any(|(count, variable)| count != 0 && variable)
+    }
 }
 
 fn observed_tier(row: &Usage) -> (Option<&str>, Option<&str>) {
@@ -99,10 +106,9 @@ impl Book {
         catalog::validate(&overrides)?;
         let digest = storage::digest(&serde_json::to_vec(&(&overrides, &settings))?);
         let snapshot = directory.as_ref().map_or("manual", Directory::version);
-        // Directory algorithm 3 guards per-request context thresholds for
-        // grouped turns. Manual tables only have linear rates. Use one stamp
-        // across all pages of a catalog, independent of the rows being read.
-        let algorithm = if directory.is_some() { 3 } else { 2 };
+        // Algorithm 4 checks each metered component across context bands
+        // and requires a defined short-tier ratio. Keep manual stamps stable.
+        let algorithm = if directory.is_some() { 4 } else { 2 };
         let version = format!(
             "{}:{algorithm}:{snapshot}:{digest}",
             settings.effective(policy).id()
@@ -136,7 +142,11 @@ impl Book {
             "override"
         };
         Some(Tariff::new(
-            Selection { rates, above: 0 },
+            Selection {
+                rates,
+                above: 0,
+                variable: [false; 4],
+            },
             source.into(),
             if tier.is_some() {
                 "tier_override"
@@ -267,14 +277,20 @@ impl Book {
             .and_then(|n| n.checked_add(row.cache_write))
             .ok_or("context_overflow")?;
         let counts = [row.input, row.output, row.cache_read, row.cache_write];
+        let grouped = agentdrome_metrics::observed::prompt_model_group(&row.app, &row.source);
         let mut selected = self.select(name, class, context);
+        // A tier may be priced in some bands but incomplete at the total.
+        // Falling back for the whole group would discard those tier prices.
+        if grouped && selected.as_ref().is_some_and(|t| t.varies_for(counts)) {
+            return Err("aggregate_context_unknown");
+        }
         let fallback = self.policy == Policy::Fallback
             && class.is_some()
             && selected.as_ref().is_none_or(|t| !t.covers(counts));
         if fallback {
             selected = self.select(name, None, context);
         }
-        let Some(tariff) = selected else {
+        let Some(mut tariff) = selected else {
             return Err(
                 if class.is_some() && self.select(name, None, context).is_some() {
                     "tier_unpriced"
@@ -283,18 +299,28 @@ impl Book {
                 },
             );
         };
-        // A turn total can exceed a context threshold while none of its
-        // contributing requests crosses it. Linear rates remain additive.
-        if tariff.selection.above > 0
-            && agentdrome_metrics::observed::prompt_model_group(&row.app, &row.source)
-        {
+        if grouped && fallback && tariff.varies_for(counts) {
             return Err("aggregate_context_unknown");
         }
+        let band = if grouped && tariff.selection.above > 0 {
+            // No individual context is known. Keep only rates that are
+            // constant across every possible split of the aggregate.
+            for (rate, variable) in tariff
+                .selection
+                .rates
+                .iter_mut()
+                .zip(tariff.selection.variable)
+            {
+                if variable {
+                    *rate = None;
+                }
+            }
+            "group_linear".to_owned()
+        } else {
+            format!("above-{}", tariff.selection.above)
+        };
         let suffix = if fallback { "/base_fallback" } else { "" };
-        quote.rule = Some(format!(
-            "{matching}/{}/above-{}{suffix}",
-            tariff.class, tariff.selection.above
-        ));
+        quote.rule = Some(format!("{matching}/{}/{band}{suffix}", tariff.class));
         quote.catalog = tariff.source.clone();
         quote.tier_multiplier = tariff.factor.to_string();
         if let Some(basis) = tariff.basis {

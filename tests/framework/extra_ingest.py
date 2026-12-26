@@ -248,13 +248,13 @@ class ExtraIngest(unittest.TestCase):
         call = dict(group, source="proxy", id="single")
         result = node.invoke("pricing.quote", {"records": [group, call]})
         turn, single = result["records"]
-        self.assertTrue(result["rate_version"].startswith("litellm:3:"))
+        self.assertTrue(result["rate_version"].startswith("litellm:4:"))
         self.assertEqual(turn["quote_v2"]["reason"], "aggregate_context_unknown")
         self.assertEqual(turn["cost_kind"], "unknown")
         self.assertEqual(single["cost_usd"], "0.0040045")
         # Restore the prior algorithm's valid itemized charge on a turn.
         previous = dict(single, source=group["source"], id=group["id"])
-        previous["quote_v2"]["version"] = result["rate_version"].replace(":3:", ":2:", 1)
+        previous["quote_v2"]["version"] = result["rate_version"].replace(":4:", ":2:", 1)
         request = {"records": [previous]}
         self.assertEqual(node.invoke("pricing.quote", request)["records"], [previous])
         simulation = node.invoke("litellm.compare", request)
