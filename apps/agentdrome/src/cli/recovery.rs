@@ -39,7 +39,7 @@ pub(super) enum Recovery {
         #[command(flatten)]
         files: Inputs,
     },
-    /// Preview an offline restore into an absent directory
+    /// Preview restore into an absent directory. --home selects the local lock only
     Restore {
         #[command(flatten)]
         files: Inputs,
@@ -174,8 +174,8 @@ impl Job {
     ) -> Result<Value> {
         let mut result = json!({
             "mode":mode,
-            "source":self.source,
-            "source_present": self.home.is_some(),
+            "lock_home":self.source,
+            "lock_home_present":self.home.is_some(),
             "archive":self.archive.path,
             "key_file":self.key.path,
             "create_key":key.is_none(),
@@ -185,6 +185,12 @@ impl Job {
             "started":false,
             "verified":archive.is_some(),
         });
+        if mode == "backup" {
+            result["source"] = json!(self.source);
+        } else {
+            result["home_notice"] =
+                json!("--home 只指定本机停机锁目录。请核对原备份摘要，恢复成功后再核对节点身份。");
+        }
         if let Some(confirm) = confirm {
             // Bind confirmation to actual directories, including an absent
             // output's parent. Replacing a directory invalidates its plan.
@@ -299,29 +305,28 @@ impl Job {
         }
 
         let target = self.target.as_ref().context("缺少恢复目标")?;
-        let stage = target.stage()?;
-        let (staged, root) = target.stage_root(&stage)?;
-        file.rewind()?;
-        ensure!(
-            archive::unpack(&mut file, &secret, Some(&root))? == snapshot,
-            "归档内容已变化"
-        );
-        let extracted = Inventory::read(&root)?;
-        ensure!(
-            archive::scan(&root, None)? == snapshot,
-            "恢复内容回读不一致"
-        );
-        state::prepare(&root)?;
-        let restored = proof::write(&root, &snapshot.cold_sha256, &secret)?;
-        extracted.check_prepared(&root)?;
-        ensure!(
-            restored_from(&staged, &snapshot.cold_sha256, &self.key.path)?,
-            "恢复凭据校验失败"
-        );
-        check()?;
-        target.publish(stage.path(), &root)?;
-        let _ = stage.keep();
+        let (restored, report) = target.with_stage(|staged, stage| {
+            file.rewind()?;
+            ensure!(
+                archive::unpack(&mut file, &secret, Some(stage))? == snapshot,
+                "归档内容已变化"
+            );
+            let root = &stage.root;
+            let extracted = Inventory::read(root)?;
+            ensure!(archive::scan(root, None)? == snapshot, "恢复内容回读不一致");
+            let report = state::prepare(root)?;
+            let restored = proof::write(root, &snapshot.cold_sha256, &secret)?;
+            extracted.check_prepared(root)?;
+            ensure!(
+                restored_from(staged, &snapshot.cold_sha256, &self.key.path)?,
+                "恢复凭据校验失败"
+            );
+            check()?;
+            Ok((restored, report))
+        })?;
         output["result"]["restored_sha256"] = json!(restored);
+        output["result"]["restored_node"] = report.node;
+        output["result"]["disabled_probe_plans"] = json!(report.disabled_probe_plans);
         Ok(output)
     }
 }

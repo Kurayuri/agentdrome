@@ -175,6 +175,66 @@ pub(super) struct Slot {
     pub path: PathBuf,
 }
 
+/// Track only directories created by this extraction. A read-only directory
+/// needs owner write permission again if validation fails before publication.
+pub(super) struct Stage {
+    pub root: File,
+    dirs: Vec<StagedDirectory>,
+}
+
+struct StagedDirectory {
+    path: PathBuf,
+    identity: (u64, u64),
+    mode: u32,
+}
+
+impl StagedDirectory {
+    fn open(&self, root: &File) -> Result<File> {
+        let dir = open(root, &self.path, true)?;
+        ensure!(
+            Stamp::read(&dir)?.identity == self.identity,
+            "临时子目录已变化"
+        );
+        Ok(dir)
+    }
+}
+
+impl Stage {
+    pub fn mkdir(&mut self, path: &Path, mode: u32) -> Result<()> {
+        let dir = mkdir(&self.root, path)?;
+        self.dirs.push(StagedDirectory {
+            path: path.to_owned(),
+            identity: Stamp::read(&dir)?.identity,
+            mode,
+        });
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<()> {
+        for entry in self.dirs.iter().rev() {
+            let dir = entry.open(&self.root)?;
+            dir.set_permissions(Permissions::from_mode(entry.mode))?;
+            dir.sync_all()?;
+        }
+        self.root.sync_all()?;
+        Ok(())
+    }
+
+    fn prepare_cleanup(&self, parent: &File, name: &Path) -> Result<()> {
+        ensure!(
+            inspect(parent, name)?.identity == Stamp::read(&self.root)?.identity,
+            "临时根目录已变化"
+        );
+        for entry in &self.dirs {
+            let dir = entry.open(&self.root)?;
+            if entry.mode & 0o200 == 0 {
+                dir.set_permissions(Permissions::from_mode(0o700))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Slot {
     pub fn new(path: &Path) -> Result<Self> {
         let path = absolute(path)?;
@@ -231,22 +291,52 @@ impl Slot {
         Ok(tempfile::NamedTempFile::new_in(fd_path(&self.dir))?)
     }
 
-    pub fn stage(&self) -> Result<tempfile::TempDir> {
-        Ok(tempfile::Builder::new()
+    pub fn with_stage<T>(&self, prepare: impl FnOnce(&Path, &mut Stage) -> Result<T>) -> Result<T> {
+        let temp = tempfile::Builder::new()
             .prefix(".agentdrome-recovery-")
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(fd_path(&self.dir))?)
-    }
-
-    pub fn stage_root(&self, stage: &tempfile::TempDir) -> Result<(PathBuf, File)> {
-        let name = stage.path().file_name().context("没有临时目录")?;
+            .tempdir_in(fd_path(&self.dir))?;
+        let name = Path::new(temp.path().file_name().context("没有临时目录")?);
         let path = self.path.with_file_name(name);
-        let root = open(&self.dir, Path::new(name), true)?;
+        let root = open(&self.dir, name, true)?;
         Stamp::read(&root)?.private()?;
-        Ok((path, root))
+        let mut stage = Stage {
+            root,
+            dirs: Vec::new(),
+        };
+        let result = prepare(&path, &mut stage).and_then(|value| {
+            self.rename(temp.path(), &stage.root)?;
+            Ok(value)
+        });
+        match result {
+            Ok(value) => {
+                // Once renamed, even an fsync error must leave the published
+                // directory and its permissions alone.
+                let _ = temp.keep();
+                self.dir.sync_all()?;
+                Ok(value)
+            }
+            Err(error) => {
+                if let Err(cleanup) = stage.prepare_cleanup(&self.dir, name) {
+                    let _ = temp.keep();
+                    return Err(
+                        error.context(format!("无法安全清理临时目录 {path:?}（{cleanup}）"))
+                    );
+                }
+                temp.close()
+                    .with_context(|| format!("请检查未清理的临时目录 {path:?}"))?;
+                Err(error)
+            }
+        }
     }
 
     pub fn publish(&self, temp: &Path, file: &File) -> Result<()> {
+        self.rename(temp, file)?;
+        self.dir.sync_all()?;
+        Ok(())
+    }
+
+    fn rename(&self, temp: &Path, file: &File) -> Result<()> {
         self.vacant()?;
         let name = temp.file_name().context("没有临时文件")?;
         ensure!(
@@ -262,7 +352,6 @@ impl Slot {
             RenameFlags::NOREPLACE,
         )
         .context("无法原子发布，不覆盖已有目标")?;
-        self.dir.sync_all()?;
         Ok(())
     }
 }

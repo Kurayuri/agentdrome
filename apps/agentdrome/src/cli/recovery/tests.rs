@@ -72,7 +72,8 @@ fn refuses_mistyped_and_reordered_records() -> Result<()> {
 #[test]
 fn authenticated_metadata_still_cannot_escape_or_replace() -> Result<()> {
     let key = envelope::generate()?;
-    let (_temp, root) = simple()?;
+    let (temp, _root) = simple()?;
+    let dest = Slot::new(&temp.path().join("recovered"))?;
     for name in [
         "",
         "/etc",
@@ -94,7 +95,11 @@ fn authenticated_metadata_still_cannot_escape_or_replace() -> Result<()> {
         // Distinguish validation failure from reaching the end of the input.
         writer.record(1, &mut [0; 10])?;
         let mut input = encoded.as_slice();
-        assert!(archive::unpack(&mut input, &key, Some(&root)).is_err());
+        assert!(
+            dest.with_stage(|_, stage| archive::unpack(&mut input, &key, Some(stage)))
+                .is_err()
+        );
+        assert!(!dest.path.exists());
         assert!(!input.is_empty());
     }
     let mut encoded = Vec::new();
@@ -108,6 +113,38 @@ fn authenticated_metadata_still_cannot_escape_or_replace() -> Result<()> {
     let mut input = encoded.as_slice();
     assert!(archive::unpack(&mut input, &key, None).is_err());
     assert!(!input.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rejected_stage_restores_write_access_only_on_its_own_directories() -> Result<()> {
+    let (temp, _) = simple()?;
+    let dest = Slot::new(&temp.path().join("recovered"))?;
+    let result: Result<()> = dest.with_stage(|path, stage| {
+        stage.mkdir(Path::new("nested"), 0o500)?;
+        stage.finish()?;
+        fs::rename(path.join("nested"), path.join("moved"))?;
+        fs::create_dir(path.join("nested"))?;
+        fs::set_permissions(path.join("nested"), Permissions::from_mode(0o500))?;
+        anyhow::bail!("validation failed");
+    });
+    assert!(result.unwrap_err().to_string().contains("无法安全清理"));
+    assert!(!dest.path.exists());
+    let stage = fs::read_dir(temp.path())?
+        .filter_map(Result::ok)
+        .find(|d| {
+            d.file_name()
+                .to_string_lossy()
+                .starts_with(".agentdrome-recovery-")
+        })
+        .context("missing isolated stage")?
+        .path();
+    for name in ["nested", "moved"] {
+        assert_eq!(
+            stage.join(name).metadata()?.permissions().mode() & 0o777,
+            0o500
+        );
+    }
     Ok(())
 }
 
