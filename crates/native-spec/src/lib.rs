@@ -80,6 +80,8 @@ pub struct Adapter {
     pub program: &'static str,
     pub binary_env: &'static str,
     pub allow_path: bool,
+    pub allow_remote: bool,
+    pub share_paths: bool,
     pub override_env: &'static str,
     pub home_env: &'static str,
     pub profile: Profile,

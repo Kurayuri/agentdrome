@@ -213,8 +213,6 @@ pub fn grants(new_home: bool) -> Grants {
         .global_group(PROVIDERS)
         .group(MANAGED)
         .serialized_service("runtime.launch")
-        .target_owner("runtime.launch", "codex", "codex")
-        .target_owner("runtime.launch", "agy", "antigravity")
         .application_group(&["account.suggest"])
         .application_group(&["routing.select"])
         .application_group(&["simulation.compare"])
@@ -231,12 +229,6 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("litellm", "pricing.list")
         .inherit_for("accounts", &["AGENTDROME_VAULT_KEY_FILE"])
         .inherit(&[
-            "CODEX_HOME",
-            "GEMINI_CLI_HOME",
-            "AGENTDROME_CODEX_HOME",
-            "AGENTDROME_AGY_HOME",
-            "AGENTDROME_CODEX_BIN",
-            "AGENTDROME_AGY_BIN",
             "AGENTDROME_SYNC_SECONDS",
             "AGENTDROME_SYNC_QUOTA",
             "PROXY_URL",
@@ -304,6 +296,19 @@ pub fn grants(new_home: bool) -> Grants {
         .child_timeout("sync", "quota.collect", 25)
         .child_timeout("sync", "pricing.quote", 10)
         .stream_callback_limit("gateway", "gateway.filter.event", 4096);
+    let grants = agentdrome_native_spec::ADAPTERS
+        .iter()
+        .fold(grants, |grants, spec| {
+            let policy = grants.target_owner("runtime.launch", spec.app, spec.owner);
+            let vars = [spec.home_env, spec.override_env, spec.binary_env];
+            if spec.share_paths {
+                // Keep existing paths visible to the independent collectors and diagnostics.
+                policy.inherit(&vars)
+            } else {
+                // A development-only adapter never changes other plugin environments.
+                policy.inherit_for(spec.owner, &vars[..2])
+            }
+        });
     const FILTERS: &[&[&str]] = &[
         &["gateway.filter.request"],
         &["gateway.filter.privacy"],
