@@ -1,0 +1,14 @@
+[package]
+name = "agentdrome-routing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentdrome-plugin-sdk.workspace = true
+agentdrome-metrics.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
