@@ -142,10 +142,12 @@ export function apiClient(token: string, expire: () => void) {
     options?: { signal?: AbortSignal; localNode?: string },
   ) {
     const { app, instance, capability } = action
-    // The account owner may change while a credential form is open. Older
-    // peers reject unknown envelope fields, so never forward a local guard.
+    // A binding may change while a local form is open. Older peers reject
+    // unknown envelope fields, so never forward a local guard.
     const expected_plugin =
-      node === options?.localNode && capability.id === 'account.save' && capability.effect === 'write'
+      node === options?.localNode &&
+      ((capability.id === 'account.save' && capability.effect === 'write') ||
+        (capability.id === 'account.verify_default' && capability.effect === 'read'))
         ? action.plugin
         : undefined
     return request<Reply>(

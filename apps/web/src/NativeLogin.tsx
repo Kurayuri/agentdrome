@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { findAction, record, type Action } from './contracts'
 import { useDashboard } from './dashboard'
+import { DefaultLoginLink } from './DefaultLogin'
 import { Badge, Notice, translate } from './ui'
 
 type Check = {
@@ -163,6 +164,9 @@ export function NativeLogin({
                 {!selected && check.login !== check.status && <Badge status={check.status} />}
               </div>
               <p>{check.message}</p>
+              {!selected && action.app === 'codex' && check.status === 'authenticated' && (
+                <DefaultLoginLink />
+              )}
             </div>
           )}
         </>

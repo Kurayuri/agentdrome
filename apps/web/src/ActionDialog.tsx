@@ -7,6 +7,7 @@ import { fieldName, readFields, safeResult, secret } from './fields'
 import { useDashboard } from './dashboard'
 import { syncGuidance } from './UsageSync'
 import { NativeLogin } from './NativeLogin'
+import { DefaultLoginDialog } from './DefaultLogin'
 import { CallerFields, CallerReview } from './callers/CallerFields'
 import { callerAction, isPlan, matchesPlan, samePlan } from './callers/policy'
 import { ArchiveResult, archiveOperation, validArchive } from './LedgerBackups'
@@ -328,6 +329,8 @@ type DialogProps = { request: Request; onClose: () => void }
 // Commands and the plugin list must use the same scope and receipt checks
 // as local settings, even when the caller supplies fixed values.
 export function ActionDialog({ request, onClose }: DialogProps) {
+  if (request.action.capability.id === 'account.verify_default')
+    return <DefaultLoginDialog request={request} onClose={onClose} />
   return request.action.capability.id === maintenanceId ? (
     <MaintenanceDialog action={request.action} onClose={onClose} />
   ) : (

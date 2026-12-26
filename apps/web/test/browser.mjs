@@ -426,6 +426,25 @@ async function verify() {
   assert.equal(await modal.getByText('已验证', { exact: true }).count(), 0)
   await capture('native-login')
   await button('关闭窗口', modal).click()
+  // The fixture Codex has no signed-in workspace. No check may silently
+  // refresh the login, request quota, or turn a missing proof into success.
+  await button('核实默认工作区').click()
+  assert.equal(await modal.getByRole('textbox').count(), 0)
+  const proof = page.waitForRequest((req) =>
+    req.url().endsWith('/invoke') && req.postDataJSON().capability === 'account.verify_default',
+  )
+  await button('开始核实', modal).click()
+  assert.deepEqual((await proof).postDataJSON(), {
+    node: hub.id, app: 'codex', instance: 'default', capability: 'account.verify_default',
+    expected_plugin: 'codex', input: { quota: true, verify_default: true },
+  })
+  await modal.getByText(/未能确认默认工作区/).waitFor()
+  assert.equal(await modal.getByText('已验证', { exact: true }).count(), 0)
+  await capture('default-login')
+  await page.setViewportSize({ width: 360, height: 800 })
+  await capture('mobile-default-login')
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await button('关闭窗口', modal).click()
   await button('添加账号').click()
   await field('name').fill('开发账号')
   await field('app').selectOption('agy')
@@ -468,6 +487,7 @@ async function verify() {
   await page.getByRole('button', { name: /切换节点，当前/ }).click()
   await modal.getByRole('button', { name: /Worker/ }).click()
   await page.getByText('中心分配').waitFor()
+  assert.equal(await button('核实默认工作区').count(), 0)
   assert.equal(await button('本机代理').count(), 0)
   await button('登录指引', agyLogin).click()
   await button('查询', modal).click()
