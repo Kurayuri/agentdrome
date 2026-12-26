@@ -29,6 +29,11 @@ pub fn compare(db: &Connection, node: &str, app: &str, mut input: Value) -> Resu
             row.app == app && row.end.is_none() && row.source != "gateway",
             "invalid usage"
         );
+        if crate::retention::prior(db, node, app, &row.id)?.is_some() {
+            // A rescan must not re-publish an explicitly retired local ID.
+            matches.push(index);
+            continue;
+        }
         let id = stored_id(db, node, app, &row.id)?;
         let Some(prior) = lookup(db, (node, "usage", app, &id))? else {
             new += 1;

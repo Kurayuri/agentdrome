@@ -91,7 +91,7 @@ enum Command {
         #[command(subcommand)]
         command: local::Collection,
     },
-    /// Back up this host's ledger or merge missing entries from a local backup
+    /// Maintain this host's ledger, back up or recover missing entries
     Ledger {
         #[command(subcommand)]
         command: ledger::Ledger,

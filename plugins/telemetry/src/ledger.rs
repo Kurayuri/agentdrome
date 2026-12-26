@@ -2,6 +2,7 @@
 //! Canonical entries retain displaced observations for reconciliation.
 //! The reporting view is the only input to history and totals.
 mod identity;
+use crate::retention;
 use agentdrome_metrics::{Observation, Usage, text};
 use anyhow::{Result, ensure};
 pub use identity::{public_id, stored_id};
@@ -15,13 +16,15 @@ use std::time::Duration;
 pub enum Metric {
     Usage(Box<Usage>),
     Quota(Box<Observation>),
+    Retired(Box<retention::Marker>),
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub node: String,
-    /// 0 = native, 1 = switch, 2 = client ledger, 3 = committed central history.
+    /// 0 = native, 1 = switch, 2 = client ledger, 3 = committed central history,
+    /// 4 = ledger-owned retention marker or additive local rollup.
     pub rank: u8,
     pub metric: Metric,
 }
@@ -33,11 +36,15 @@ impl Entry {
         let (kind, app, id) = match &self.metric {
             Metric::Usage(u) => ("usage", &u.app, &u.id),
             Metric::Quota(q) => ("quota", &q.app, &q.id),
+            Metric::Retired(m) => ("retired", &m.app, &m.id),
         };
         (&self.node, kind, app, id)
     }
     pub fn validate(&self) -> Result<()> {
         text(&self.node)?;
+        if self.rank == retention::RANK {
+            return retention::validate(self);
+        }
         ensure!(self.rank <= 3, "unknown source authority");
         match &self.metric {
             Metric::Usage(u) => {
@@ -54,6 +61,7 @@ impl Entry {
                 u.validate()
             }
             Metric::Quota(q) => q.validate(),
+            Metric::Retired(_) => anyhow::bail!("unexpected marker authority"),
         }
     }
     fn projection(&self) -> Projection<'_> {
@@ -61,6 +69,7 @@ impl Entry {
             Metric::Usage(u) => {
                 let origin = match u.source.as_str() {
                     "gateway" if self.rank == 0 => "gateway",
+                    "retained_gateway" if self.rank == retention::RANK => "gateway",
                     "proxy" if u.status_code.is_some_and(|v| (200..300).contains(&v)) => "proxy",
                     "session_log" | "codex_session" | "agy_session" | "gemini_session"
                     | "opencode_session" | "grok_session" | "pi_session" => "session",
@@ -79,6 +88,14 @@ impl Entry {
                 )
             }
             Metric::Quota(q) => (q.at, None, &q.provider, "", "", "".to_owned()),
+            Metric::Retired(m) => (
+                m.day,
+                None,
+                "",
+                "",
+                m.channel.marker_origin(),
+                String::new(),
+            ),
         }
     }
 
@@ -155,11 +172,17 @@ pub fn replayed(prior: &Entry, row: &Usage) -> bool {
     }
 }
 
+fn zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Default, Debug, Serialize)]
 pub struct Report {
     pub inserted: usize,
     pub updated: usize,
     pub duplicates: usize,
+    #[serde(skip_serializing_if = "zero")]
+    pub retired: usize,
     pub conflicts: usize,
 }
 
@@ -170,6 +193,16 @@ impl Report {
 
     pub fn merge(&mut self, db: &Connection, row: &Entry) -> Result<Option<Entry>> {
         row.validate()?;
+        if let Metric::Usage(u) = &row.metric {
+            if let Some(marker) = retention::prior(db, &row.node, &u.app, &u.id)? {
+                // Count towards a valid receipt for old senders. The marker
+                // survives retries, a different timestamp and later revisions.
+                self.duplicates += 1;
+                self.retired += 1;
+                return Ok(Some(marker));
+            }
+            retention::check_overlap(db, &row.node, u)?;
+        }
         let mut canonical;
         let row = if let Metric::Usage(u) = &row.metric
             && u.id.starts_with("codex_session:")
@@ -237,11 +270,39 @@ pub fn stamp(db: &Connection) -> Result<String> {
     Ok(db.query_row("SELECT stamp FROM metadata", [], |r| r.get(0))?)
 }
 
+pub fn supported(db: &Connection) -> Result<()> {
+    // Durable records, including retirement markers, live in entries.
+    // A future authoritative table must extend the format first.
+    let supported: bool = db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+         AND name NOT GLOB 'sqlite_*' AND name NOT IN
+         ('metadata','entries','transfer','staged','restore_format'))",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        supported,
+        "unsupported ledger tables, upgrade ledger tooling"
+    );
+    Ok(())
+}
+
 pub fn init(db: &Connection) -> Result<()> {
     db.busy_timeout(Duration::from_secs(10))?;
     // The database file becomes visible to readers before the first ingest.
     // No other connection may observe only half of the reporting schema.
+    retention::register(db)?;
     let tx = db.unchecked_transaction()?;
+    // Before v3 all daily rows represented covering legacy rollups.
+    if tx
+        .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE name='active_days' AND type='view'
+        AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='retained_days' AND type='index')",
+        )?
+        .exists([])?
+    {
+        tx.execute_batch("DROP VIEW IF EXISTS reported; DROP VIEW active_days;")?;
+    }
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.commit()?;
     Ok(())
@@ -285,6 +346,7 @@ pub fn ingest(db: &Connection, node: &str, app: &str, hub: bool, input: Value) -
         let actual = match &metric {
             Metric::Usage(u) => &u.app,
             Metric::Quota(q) => &q.app,
+            Metric::Retired(_) => anyhow::bail!("retention markers cannot be ingested"),
         };
         ensure!(
             app.is_empty() || app == actual,

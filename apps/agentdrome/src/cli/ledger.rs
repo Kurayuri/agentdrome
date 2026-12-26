@@ -19,6 +19,29 @@ pub(super) enum Ledger {
         #[arg(long)]
         apply: bool,
     },
+    /// Purge or compress old details in a closed UTC day range. Keeps all quota observations.
+    Maintain {
+        #[arg(long, value_parser = ["purge", "compact"])]
+        mode: String,
+        /// Source node ID in this ledger. This command never runs on a remote node.
+        #[arg(long)]
+        node_id: String,
+        #[arg(long)]
+        app: String,
+        #[arg(long, value_parser = ["sessions", "gateway"])]
+        channel: String,
+        /// UTC midnight in Unix seconds, inclusive.
+        #[arg(long)]
+        from: i64,
+        /// UTC midnight in Unix seconds, exclusive (at most 366 days).
+        #[arg(long)]
+        to: i64,
+        /// Keep this many full days before today, plus today. No background job.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=36500))]
+        retain_days: u32,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Merge missing rows only. Any conflicting record stops the entire merge
     Recover {
         name: String,
@@ -36,6 +59,21 @@ impl Ledger {
                 false,
             ),
             Self::Backup { name, apply } => ("telemetry.backup", json!({"name":name}), apply),
+            Self::Maintain {
+                mode,
+                node_id,
+                app,
+                channel,
+                from,
+                to,
+                retain_days,
+                apply,
+            } => (
+                "telemetry.maintain",
+                json!({"mode":mode,"node":node_id,"app":app,"channel":channel,
+                  "from":from,"to":to,"retain_days":retain_days}),
+                apply,
+            ),
             Self::Recover { name, apply } => ("telemetry.recover", json!({"name":name}), apply),
         };
         client.action(Invoke::new(cap, input), "", apply).await

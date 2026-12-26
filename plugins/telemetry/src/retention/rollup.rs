@@ -1,0 +1,107 @@
+//! A compacted row is additive. It represents exactly its linked identities,
+//! not every future request in its day. Group on every filterable dimension.
+use super::{Channel, DAY};
+use crate::ledger::{Entry, Metric};
+use agentdrome_metrics::{CostKind, Total, Usage};
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Groups {
+    index: BTreeMap<Vec<u8>, usize>,
+    groups: Vec<Group>,
+}
+
+struct Group {
+    template: Usage,
+    total: Total,
+    hash: Sha256,
+}
+
+impl Groups {
+    pub fn len(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub fn add(&mut self, row: &Usage, channel: Channel, marker: &str) -> Result<usize> {
+        let mut base = row.clone();
+        base.at = row.at / DAY * DAY;
+        base.end = Some(base.at + DAY);
+        base.id.clear();
+        base.source = channel.marker_origin().into();
+        base.input = 0;
+        base.output = 0;
+        base.cache_read = 0;
+        base.cache_write = 0;
+        base.cost_usd = None;
+        base.requests = 0;
+        base.revision = 0;
+        base.quote = None;
+        base.first_token_ms = None;
+        base.latency_ms = None;
+        base.avg_latency_ms = None;
+        let success = row.success_count.or_else(|| {
+            row.status_code
+                .map(|code| u64::from((200..300).contains(&code)))
+        });
+        base.success_count = success.map(|_| 0);
+        base.status_code = None;
+        if let Some(meta) = &mut base.metadata {
+            meta.request_id = None;
+        }
+        let key = serde_json::to_vec(&base)?;
+        let index = *self.index.entry(key).or_insert_with(|| {
+            let index = self.groups.len();
+            self.groups.push(Group {
+                template: base,
+                total: Total::default(),
+                hash: Sha256::new(),
+            });
+            index
+        });
+        let g = &mut self.groups[index];
+        g.hash.update(marker);
+        g.total.add(row)?;
+        if let (Some(sum), Some(n)) = (&mut g.template.success_count, success) {
+            *sum = sum.checked_add(n).context("success count overflow")?;
+        }
+        Ok(index)
+    }
+
+    pub fn finish(self, node: &str) -> Result<Vec<Entry>> {
+        self.groups
+            .into_iter()
+            .map(|mut g| {
+                let mut row = g.template;
+                let totals = g.total.value();
+                for (key, field) in [
+                    ("requests", &mut row.requests),
+                    ("input", &mut row.input),
+                    ("output", &mut row.output),
+                    ("cache_read", &mut row.cache_read),
+                    ("cache_write", &mut row.cache_write),
+                ] {
+                    *field = totals[key].as_u64().context("invalid daily count")?;
+                }
+                if row.cost_kind != CostKind::Unknown {
+                    row.cost_usd = Some(
+                        totals["cost_usd"]
+                            .as_str()
+                            .context("invalid daily amount")?
+                            .to_owned(),
+                    );
+                }
+                g.hash.update(serde_json::to_vec(&row)?);
+                row.id = format!("retained:{:x}", g.hash.finalize());
+                let entry = Entry {
+                    node: node.into(),
+                    rank: super::RANK,
+                    metric: Metric::Usage(Box::new(row)),
+                };
+                entry.validate()?;
+                Ok(entry)
+            })
+            .collect()
+    }
+}
