@@ -17,6 +17,51 @@ AD=./agentdrome
 
 执行 `--apply` 前核对地址、完整模型 ID、账号与供应商修订，以及可见正文的协议实现。`proxy status` 中 `enabled=true` 且 `ready=false` 表示配置已暂停，先检查修订、绑定和依赖，再重新预演和确认。`ready=true` 只表明本机核验通过。每次确认都会使该应用原有代理会话失效。单一供应商始终固定，不转移或重试。
 
+## 选择原文处理阶段
+
+仅随包的 `gateway` 可对本机代理启用处理器。默认全部关闭。每个程序都以当前用户身份运行，先审查来源，再按[分别安装和绑定](../../plugins/filters/README.md#分别安装和绑定)在目标机器上操作。安装、启用和绑定只准备候选。执行 `"$AD" proxy status codex` 时，`available_filters` 列出符合权限和绑定要求的候选，`route.filters` 才是当前路由批准的顺序。
+
+| 阶段 | 处理器能读取什么 | 内置网关接受的变更 |
+| --- | --- | --- |
+| `request` | 完整的原始 POST 请求，包括消息和工具参数 | 只能把顶层 `store` 设为 `false`，仅支持 Codex Responses 和 Chat Completions |
+| `privacy` | 上一步处理后的完整请求，仍含待清除的内容。跳过第一步时会看到原始请求 | 只能清理顶层 `metadata`，保留其中的 `user_id` 和 `safety_identifier` 及原值。提示词、工具参数和附件仍会传给上游 |
+| `event` | 上游成功 SSE 响应的完整事件块，含空行、工具调用和输出文本 | 逐块放行原始字节或中断流。普通 JSON 响应和上游错误不交给它 |
+
+每个阶段和每个程序最多选择一次，可以跳过任意阶段。网关核对请求范围后按表中顺序执行，GET 跳过前两步。宿主转交正文时不附加供应商密钥、请求头和调用方凭据。正文自身携带的敏感信息仍对相应程序可见。设置 `store=false` 不能保证上游不留存内容。
+
+### 在本机确认
+
+沿用上面的 `AD` 和 `PRIMARY`，以下示例为一个 Responses 供应商选择三个程序。第一条只预览。核对所有候选、处理顺序、插件 ID、版本、程序摘要和原文范围后，再执行带 `--apply` 的命令。
+
+```sh
+"$AD" proxy enable codex --provider "$PRIMARY" \
+  --filter request=filter-store --filter privacy=filter-metadata --filter event=filter-events
+"$AD" proxy enable codex --provider "$PRIMARY" \
+  --filter request=filter-store --filter privacy=filter-metadata --filter event=filter-events --apply
+"$AD" proxy status codex
+```
+
+使用支持处理阶段的本机控制台时，打开目标机器的「本机代理」，选定供应商后展开「可选处理阶段」。勾选需要的项目，点击「预览启用」或「预览更新」，在「逐项核对原文访问授权」中逐项确认后提交。未出现可选项时，先检查程序是否已在本机安装、启用并按应用绑定。配对中心不能远程批准。
+
+确认会替换本应用的整份代理配置，主供应商及备选使用同一组处理器。要保留已有的备选、权重、重试许可或处理阶段，须在重新配置时一并指定。确认后重新启动代理客户端。前台运行 `"$AD" serve` 时保留该终端，在第二个终端执行配置和启动命令，两端使用相同的数据目录。
+
+### 停止处理与检查失败
+
+只关闭部分处理阶段时，在控制台取消相应勾选，或重新预览并确认仅保留所需 `--filter` 的完整命令。单供应商去掉全部处理器可使用下列命令。要停止整个代理，按[停止和恢复](#停止和恢复)操作。
+
+```sh
+"$AD" proxy enable codex --provider "$PRIMARY"
+"$AD" proxy enable codex --provider "$PRIMARY" --apply
+```
+
+已批准的程序被禁用、版本或绑定发生变化时，配置会暂停。先核对差异再确认，网关不会绕过缺失的步骤。
+
+每次处理限 2 秒，原请求和各次处理结果分别限 4 MiB。每块事件连同分隔符限 256 KiB，每条流最多处理 4096 块，空行和心跳也占用次数。每块都要校验程序摘要并启动单独进程，长流启用前建议先跑[长流回归](verification.md#长流与大批量回归)。
+
+- 请求或隐私阶段失败时，客户端收到固定的 400 或 502 错误。网关不会取用供应商凭据或发送该次模型请求。具名调用方已经预留的尝试仍计入当日预算。
+- 流已开始后拒绝事件、超时、超限或尾块不完整会中断连接。已放行的内容无法收回，不会追加错误事件或自动重发。用 `"$AD" proxy history codex` 检查当次 `filters` 和 `filter_failure`，处理失败记为 `denied`。
+- 路由结果和上游计量分别记录。已收到的终态用量仍可能计费，即使后续事件被拒绝。缺少可靠用量时按未知处理，先核对[网关记录](#计量和扩展)和供应商账单。
+
 ## 停止和恢复
 
 ```bash
@@ -52,7 +97,7 @@ Codex 和 AGY 初始分别绑定 `routing-fixed`，升级时保留已有明确�
 
 ## 协议和启动方式
 
-同一协议的请求与成功响应按原始字节转发，包含 JSON、SSE 和工具调用。内置实现不做跨协议转换。
+默认按原始字节转发同一协议的请求与成功响应，包含 JSON、SSE 和工具调用。启用[原文处理阶段](#选择原文处理阶段)后，只有明确批准的请求字段可以更改。内置实现不做跨协议转换。
 
 | 供应商协议 | 应用 | 支持的 POST 路径 | 客户端 |
 | --- | --- | --- | --- |
@@ -98,4 +143,4 @@ Codex 和 AGY 初始分别绑定 `routing-fixed`，升级时保留已有明确�
 
 可替换的私有写能力为 `gateway.local.responses`、`gateway.local.chat`、`gateway.local.anthropic`、`gateway.local.gemini`。外部实现必须声明 `model-content` 和 `network` 权限，并明确获授 `provider.resolve` 和 `proxy.resolve`。这些权限能接触原始正文和供应商凭据。插件以本机用户运行，只安装和授权已审查的实现。
 
-安装、授权、启用后，先预览并确认按应用绑定，如 `agentdrome plugin bind gateway.local.chat PLUGIN_ID --app codex`，核对后加 `--apply`。随后再次确认本机代理。控制器记录外部实现的 ID、版本和已安装文件摘要。协议发送方必须在取密钥前再次核对本机路由、授权、模型及端点。外部协议实现无法使用具名调用方或自动重试。源码入口为 `plugins/gateway/src/main.rs`，回环测试见[工程验收](verification.md)。
+安装、授权、启用后，先预览并确认按应用绑定，如 `agentdrome plugin bind gateway.local.chat PLUGIN_ID --app codex`，核对后加 `--apply`。随后再次确认本机代理。控制器记录外部实现的 ID、版本和已安装文件摘要。协议发送方必须在取密钥前再次核对本机路由、授权、模型及端点。外部协议实现无法使用具名调用方、原文处理阶段或自动重试。源码入口为 `plugins/gateway/src/main.rs`，回环测试见[工程验收](verification.md)。
