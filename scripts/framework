@@ -69,13 +69,7 @@ def web_build():
 def portable():
     """Check this platform, then resolve non-Linux graphs without a cross linker."""
     run("cargo", "check", "--locked", "--workspace", "--all-targets")
-    for target in ("x86_64-pc-windows-msvc", "aarch64-apple-darwin"):
-        tree = capture("cargo", "tree", "--locked", "--target", target, "--prefix", "none",
-                       "--edges", "normal", "-p", "agentdrome", "-p", "agentdrome-codex",
-                       "-p", "agentdrome-antigravity")
-        if any(line.startswith("agentdrome-platform ") for line in tree.splitlines()):
-            raise SystemExit(f"Unexpected Linux runtime dependency for {target}")
-        print(f"{target} dependency check OK (no cross compilation)", flush=True)
+    run(*PY, "scripts/check-platforms", "graph")
 
 
 def build_rust(release=False):
@@ -203,7 +197,7 @@ def source(project):
         bundle_guides(folder)
         files = [ROOT / f for f in (
             "Cargo.lock", "Cargo.toml", "scripts/framework", "scripts/check-native-example",
-            "plugins/pricing/data/seed.json",
+            "scripts/check-platforms", "plugins/pricing/data/seed.json",
         )]
         files.extend((ROOT / "crates/agent-adapter/examples").rglob("*.rs"))
         for pkg in project["packages"]:

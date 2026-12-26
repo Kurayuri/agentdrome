@@ -8,6 +8,7 @@
 
 ```bash
 ./scripts/framework architecture
+./scripts/framework portable
 ./scripts/framework build
 (cd apps/web && npx playwright install chromium)
 ./scripts/framework test --browser
@@ -20,7 +21,7 @@
 - `test` 依次执行架构检查、格式、Clippy（警告视为失败）、Rust 测试、构建、Vitest 与 Python 集成测试。加 `--browser` 后再用 Chromium 运行界面工作流。截图位于 `target/verification/web-*.png`。
 - `package` 重新构建 release 和网页，按 Cargo 元数据收录工作区所有二进制目标（含可选实现），另带网页、手册和指定示例。构建脚本核对链接和校验值，再从临时目录解压，使用其中的程序与网页重跑集成测试。通过后才在 `dist/` 生成 tar.gz 和外部 SHA-256 校验文件。打包前仍应执行 `test`。
 - `source` 单独打包 Rust 工作区、前端、依赖锁文件、构建脚本、示例、测试与文档。源码包去掉旧脚本和仓库历史，解压后可直接在新目录执行同一组命令。离线构建仍需 Cargo 和 npm 缓存。
-- `portable` 在当前平台运行 `cargo check --workspace --all-targets`，再解析 Windows x86_64 与 macOS arm64 的依赖树，检查宿主和两个原生适配器未链接 Linux 运行库。依赖解析不等于跨平台编译或实机验证。
+- `portable` 在当前平台运行 `cargo check --locked --workspace --all-targets`，再调用 `scripts/check-platforms graph` 离线核对 Windows MSVC x64 和 macOS ARM64 的宿主、平台库及插件依赖。此步骤不编译或运行其他平台的程序。目标构建与实机验收请按[平台指南](platforms.md)分开执行。
 - 依赖已缓存后，所有命令均可附加 `--offline` 限制 Cargo 和 npm 使用本机缓存。浏览器须事先安装。网络集成测试仍需创建回环 TCP 与 Unix 套接字。
 
 `test` 和 `package` 自动运行 `tests/framework/` 顶层除 `support.py` 外的所有 Python 脚本，以及同步隔离和替代账本用例。`source` 与 `package` 都收录 `CONTEXT.md`、`docs/framework/*.md`、`docs/adr/*.md`、`plugins/*/README.md` 和网页说明，并检查包内相对链接。二进制包不含完整源码与测试，手册中指向源码的路径用作定位。
@@ -69,6 +70,7 @@
 | Windows 任务栏读取指定 WSL 节点的摘要，检查超时、过期、跨日清空和退出 | `taskbar.py`，模拟 WSL 传输并启动临时 Linux 节点，图形回归需 Tk 和 Xvfb。Windows 实机另行验收 |
 | 受管配置、分配撤权、登录、版本校验和配置对齐 | `provider_tools.py`、`managed_instances.py`、`assignment_topology.py`、`login_verification.py`、`local_native.py`、`local_alignment.py` |
 | 原生账号、协议与程序的适配范围，第三种应用的隔离登录、身份核实及供应商激活 | `native_catalog.py`、`native_example.py`。默认构建检查拒绝未登记的应用，另运行 `./scripts/check-native-example --offline` 验证显式开启的独立构建 |
+| [平台诊断与跨目标验收](platforms.md)、状态目录候选和只读检查、旧目录冲突、主机操作限制与插件声明 | `tests/framework/platforms.py`、`crates/platform/src/state/tests.rs`、`scripts/check-platforms`。在对应系统运行 `smoke`，分别记录依赖图、编译、链接和实机运行结果 |
 | [受管组迁移](managed-transfer.md)与反向回读，权限变化、缺失清单、中断、默认与具名实例、来源索引 | `managed_transfer.py`、`managed_usage.py`、`usage_attribution.py` |
 | [账本维护](ledger-retention.md)的压缩、晚到投递、混合来源、重扫、拒绝旧写入者及备份冲突 | `ledger_retention.py`、`ledger_backup.py`、`collector_guard.py`、`plugins/telemetry/src/tests/retention/coverage.rs` |
 | [本机代理](local-proxy.md)的四种协议、流式取消、临时凭据、外部适配器与本机补记 | `gateway_protocols.py`、`local_proxy.py` |

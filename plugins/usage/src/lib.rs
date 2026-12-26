@@ -1,6 +1,7 @@
 //! Local transcript collector. Nothing from a transcript except metering fields crosses IPC.
 mod agy;
 mod codex;
+#[cfg(target_os = "linux")]
 mod extra;
 mod journal;
 mod read;
@@ -13,6 +14,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 pub use extra::run as run_extra;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,8 +45,10 @@ pub fn run(scanner: Scanner) -> Result<()> {
             json!(["codex"]),
         ),
     };
+    // Only Linux asks a native adapter to discover managed profile roots.
+    #[cfg(target_os = "linux")]
+    let manifest = manifest.requires("runtime.transcripts");
     let manifest = manifest
-        .requires("runtime.transcripts")
         .capability(Capability::new("usage.collect", "采集用量", Effect::Read)
             .input(json!({"type":"object","properties":{"app":{"enum":apps},"cursor":{"type":["string","null"]},"limit":{"type":"integer"}}}))
             .resource("usage")

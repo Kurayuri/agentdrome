@@ -1,6 +1,7 @@
 //! Operating-system integration for native agents. Process ownership, file
 //! permissions and desktop lifecycle are implemented only for Linux.
 pub mod proxy;
+pub mod state;
 
 #[cfg(target_os = "linux")]
 pub mod command;
