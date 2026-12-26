@@ -1,7 +1,7 @@
 //! Stopping and activation are separate, explicitly acknowledged steps.
 use super::{
     home_identity,
-    journal::{Action, Journal, Stage, Status},
+    journal::{self, Action, Journal, Stage, Status},
     release::uid,
     service::{Unit, systemctl},
     unit::{self, Manager},
@@ -83,7 +83,12 @@ pub(super) async fn apply(
         start(journal, unit, current, lock, action).await
     };
     if let Err(error) = result {
-        let stage = journal.latest().stage;
+        // Publishing the final record can fail after the in-memory row
+        // advanced. Retry the live check, never persist Healthy + Failed.
+        let stage = match journal.latest().stage {
+            Stage::Healthy => Stage::Starting,
+            stage => stage,
+        };
         journal.save(unit, stage, Status::Failed)?;
         return Err(error.context("rollout incomplete; check rollout status and service status"));
     }
@@ -159,17 +164,18 @@ async fn start(
         );
         drop(guard);
     }
+    let _activation = journal::lock_activation(unit)?;
     let activate = async {
         if starting {
             systemctl(&["start", &unit.name])?;
         }
-        unit::healthy(unit, &plan.home, &plan.node_id, target, &plan.options).await?;
+        let checked = unit::healthy(unit, plan, target).await?;
         if plan.enabled {
             systemctl(&["enable", &unit.name])?;
         }
         let manager = Manager::read(unit)?;
         ensure!(
-            manager.pid.is_some() && manager.enabled == plan.enabled,
+            manager.pid == checked.pid && !manager.stale && manager.enabled == plan.enabled,
             "service did not stay healthy"
         );
         Ok::<_, anyhow::Error>(())
@@ -177,10 +183,11 @@ async fn start(
     .await;
     if let Err(error) = activate {
         if unit.existing()?.as_ref() == Some(&next) {
-            systemctl(&["stop", &unit.name]).context("service may still be running")?;
-            if Manager::read(unit)?.enabled {
-                systemctl(&["disable", &unit.name])?;
-            }
+            // Attempt both, even if the manager temporarily rejects stop.
+            let stop = systemctl(&["stop", &unit.name]);
+            let disable = systemctl(&["disable", &unit.name]);
+            stop.context("service may still be running; check service status")?;
+            disable.context("automatic startup may still be enabled; check service status")?;
         }
         return Err(error);
     }

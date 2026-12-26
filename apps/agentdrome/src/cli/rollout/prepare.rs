@@ -49,6 +49,7 @@ impl Rollout {
                     batch: confirm.batch.clone(),
                     options: live.options,
                     enabled: manager.enabled,
+                    enabled_builtins: None,
                     old: Release {
                         sha256: sha256(Release::manifest(&live.dir)?),
                         dir: live.dir,
@@ -99,6 +100,9 @@ impl Rollout {
             }
             Self::Status => unreachable!(),
         };
+        if !matches!(self, Self::Switch { .. }) {
+            journal.plan.source_builtins()?;
+        }
         Ok(Prepared {
             journal,
             action,

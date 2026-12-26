@@ -16,6 +16,7 @@ use release::{Release, sha256, trusted_dir, uid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs::File,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -82,11 +83,21 @@ struct Plan {
     batch: String,
     options: Options,
     enabled: bool,
+    // Only captured after authenticating the source on confirmed switch.
+    // Absence in an older journal is not evidence that nothing was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled_builtins: Option<BTreeSet<String>>,
     old: Release,
     new: Release,
 }
 
 impl Plan {
+    fn source_builtins(&self) -> Result<&BTreeSet<String>> {
+        self.enabled_builtins.as_ref().context(
+            "legacy rollout has no enabled plugin inventory; keep the node isolated and use manual recovery",
+        )
+    }
+
     fn source(&self, action: Action) -> &Release {
         match action {
             Action::Switch => &self.old,
@@ -138,11 +149,25 @@ impl Plan {
     }
 }
 
+fn journal_home(home: &Path) -> PathBuf {
+    if let Ok(dir) = home.canonicalize() {
+        return dir;
+    }
+    // Between sealing and restoring a home the last component is absent.
+    // Still resolve a symlinked parent and remove any trailing separator.
+    if let (Some(parent), Some(name)) = (home.parent(), home.file_name())
+        && let Ok(dir) = parent.canonicalize()
+    {
+        return dir.join(name);
+    }
+    home.components().collect()
+}
+
 // Without this check even `capabilities` would start a transient host and
 // mutate stopped data. A service start is allowed only for the exact target
 // of a confirmed activation. Other homes never share this journal.
 pub(super) fn guard_cli(home: &Path, serving: bool) -> Result<()> {
-    let canonical = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+    let canonical = journal_home(home);
     let home = canonical.as_path();
     let Ok(unit) = Unit::for_home(home) else {
         return Ok(());
@@ -158,6 +183,11 @@ pub(super) fn guard_cli(home: &Path, serving: bool) -> Result<()> {
                 && row.stage == Stage::Starting
                 && row.status == Status::Running
                 && std::env::current_exe()? == target.executable()
+                && journal::activation_in_progress(&unit)?
+                && journal
+                    .plan
+                    .options
+                    .matches_current_process(home, &target.dir)?
                 && unit.existing()?.as_ref() == Some(&journal.plan.body(&unit, target)?),
             "node maintenance in progress; inspect rollout status or service status"
         );
@@ -165,15 +195,23 @@ pub(super) fn guard_cli(home: &Path, serving: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn service_guard(unit: &Unit, verb: &str) -> Result<File> {
+pub(super) fn service_guard(unit: &Unit, home: &Path, verb: &str) -> Result<File> {
     let guard = journal::lock(unit)?;
-    if verb != "stop"
-        && let Some(journal) = Journal::load(unit)?
-    {
-        ensure!(
-            journal.latest().stage == Stage::Healthy,
-            "pending rollout; inspect rollout status first"
-        );
+    // Stopping and disabling are independent recovery operations. A crash
+    // after enable but before Healthy may leave a stopped unit enabled.
+    if !matches!(verb, "stop" | "disable") {
+        if let Some(journal) = Journal::load(unit)? {
+            ensure!(
+                journal.latest().stage == Stage::Healthy,
+                "pending rollout; inspect rollout status first"
+            );
+        }
+        // Unit names historically hash the spelling of --home. An alias
+        // must not install or start a second unit against a stopped home.
+        let canonical = journal_home(home);
+        if canonical.as_os_str() != home.as_os_str() {
+            guard_cli(&canonical, false)?;
+        }
     }
     Ok(guard)
 }
@@ -222,6 +260,14 @@ impl Rollout {
             | Self::Resume { confirm, .. } => confirm,
         };
         trusted_dir(home)?;
+        if matches!(self, Self::Switch { .. }) {
+            // Path equality discards a trailing slash, but the systemd unit
+            // name and journal location are based on the original bytes.
+            ensure!(
+                home.canonicalize()?.as_os_str() == home.as_os_str(),
+                "use the canonical service home without a trailing slash for rollout"
+            );
+        }
         let identity = home_identity(home)?;
         ensure!(
             uuid::Uuid::parse_str(&confirm.node_id).is_ok() && valid_id(&confirm.batch),
@@ -273,7 +319,7 @@ impl Rollout {
             };
             ensure!(
                 !manager.enabled,
-                "unexpected automatic startup during maintenance"
+                "automatic startup is still enabled; preview service disable, then use service disable --apply and retry rollout resume"
             );
             lock = Some(execution::check_cold(&journal, key_file.as_deref())?);
         }
@@ -319,6 +365,7 @@ impl Rollout {
                         "source version unknown; use a release at least as new as the rollout CLI"
                     );
                 }
+                journal.plan.enabled_builtins = Some(actual.enabled);
                 journal.plan.old.version = actual.version;
                 journal.plan.check(home, confirm)?;
             } else {
@@ -331,6 +378,12 @@ impl Rollout {
                     actual.version == expected.version,
                     "running host version has changed"
                 );
+                if action == Action::Switch && stage == Stage::Stopping {
+                    ensure!(
+                        &actual.enabled == plan.source_builtins()?,
+                        "enabled bundled plugins changed since the confirmed switch"
+                    );
+                }
             }
         }
         // Authentication and the user's explicit approval must precede even

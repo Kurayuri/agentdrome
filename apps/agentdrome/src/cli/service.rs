@@ -285,7 +285,7 @@ impl Service {
         if !apply {
             return Ok(result);
         }
-        let _guard = super::rollout::service_guard(&unit, verb)?;
+        let _guard = super::rollout::service_guard(&unit, &home, verb)?;
         match verb {
             "install" => {
                 unit.reload(existing.as_deref(), next.as_deref())?;
