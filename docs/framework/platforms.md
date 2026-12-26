@@ -7,6 +7,7 @@
 ```sh
 agentdrome platform --json
 agentdrome platform --home "/absolute/path/to/state" --json
+agentdrome platform --inspect-state --json
 ```
 
 该命令仅处理本机，拒绝 `--node`。输出含操作系统、处理器架构、`compiled` 后端清单、`host` 状态和 `state` 目录选择。`compiled` 表示构建时包含相关实现，无法证明系统服务管理器已安装、客户端已登录或凭据可用。Linux 的 `private_credential_file` 表示私有密钥文件路径，当前各平台均未提供系统钥匙串后端。
@@ -74,3 +75,22 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 | 登录和额度 | 独立测试账号完成登录、到期与退出。核对原生身份、额度范围、旧观测和失败原因。未授权时不得发起模型请求。 |
 | 日志与断线恢复 | 用合成会话覆盖日志滚动、采集中断、离线重启、再上线和重复投递。按稳定 ID 核对记录与金额。 |
 | 迁移和升级 | 旧目录与新目录同时存在时要求明确选择。停机备份、失败回滚和服务更新均在副本中演练，核实保留身份、插件授权和账本。 |
+
+## 检查目标目录
+
+在目标机器上执行 `agentdrome platform --inspect-state`，可追加 `--home` 指定绝对路径。检查沿用默认目录和旧状态冲突规则。旧位置任一级目录是链接、重解析点或无法确认时，自动选择会停止。用 `--home` 明确选择时只检查指定目录。省略 `--inspect-state` 时不会检查候选新目录。
+
+检查逐级读取目录元数据，不列出文件，不读取数据库或登录内容，不创建目录或调整权限。根目录和盘符不计入深度，允许 1 至 64 个名称组件。拒绝相对路径、父目录跳转和以双斜杠开头的路径。Windows 仅接受本机盘符的绝对路径，拒绝 UNC、设备路径、命名数据流、映射网络盘和类型不明的驱动器。
+
+先查 `state.status`。目录选择失败会返回 `blocked` 和 `message`，不会继续检查。已选择目录的检查结果在 `state.inspection.status`。
+
+| 检查结果 | 含义 |
+| --- | --- |
+| `missing` | 发现缺失组件，未测试能否创建 |
+| `owner_mode_match` | Linux 或 macOS 的末级目录归当前有效用户所有，权限位为 0700 |
+| `owner_mismatch`、`mode_mismatch` | 末级目录的属主或权限与上述条件不符 |
+| `permissions_unverified` | 已找到目录，当前后端无法核实权限。Windows 尚未检查 SID 和 ACL |
+| `link_or_reparse_point`、`not_directory`、`inaccessible` | 遇到链接或重解析点、非目录、元数据读取失败，已停止向下检查 |
+| `unsupported_path`、`too_deep` | 不支持的路径或目录层数超限 |
+
+只有 `missing` 和 `owner_mode_match` 保留 `candidate`，其余返回 `blocked`。当前所有系统的 `acl_checked` 均为 `false`。逐级采样无法保证目录在检查期间保持不变，也不能仅凭 Unix 路径判断底层是否挂载了网络文件系统。请使用已知的本机目录。检查结果只用于排查，不授予权限，也不改变 `host` 或启动条件。

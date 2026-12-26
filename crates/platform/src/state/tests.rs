@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(target_os = "linux")]
+use std::fs;
 
-fn root() -> PathBuf {
+pub(super) fn root() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(r"C:\Users\Example User")
     } else {
@@ -139,4 +141,26 @@ fn network_device_and_drive_relative_paths_are_never_probed() {
         };
         assert!(resolve_for("windows", None, env, |_| panic!()).is_err());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn never_follow_an_ancestor_of_a_legacy_location() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let link = dir.path().join(".local");
+    let target = dir.path().join("unmounted");
+    std::os::unix::fs::symlink(&target, &link)?;
+    let env = |key: &str| match key {
+        "HOME" | "LOCALAPPDATA" => Some(dir.path().as_os_str().to_owned()),
+        _ => None,
+    };
+    for os in ["macos", "windows"] {
+        let error = resolve_for(os, None, env, occupied).unwrap_err();
+        assert!(error.to_string().contains("--home"));
+    }
+    assert!(link.is_symlink() && !target.exists());
+    fs::create_dir(&target)?;
+    assert!(resolve_for("macos", None, env, occupied).is_err());
+    assert_eq!(fs::read_dir(target)?.count(), 0);
+    Ok(())
 }

@@ -1,0 +1,186 @@
+//! One metadata sample per path component. Never use this diagnostic for
+//! authorization; a path may change between samples or after the report.
+use super::{
+    Component, Home, Path, PathBuf, Result, Serialize, Source, io, local_absolute, resolve,
+};
+use std::fs;
+
+const MAX_DEPTH: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Inspection {
+    Missing,
+    OwnerModeMatch,
+    OwnerMismatch,
+    ModeMismatch,
+    PermissionsUnverified,
+    LinkOrReparsePoint,
+    NotDirectory,
+    Inaccessible,
+    UnsupportedPath,
+    TooDeep,
+}
+
+impl Inspection {
+    pub fn blocked(self) -> bool {
+        !matches!(self, Self::Missing | Self::OwnerModeMatch)
+    }
+}
+
+pub fn inspect(explicit: Option<&Path>) -> Result<(Home, Inspection)> {
+    // Inspect only absolute paths, before any resolution against the current
+    // directory could turn a drive-relative or device path into a candidate.
+    let home = match explicit {
+        Some(path) => Home {
+            path: path.to_owned(),
+            source: Source::Explicit,
+        },
+        None => resolve(None)?,
+    };
+    let report = walk(&home.path, sample);
+    Ok((home, report))
+}
+
+pub(super) fn occupied(path: &Path) -> io::Result<bool> {
+    // Only a missing component proves absence. In particular, do not follow
+    // a dangling link in an ancestor and then report the old tree as absent.
+    match walk(path, sample) {
+        Inspection::Missing => Ok(false),
+        Inspection::Inaccessible
+        | Inspection::TooDeep
+        | Inspection::UnsupportedPath
+        | Inspection::LinkOrReparsePoint
+        | Inspection::NotDirectory => Err(io::Error::other("cannot verify legacy directory")),
+        _ => Ok(true),
+    }
+}
+
+fn walk(path: &Path, read: impl Fn(&Path) -> io::Result<Entry>) -> Inspection {
+    use Inspection::*;
+    let normal = || {
+        path.components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+    };
+    if !local_absolute(path)
+        || path.as_os_str().as_encoded_bytes().starts_with(b"//")
+        || normal().next().is_none()
+    {
+        return UnsupportedPath;
+    }
+    if normal().nth(MAX_DEPTH).is_some() {
+        return TooDeep;
+    }
+    #[cfg(windows)]
+    if !normal().all(|c| c.as_os_str().to_str().is_some_and(ordinary_name)) || !local_drive(path) {
+        return UnsupportedPath;
+    }
+    // Rebuild each prefix. Even a trailing '/' on a link can otherwise
+    // make a metadata query follow the link to its target.
+    let mut prefix = PathBuf::new();
+    let mut last = None;
+    for component in path.components() {
+        prefix.push(component);
+        if !matches!(component, Component::Normal(_)) {
+            continue;
+        }
+        match read(&prefix) {
+            Ok(Entry::Link) => return LinkOrReparsePoint,
+            Ok(Entry::Other) => return NotDirectory,
+            Ok(Entry::Directory(mode)) => last = mode,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Missing,
+            Err(_) => return Inaccessible,
+        }
+    }
+    match last {
+        Some((false, _)) => OwnerMismatch,
+        Some((true, mode)) if mode & 0o7777 == 0o700 => OwnerModeMatch,
+        Some(_) => ModeMismatch,
+        None => PermissionsUnverified,
+    }
+}
+
+enum Entry {
+    Link,
+    Other,
+    Directory(Option<(bool, u32)>),
+}
+
+fn sample(path: &Path) -> io::Result<Entry> {
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(Entry::Link);
+        }
+    }
+    if meta.is_symlink() {
+        return Ok(Entry::Link);
+    }
+    if !meta.is_dir() {
+        return Ok(Entry::Other);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mode = {
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(target_os = "linux")]
+        let uid = rustix::process::geteuid().as_raw();
+        #[cfg(target_os = "macos")]
+        let uid = {
+            unsafe extern "C" {
+                fn geteuid() -> u32;
+            }
+            // SAFETY: Darwin's uid_t is u32. geteuid takes no arguments.
+            unsafe { geteuid() }
+        };
+        Some((meta.uid() == uid, meta.mode()))
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let mode = None;
+    Ok(Entry::Directory(mode))
+}
+
+#[cfg(windows)]
+fn local_drive(path: &Path) -> bool {
+    use std::path::Prefix;
+    let Some(Component::Prefix(drive)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = drive.kind() else {
+        return false;
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: the NUL-terminated UTF-16 drive root lives for the whole call.
+    // Only fixed, removable and RAM disks. Reject mapped and unknown drives.
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+}
+
+#[cfg(any(windows, test))]
+fn ordinary_name(name: &str) -> bool {
+    if name.ends_with([' ', '.']) || name.contains([':', '*', '?', '"', '|', '<', '>']) {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            matches!(n, "¹" | "²" | "³") || (n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests;

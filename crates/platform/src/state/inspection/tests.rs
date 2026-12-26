@@ -1,0 +1,82 @@
+use super::{Inspection::*, *};
+use crate::state::tests::root;
+
+#[test]
+fn invalid_and_deep_paths_are_rejected_before_any_metadata_request() {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "relative",
+        "//server/share",
+        r"\\server\share",
+        r"C:relative",
+    ] {
+        assert_eq!(walk(Path::new(bad), |_| panic!()), UnsupportedPath);
+    }
+    assert_eq!(walk(&root().join("../test"), |_| panic!()), UnsupportedPath);
+    let mut deep = root();
+    for _ in 0..MAX_DEPTH {
+        deep.push("dir");
+    }
+    assert_eq!(walk(&deep, |_| panic!()), TooDeep);
+}
+
+#[test]
+fn windows_paths_never_select_a_device_or_stream() {
+    for name in [
+        "CoN",
+        "con.txt",
+        "PRN .txt",
+        "NUL",
+        "lpt9",
+        "COM¹",
+        "state:key",
+        "state.",
+    ] {
+        assert!(!ordinary_name(name), "{name}");
+    }
+    assert!(ordinary_name("Example User"));
+    assert!(ordinary_name("Company"));
+}
+
+#[test]
+fn stop_before_descending_through_an_unsafe_or_missing_parent() {
+    for expected in [LinkOrReparsePoint, NotDirectory, Inaccessible, Missing] {
+        let result = walk(&root().join("private"), |p| {
+            assert!(root().starts_with(p), "followed the parent");
+            if p != root() {
+                return Ok(Entry::Directory(None));
+            }
+            match expected {
+                LinkOrReparsePoint => Ok(Entry::Link),
+                NotDirectory => Ok(Entry::Other),
+                Inaccessible => Err(io::ErrorKind::PermissionDenied.into()),
+                Missing => Err(io::ErrorKind::NotFound.into()),
+                _ => unreachable!(),
+            }
+        });
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
+fn only_the_final_directory_contributes_the_owner_and_mode_sample() {
+    for (metadata, expected) in [
+        (None, PermissionsUnverified),
+        (Some((false, 0o700)), OwnerMismatch),
+        (Some((true, 0o750)), ModeMismatch),
+        (Some((true, 0o600)), ModeMismatch),
+        (Some((true, 0o40700)), OwnerModeMatch),
+    ] {
+        let result = walk(&root(), |p| {
+            Ok(Entry::Directory(if p == root() {
+                metadata
+            } else {
+                Some((false, 0o755))
+            }))
+        });
+        assert_eq!(result, expected);
+        assert_eq!(result.blocked(), expected != OwnerModeMatch);
+    }
+}
