@@ -41,11 +41,12 @@ it('requires an independent local grant and does not auto-scan or cache conversa
   }
 })
 
-it('excludes all sessions capabilities, even misdeclared ones, from discovery and ordinary invocation', async () => {
+it.each(['sessions.other', 'session_migration.prepare', 'session_migration.restore'])(
+  'excludes %s, even when misdeclared, from discovery and ordinary invocation', async (id) => {
   const { calls, api } = setup()
   const declared = reader.manifest.capabilities[0]
   for (const visibility of ['public', 'local'] as const) {
-    const capability = { ...declared, visibility, id: 'sessions.other' }
+    const capability = { ...declared, visibility, id }
     const custom = { ...reader, manifest: { ...reader.manifest, capabilities: [capability] } }
     expect(discover(snapshot(custom), true).actions).toEqual([])
     expect(discover(snapshot(custom), false).actions).toEqual([])

@@ -168,7 +168,7 @@ export const scope = ({ app, instance }: Pick<Action, 'app' | 'instance'>) =>
 
 export function visible(cap: Capability, local: boolean, role?: Host['role']) {
   // Reading conversation text requires an independent, expiring local grant.
-  if (cap.id?.startsWith('sessions.')) return false
+  if (cap.id?.startsWith('sessions.') || cap.id?.startsWith('session_migration.')) return false
   // Account snapshots are exchanged by the local CLI only. A misdeclared
   // manifest must not expose a transfer action in the command palette.
   if (['account.snapshot', 'account.restore', 'plugin.replace'].includes(cap.id)) return false

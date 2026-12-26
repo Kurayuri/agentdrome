@@ -105,9 +105,9 @@ impl App {
         // In particular, never forward conversation text to a peer even
         // when the target is an older host without this policy.
         if req.method == "invoke"
-            && req.params["capability"]
-                .as_str()
-                .is_some_and(|c| crate::library::OPERATIONS.contains(&c))
+            && req.params["capability"].as_str().is_some_and(|c| {
+                crate::library::OPERATIONS.contains(&c) || crate::library::MIGRATION.contains(&c)
+            })
             && (!cli || !self.local(&target))
         {
             return Err(forbidden());
@@ -149,6 +149,10 @@ impl App {
                     return Ok(json!(self.core.install(Path::new(path), &allow).await?));
                 }
                 "credential" => return self.native(&req).await,
+                #[cfg(target_os = "linux")]
+                "session-resume" => {
+                    return crate::native::resume::prepare(&self.core, req.params).await;
+                }
                 "launch" => {
                     let app = req.params["app"].as_str().ok_or_else(invalid)?;
                     let profile = self.native(&req).await?;

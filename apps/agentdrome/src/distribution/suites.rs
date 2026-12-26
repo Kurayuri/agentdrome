@@ -28,6 +28,7 @@ pub(super) const SUITES: &[Suite] = &[
             M::optional("kicker", "kicker.check", "codex"),
             M::optional("lmfpd", "lmfpd.inspect", "codex"),
             M::optional("reader", "sessions.search", "codex"),
+            M::optional("session-migration", "session_migration.list", "codex"),
         ],
     },
     Suite {

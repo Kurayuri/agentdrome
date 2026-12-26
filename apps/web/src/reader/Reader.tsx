@@ -33,7 +33,7 @@ function enabled(reply: LibraryReply, until: number) {
 }
 
 function Access() {
-  const { api, local } = useDashboard()
+  const { api, local, snapshot } = useDashboard()
   const field = useRef<HTMLInputElement>(null)
   const current = useRef<Grant | null>(null)
   const [permit, setPermit] = useState<{ signal: AbortSignal; until: number }>()
@@ -176,6 +176,15 @@ function Access() {
         访问码在有效期内允许检索、阅读、导入导出和更改阅读器分类。
       </p>
       <pre>agentdrome reader allow --minutes 15 --apply</pre>
+      {local.online && snapshot.plugins.some(p=>p.builtin&&p.enabled&&p.status==='ready'&&p.manifest.id==='session-migration')&&(
+        <details>
+          <summary>备份、恢复和续跑原生会话</summary>
+          <p>原生备份可能包含工具结果和私密信息。请在本机停止写入后，从终端选择会话和映射。恢复到独立目录后再核对登录。</p>
+          <pre>agentdrome invoke session_migration.list --app codex</pre>
+          <pre>agentdrome session-resume --help</pre>
+          <p>阅读器访问码不授予原生迁移权限。续跑需要另行预演并在终端确认。</p>
+        </details>
+      )}
       {notice && <Notice>{notice}</Notice>}
       <form className="reader-unlock" method="post" autoComplete="off" onSubmit={unlock}>
         <label className="field">

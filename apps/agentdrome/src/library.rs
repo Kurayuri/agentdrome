@@ -20,6 +20,17 @@ use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+// Offline archives can include tool results and hidden context. They are
+// CLI-only and are never included in a browser reading grant.
+pub(crate) const MIGRATION: &[&str] = &[
+    "session_migration.list",
+    "session_migration.backup",
+    "session_migration.verify",
+    "session_migration.restore",
+    "session_migration.prepare",
+    "session_migration.socket",
+];
+
 pub(crate) const OPERATIONS: &[&str] = &[
     "sessions.search",
     "sessions.read",
