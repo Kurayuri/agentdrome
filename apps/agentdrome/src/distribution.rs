@@ -29,6 +29,8 @@ const BUNDLED: &[&str] = &[
     "reader",
     #[cfg(target_os = "linux")]
     "mcp",
+    #[cfg(target_os = "linux")]
+    "resources",
     "telemetry",
     "analysis",
     "display",
@@ -148,6 +150,20 @@ const MCP: &[&str] = &[
     "mcp.rollback",
 ];
 
+const RESOURCES: &[&str] = &[
+    "resources.list",
+    "resources.get",
+    "resources.check",
+    "resources.save",
+    "resources.install",
+    "resources.plan",
+    "resources.set",
+    "resources.rollback",
+    "resources.detach",
+    "resources.remove",
+    "resources.recover",
+];
+
 const CALLERS: &[&str] = &[
     "caller.list",
     "caller.save",
@@ -164,6 +180,7 @@ pub fn grants(new_home: bool) -> Grants {
         .application_group(crate::library::OPERATIONS)
         .default_application_group("reader", crate::library::OPERATIONS, "codex")
         .own("mcp", MCP)
+        .own("resources", RESOURCES)
         .suites(suites::SUITES)
         .builtin_only("callers", CALLERS)
         .serialized_service("caller.check")
