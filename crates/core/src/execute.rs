@@ -85,6 +85,7 @@ impl Executor<'_> {
                 let mut req = Invoke::new(name, Value::Null).app(&call.app);
                 req.instance.clone_from(&call.instance);
                 if let Ok(provider) = self.registry.select(&req)
+                    && self.grants.can_automate(provider.id(), name)
                     && let Ok(dep) = provider.capability(name)
                     && ((dep.visibility == Visibility::Public && dep.effect == Effect::Read)
                         || plugin.info.grants.contains(name))
@@ -189,7 +190,8 @@ impl Executor<'_> {
         req.instance = parent.instance.clone();
         let target = self.registry.select(&req)?;
         let cap = target.capability(name)?;
-        if (cap.effect != Effect::Read && parent.phase != Phase::Apply)
+        if !self.grants.can_automate(target.id(), name)
+            || (cap.effect != Effect::Read && parent.phase != Phase::Apply)
             || ((cap.visibility != Visibility::Public || cap.effect != Effect::Read)
                 && !caller.info.grants.iter().any(|v| v == name))
         {
