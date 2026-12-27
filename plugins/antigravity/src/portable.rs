@@ -14,7 +14,6 @@ pub fn run() -> Result<()> {
         name: "Antigravity",
         login_command: "agy login",
         quota_source: "agy usage --json",
-        sync_env: "AGENTDROME_AGY_QUOTA",
         runtime_status,
         login_status,
         collect,

@@ -15,9 +15,9 @@ const BUNDLED: &[&str] = &[
     "models",
     "routing-fixed",
     "simulation",
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     "codex",
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     "antigravity",
     "pricing",
     "litellm",
@@ -308,6 +308,24 @@ pub fn grants(new_home: bool) -> Grants {
         .fold(grants, |grants, spec| {
             let policy = grants.target_owner("runtime.launch", spec.app, spec.owner);
             let vars = [spec.home_env, spec.override_env, spec.binary_env];
+            if cfg!(any(windows, target_os = "macos"))
+                && let Some(flag) = spec.background_quota_env
+            {
+                // A local preview is still available when collection is off.
+                // Profile discovery is independent of permission to run the CLI.
+                let policy = policy
+                    .inherit_for(spec.owner, &vars)
+                    .inherit_for(spec.owner, &[flag])
+                    .inherit_for("usage", &vars[..2])
+                    .inherit_for("usage-rescan", &vars[..2]);
+                if std::env::var(flag).as_deref() == Ok("1")
+                    && std::env::var_os(spec.binary_env)
+                        .is_some_and(|p| PathBuf::from(p).is_absolute())
+                {
+                    return policy;
+                }
+                return policy.interactive_only(spec.owner, "quota.collect");
+            }
             if spec.share_paths {
                 // Keep existing paths visible to the independent collectors and diagnostics.
                 policy.inherit(&vars)
@@ -337,9 +355,18 @@ mod tests {
     #[test]
     fn distribution_only_recommends_supported_native_tools() {
         let linux = cfg!(target_os = "linux");
+        for plugin in ["codex", "antigravity"] {
+            let enabled = linux || cfg!(any(windows, target_os = "macos"));
+            assert_eq!(BUNDLED.contains(&plugin), enabled);
+            assert_eq!(
+                SUITES
+                    .iter()
+                    .flat_map(|s| s.members)
+                    .any(|m| m.plugin == plugin),
+                enabled
+            );
+        }
         for plugin in [
-            "codex",
-            "antigravity",
             "reader",
             "session-migration",
             "projects",

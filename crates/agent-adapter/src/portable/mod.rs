@@ -13,7 +13,6 @@ pub struct Client {
     pub name: &'static str,
     pub login_command: &'static str,
     pub quota_source: &'static str,
-    pub sync_env: &'static str,
     pub runtime_status: fn(&Cli) -> &'static str,
     pub login_status: fn(&Cli) -> &'static str,
     pub collect: fn(&Cli, &Call) -> Result<Value>,
@@ -148,10 +147,13 @@ pub fn serve(client: Client) -> Result<()> {
                 if let Some(confirmed) = &call.preview {
                     ensure!(confirmed == &preview, "客户端或配置已变化，请重新预览。");
                 } else {
+                    let opt_in = spec
+                        .background_quota_env
+                        .context("当前客户端未提供自动采集")?;
                     ensure!(
-                        std::env::var(client.sync_env).as_deref() == Ok("1"),
+                        std::env::var(opt_in).as_deref() == Ok("1"),
                         "请先在本机显式启用 {}=1，或单独预览并确认配额查询。",
-                        client.sync_env
+                        opt_in
                     );
                 }
                 (client.collect)(&cli, call).context("未获得有效的官方配额数据")

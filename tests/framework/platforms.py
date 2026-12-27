@@ -284,8 +284,8 @@ class Diagnostics(unittest.TestCase):
                 self.assertEqual(manifest["requires"], expected)
                 self.assertEqual(list(self.root.iterdir()), [])
 
-    @unittest.skipIf(SYSTEM == "linux", "native adapter diagnostics for unsupported systems")
-    def test_adapters_only_publish_unavailability(self):
+    @unittest.skipIf(SYSTEM == "linux", "the Linux adapters have their own lifecycle suite")
+    def test_desktop_adapters_only_offer_local_default_profile_commands(self):
         self.env.update(AGENTDROME_HOME=str(self.root), AGENTDROME_HOST=str(BIN),
                         AGENTDROME_PLUGIN_DATA=str(self.root / "missing"))
         frame = {"jsonrpc": "2.0", "method": "manifest", "id": 1}
@@ -296,15 +296,19 @@ class Diagnostics(unittest.TestCase):
             manifest = json.loads(self.invoke(binary=binary, stdin=wire).stdout)["result"]
             self.assertEqual(manifest["id"], plugin)
             self.assertFalse(manifest["permissions"] or manifest["requires"])
-            self.assertEqual([(c["id"], c["effect"]) for c in manifest["capabilities"]],
-                             [("runtime.status", "read")])
+            self.assertEqual(manifest["apps"], [app])
+            self.assertEqual(manifest["instances"], ["default"])
+            self.assertEqual({c["id"]: c["effect"] for c in manifest["capabilities"]}, {
+                "runtime.status": "read", "account.status": "read", "account.login": "read",
+                "account.verify": "read", "quota.collect": "refresh"})
+            self.assertTrue(all(c["visibility"] == "local" for c in manifest["capabilities"]))
             call = dict(frame, method="invoke", params={
                 "app": app, "instance": "default", "node": "fixture", "capability": "runtime.status",
-                "phase": "query", "input": {}})
+                "phase": "query", "input": {}, "local_node": "fixture"})
             data = self.invoke(binary=binary, stdin=json.dumps(call) + "\n")
             status = json.loads(data.stdout)["result"]
             self.assertEqual(status["status"], "unavailable")
-            self.assertEqual(status["reason"], "unsupported_platform")
+            self.assertEqual(status["reason"], "client_not_configured")
         self.assertEqual(list(self.root.iterdir()), [])
 
 

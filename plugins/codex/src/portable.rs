@@ -15,7 +15,6 @@ pub fn run() -> Result<()> {
         name: "Codex",
         login_command: "codex login",
         quota_source: "account/rateLimits/read",
-        sync_env: "AGENTDROME_CODEX_QUOTA",
         // Installation does not imply an active daemon.
         runtime_status: |_| "unknown",
         login_status: |cli| {
