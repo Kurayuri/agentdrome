@@ -123,15 +123,16 @@ def digest(file):
     return h.hexdigest()
 
 
-def bundle_guides(folder):
+def bundle_guides(folder, *, source_tree=False):
     """Keep the package independent of the checkout and exclude development state."""
     files = [ROOT / "plugins/pricing/data/NOTICE", ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
     files.append(ROOT / "plugins/routing/SIMULATION.md")
     desktop = ROOT / "apps/desktop"
     files.append(desktop / "agentdrome-desktop")
     files.extend(desktop.glob("*.py"))
-    for section in ["docs/framework", "docs/adr"]:
+    for section in ["docs/framework", "docs/adr", "docs/v0.3"]:
         files.extend((ROOT / section).glob("*.md"))
+    files.extend((ROOT / "docs/v0.3").glob("*.json"))
     files.extend(ROOT / "examples" / name for name in [
         "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
         "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
@@ -143,12 +144,20 @@ def bundle_guides(folder):
     for file in files:
         dest = folder / file.relative_to(ROOT)
         dest.parent.mkdir(exist_ok=True, parents=True)
-        shutil.copy2(file, dest)
+        if not source_tree and file.parent == ROOT / "docs/v0.3" and file.suffix == ".md":
+            # Keep references to regression tests and implementation files
+            # readable without shipping a second source tree in the binary.
+            text = re.sub(r"\[([^\]]+)\]\(\.\./\.\./((?:apps|tests|scripts)/[^)]+)\)",
+                          r"\1（源码 `\2`）", file.read_text())
+            dest.write_text(text)
+        else:
+            shutil.copy2(file, dest)
     (folder / "README.md").write_text(
         "# Agentdrome · Linux\n\n"
         "在本目录执行 `sha256sum --check --quiet SHA256SUMS`。核对通过后，"
-        "执行 `./agentdrome serve`，另开终端在本目录运行 `./agentdrome ui`。"
-        "使用输出的私有链接打开控制台。首次使用建议先看[快速开始](docs/framework/quickstart.md)。\n\n"
+        "按[控制台操作手册](docs/v0.3/console.md)选择设备角色并启动服务。"
+        "在本机浏览器打开 `http://localhost:7840/`，使用私有目录中的一次性引导码登记管理员。\n\n"
+        "- [配对与委托](docs/v0.3/pairing.md) · [用户服务](docs/v0.3/services.md) · [分批升级](docs/v0.3/updates.md)\n"
         "- [升级与恢复](docs/framework/upgrade-0.2.md) · [采集器切换与补传](plugins/sync/README.md)\n"
         "- [账号托管与转发](docs/framework/custody.md) · [控制台](apps/web/README.md)\n"
         "- [桌面与托盘](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
@@ -158,6 +167,11 @@ def bundle_guides(folder):
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
         "[工程验收](docs/framework/verification.md)\n"
     )
+    if not source_tree:
+        check_guides(folder)
+
+
+def check_guides(folder):
     for guide in folder.rglob("*.md"):
         for link in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
             if link.startswith(("https://", "http://", "#")):
@@ -201,7 +215,7 @@ def source(project):
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         folder = Path(temporary) / f"agentdrome-{version(project)}-source"
         folder.mkdir()
-        bundle_guides(folder)
+        bundle_guides(folder, source_tree=True)
         files = [ROOT / f for f in (
             "Cargo.lock", "Cargo.toml", "scripts/framework", "scripts/check-native-example",
             "scripts/check-platforms", "plugins/pricing/data/seed.json",
@@ -220,6 +234,9 @@ def source(project):
                              if p.suffix in {".rs", ".sql", ".py", ".json"})
         files.extend((ROOT / "tests/framework").glob("*.py"))
         files.extend((ROOT / "tests/framework/stress").glob("*.py"))
+        files.extend(p for p in (ROOT / "tests/framework/v03").glob("*") if p.suffix in {".py", ".json"})
+        files.extend(ROOT / "scripts/v03" / name for name in ("baseline", "acceptance"))
+        files.append(WEB / "test/v03/acceptance/README.md")
         files.extend(WEB / name for name in (
             ".gitattributes", ".gitignore", "package.json", "package-lock.json", "index.html",
             "tsconfig.json", "vite.config.ts", "public/mark.svg",
@@ -236,6 +253,7 @@ def source(project):
         for doc, marker in [("README.md", "## Legacy agentctl"), ("README.zh-CN.md", "## 旧版 agentctl")]:
             (folder / doc).write_text((ROOT / doc).read_text().split(marker, 1)[0].rstrip() + "\n")
         (folder / ".gitignore").write_text("/target/\n/dist/\n__pycache__/\n*.pyc\n.agentdrome/\n")
+        check_guides(folder)
         run(*PY, "scripts/framework", "architecture", cwd=folder)
         tar = folder.parent / (folder.name + ".tar.gz")
         archive(folder, tar)

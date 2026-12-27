@@ -1,16 +1,16 @@
 # Linux Web 控制台操作手册
 
-适用于当前源码的 Linux x86_64 构建。单机在自己的网页管理。多机部署在每台设备完成首次登记和授权，之后从中心网页选择目标。下文用中心、甲、乙三台机器举例。
+适用于含管理中心的 Linux x86_64 构建。单机在自己的网页管理。多机部署在每台设备完成首次登记和授权，之后从中心网页选择目标。下文用中心、甲、乙三台机器举例。
 
 ## 首次部署与登录
 
-1. 在每台机器用运行服务的普通用户准备程序、随附插件、网页和各自独立的私有数据目录。源码构建可按[构建说明](../../README.zh-CN.md)在仓库根目录运行 `./scripts/framework build`。下列命令仅供**新装**，每台选一行。将示例 IP 换成中心实际监听、两台节点能访问的地址。
+1. 在每台机器用运行服务的普通用户准备程序、随附插件、网页和各自独立的私有数据目录。已解压发行包时，在[安装说明](../../README.md)所在目录执行下列命令。若从源码构建，先在仓库根目录运行 `./scripts/framework build`，再将下文的 `./agentdrome` 改成 `./target/debug/agentdrome`，`$PWD/web` 改成 `$PWD/apps/web/dist`。下列命令仅供**新装**，每台选一行。将示例 IP 换成中心实际监听、两台节点能访问的地址。
 
    ```sh
-   ./target/debug/agentdrome serve --supervise --role hub --name 中心 --peer-listen 192.168.1.10:7841 --web-dir "$PWD/apps/web/dist"
-   ./target/debug/agentdrome serve --supervise --role node --name 甲 --web-dir "$PWD/apps/web/dist"
-   ./target/debug/agentdrome serve --supervise --role node --name 乙 --web-dir "$PWD/apps/web/dist"
-   ./target/debug/agentdrome serve --supervise --role standalone --name 单机 --web-dir "$PWD/apps/web/dist"
+   ./agentdrome serve --supervise --role hub --name 中心 --peer-listen 192.168.1.10:7841 --web-dir "$PWD/web"
+   ./agentdrome serve --supervise --role node --name 甲 --web-dir "$PWD/web"
+   ./agentdrome serve --supervise --role node --name 乙 --web-dir "$PWD/web"
+   ./agentdrome serve --supervise --role standalone --name 单机 --web-dir "$PWD/web"
    ```
 
    对等端口需要 TCP 直通，与网页端口分开。公网入口或映射地址与监听地址不同时，按[配对说明](pairing.md)设置 `AGENTDROME_PEER_ENDPOINT`。若要从网页切换版本，初装就要按[签名目录要求](updates.md)提供 `AGENTDROME_RELEASES` 和可信公钥 `AGENTDROME_RELEASE_KEY`，改用目录内的宿主、插件及网页。普通源码构建没有签名升级来源。
@@ -36,7 +36,8 @@
 | 定时采集和提醒 | [采集计划](automation.md)分别设置本地读取、联网查询与间隔，核对生效值。在「检测与通知」开启所需提醒。允许模型探测可能产生费用。 |
 | 查账和改价 | 在[账本与投递](ledger.md)查来源、队列和隔离项。来源筛选不会切换执行机器。[价格与重计价](pricing.md)修改费率后，历史补价需另行确认。 |
 | 登录并运行 Codex | 在目标安装兼容的真实官方客户端。在[官方登录](login.md)登记账号，选「设备码登录」，在官方页授权，返回「核实并选择账号」。到[受管实例](instances.md)选账号和工作目录，创建后单独启动，核对 PID 和输出。 |
-| 维护开发环境 | [账号与分配](catalog.md)查看分配，「原生客户端」检查共享配置。[供应商与代理](providers.md)登记 API 账号。「项目配置」发布前核对影响范围。[会话与迁移](sessions.md)先申请限时阅读，迁移和续跑分别确认。 |
+| 管理账号和分配 | [账号与分配](catalog.md)维护所选设备的目录。切到中心本机才能看到「中心分配」，可选的「委托演练」只处理模拟账号。 |
+| 维护开发环境 | 「原生客户端」检查共享配置。[供应商与代理](providers.md)登记 API 账号。「项目配置」发布前核对影响范围。[会话与迁移](sessions.md)先申请限时阅读，迁移和续跑分别确认。 |
 
 第三方要求本机交互时，在目标的官方客户端完成，再回页面核实。Antigravity 能否回读取决于客户端版本。无法证明账号和工作区时，不能据此绑定或切换。
 
