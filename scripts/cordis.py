@@ -26,6 +26,8 @@ PACKAGES = {
 # inventory itself, then check every entry and reject extras before staging.
 PREVIOUS_LAYOUTS = frozenset({
     "13f315e85762fb1623bc98e592f4153db315e41f94ed43bb448400e41c81c2e7",  # C02
+    "551279224f5844dda71bc738c4dc3357bc3a33b0903f67f6dfff4b445178dd5c",  # C01, revised
+    "c85963c4c0e90f54dfa8dcc5a1e7042221b00ac9c3c4d99821b99552a69da744",  # C01
     "f685da57fab02a1429cb721d57b676af53df111c9a91d2c162c0cb7a45d58483",  # J01
 })
 
