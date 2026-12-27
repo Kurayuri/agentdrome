@@ -19,6 +19,8 @@ GitHub Actions 的 `Windows and macOS native builds` 在 `ci/agentdrome-native` 
 4. 运行两个打包格式的失败保护测试。再用 `scripts/check-platforms diagnostics --target <目标> --output-dir dist/native --smoke` 单独构建 release 诊断程序。脚本从归档回读程序，在当前系统验证目录选择、只读检查和节点命令限制。未通过不上传诊断包。
 5. 通过 `scripts/check-platforms package` 一次链接工作区默认的 release 二进制目标，逐个核对文件格式和目标架构。先用整套程序和插件运行平台测试，再打包包含默认实例适配器的节点。节点包的解压副本未通过实际运行检查时，不上传该节点包。CI 关闭跨模块链接优化以减少重复链接的构建开销。
 
+解包验收还会把经过校验的发行包复制到临时用户目录，使用随包脚本预览安装，检查版本或清单、程序路径、数据目录和节点状态。Windows 需要 PowerShell 7 和系统 ScheduledTasks 模块，测试使用真实 NTFS 权限并查询临时节点对应的任务。macOS 使用临时主目录和真实文件权限，模拟 launchctl 报告任务尚未装入。两者均不会注册服务或更改登录项。
+
 两台运行器互不阻塞。一个平台的通过结果只覆盖该平台的测试。临时节点会实际断开、重启和补传。登录、额度使用模拟客户端，服务升级使用模拟管理器，真实账号和开机登录项仍需在目标系统上分别确认。本机复现步骤见[平台诊断](platforms.md)。在 macOS 选择祖先目录没有组写或其他用户写权限的独立临时目录，避免 `/tmp` 等共享位置影响目录检查。
 
 ## 从完整源码打包节点

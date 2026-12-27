@@ -1,6 +1,7 @@
 """Native host, local web bundle, offline ledger and paired delivery with synthetic data."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -37,6 +38,16 @@ class NativeNode(unittest.TestCase):
         self.assertEqual(node.json("platform")["host"], "enabled")
         self.assertEqual(node.json("status")["node"]["id"], node.id)
         return node
+
+    @unittest.skipUnless(sys.platform in ("win32", "darwin"), "service belongs to the native release")
+    def test_user_service_preview_keeps_the_stopped_node_unchanged(self):
+        if sys.platform == "win32":
+            from windows_service_preview import check_windows_service as check_service
+        else:
+            from macos_service_preview import check_macos_service as check_service
+        node = self.create("standalone")
+        check_service(self, BIN, node)
+        self.assertEqual(node.json("status")["node"]["id"], node.id)
 
     def test_web_and_ledger_survive_local_restart(self):
         host = self.create("standalone")
@@ -212,4 +223,7 @@ class NativeNode(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Match the macOS setup guide when the test node creates its state and lock.
+    if os.name == "posix":
+        os.umask(0o077)
     unittest.main()

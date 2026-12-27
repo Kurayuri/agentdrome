@@ -65,6 +65,7 @@ cargo fetch --locked
 | [匿名拓扑图](../../examples/topology-view/README.md)的用户同意、刷新时限、沙箱、移动布局和撤权 | `apps/web/test/custom-topology.test.tsx`、`custom-topology-browser.mjs`，随浏览器验收单独运行 |
 | 本机登录核实、授权失效与短期委托演练 | `login_verification.py`、`quota_targets.py`、`delegation.py`、`apps/web/test/login-review-browser.mjs`、`delegation-browser.mjs`。委托只使用虚构提供方 |
 | [原生发布包](native-builds.md)的解包启动、模拟 CLI、双节点离线补传与重启 | `tests/ci/test_native_node.py`、`native_clients.py`、`test_diagnostic_cli.py`、`test_native_package.py` 和 `test_node_package.py` |
+| 用解压包和已初始化的临时节点预览用户服务，复核清单和预演前后的状态 | `tests/ci/windows_service_preview.py` 查询临时节点的任务，`tests/ci/macos_service_preview.py` 模拟未装入的 LaunchAgent，两端均不执行安装 |
 | Windows 托盘、macOS 菜单栏、用户服务安装与回退规则 | `desktop_windows.py`、`macos/desktop.py`、`tests/windows-service.ps1`、`macos/service.py`，不安装真实登录项、不向真实用户发通知 |
 | 无客户端第三方来源、断网补传、丢确认、原中心指纹和多节点隔离 | `pair_review.py`、`discovery.py`、`queue_transfer.py`、`network.py`、`gateway_measurements.py` |
 | 只安装一个外部用量来源，授权私有查询、周期入账、撤权并停用，核对原账号及历史不变 | `source_permissions.py`。使用合成插件，在另一来源经过下一次调度后检查没有新增回调 |
