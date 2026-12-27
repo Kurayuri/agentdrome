@@ -98,8 +98,10 @@ def integration(binary, web, browser, examples=ROOT / "examples"):
     run(*PY, examples / "alternate-telemetry/test_roundtrip.py", "-v",
         TELEMETRY_BIN=str(binary.with_name("agentdrome-telemetry")))
     if browser:
-        run(NPM, "run", "test:browser", cwd=WEB, AGENTDROME_TEST_BIN=str(binary),
-            AGENTDROME_TEST_WEB=str(web), AGENTDROME_TEST_EXAMPLES=str(examples))
+        environment = dict(AGENTDROME_TEST_BIN=str(binary), AGENTDROME_TEST_WEB=str(web),
+                           AGENTDROME_TEST_EXAMPLES=str(examples))
+        run(NPM, "run", "test:browser", cwd=WEB, **environment)
+        run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
 
 
 def test(project, browser):
@@ -131,6 +133,7 @@ def bundle_guides(folder):
     files.extend(ROOT / "examples" / name for name in [
         "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
         "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
+        "topology-view/README.md", "topology-view/plugin.py",
         "alternate-telemetry/README.md", "alternate-telemetry/test_roundtrip.py",
         "minimal/README.md", "minimal/python.py", "minimal/compatibility.json",
         "minimal/prepare.py", "minimal/verify.py", "minimal/rust/Cargo.toml", "minimal/rust/src/main.rs",
@@ -146,7 +149,8 @@ def bundle_guides(folder):
         "使用输出的私有链接打开控制台。首次使用建议先看[快速开始](docs/framework/quickstart.md)。\n\n"
         "- [升级与恢复](docs/framework/upgrade-0.2.md) · [采集器切换与补传](plugins/sync/README.md)\n"
         "- [账号托管与转发](docs/framework/custody.md) · [控制台](apps/web/README.md)\n"
-        "- [Windows 与 macOS 小窗、Linux 托盘和通知](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
+        "- [桌面与托盘](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
+        "- [导航分组与插件入口](docs/framework/navigation.md) · [隔离拓扑图](examples/topology-view/README.md)\n"
         "- [原生适配契约](docs/framework/native-adapters.md) · [平台诊断](docs/framework/platforms.md)\n"
         "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
@@ -199,7 +203,12 @@ def source(project):
         files = [ROOT / f for f in (
             "Cargo.lock", "Cargo.toml", "scripts/framework", "scripts/check-native-example",
             "scripts/check-platforms", "plugins/pricing/data/seed.json",
+            ".github/workflows/native.yml", "scripts/native_package.py", "scripts/macos-service",
+            "scripts/windows-service.ps1", "tests/windows-service.ps1",
         )]
+        files.extend((ROOT / "scripts/windows").glob("*.ps1"))
+        files.extend((ROOT / "tests/ci").glob("*.py"))
+        files.extend((ROOT / "tests/framework/macos").glob("*.py"))
         files.extend((ROOT / "crates/agent-adapter/examples").rglob("*.rs"))
         for pkg in project["packages"]:
             manifest = Path(pkg["manifest_path"])
