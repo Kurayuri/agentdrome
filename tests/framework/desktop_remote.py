@@ -173,8 +173,25 @@ class ReadOnlySummary(unittest.TestCase):
                 client.close()
         self.snapshot.assert_not_called()
         self.assertEqual(read(self.url, self.code).scope, "ledger")
-        self.assertEqual(read(self.url, self.code).status, "unavailable")
+        self.assertEqual(read(self.url, self.code).status, "rate_limited")
         self.snapshot.assert_called_once()
+
+    def test_busy_bridge_is_distinct_from_outage_and_only_blocks_readers_temporarily(self):
+        start = remote_source(self.url, self.code)
+        self.server.next_read = time.monotonic() + 30
+        limited = Report("rate_limited", 0)
+        self.assertEqual(wait(start()), limited)
+        self.snapshot.assert_not_called()
+        self.server.next_read = 0
+        self.assertEqual(wait(start()).status, "online")
+        self.snapshot.assert_called_once()
+        with patch("desktop_remote.connection") as connect:
+            connect.return_value.getresponse.return_value.status = 503
+            self.assertEqual(read(self.url, self.code), Report("unavailable", 0))
+        now = int(time.time())
+        for code, shared in [(None, True), (1, False), (0, True)]:
+            self.assertEqual(decode(encode(limited), code, now, shared=shared).status, "invalid")
+        self.assertEqual(decode(encode(replace(limited, checked_at=now)), 1, now, shared=True).status, "invalid")
 
     def test_denied_or_revoked_during_refresh_withholds_output(self):
         self.assertEqual(read(self.url, "ads1_" + "A" * 43).status, "expired")

@@ -11,11 +11,10 @@ import time
 from desktop_api import Expired, INVALID, UNAVAILABLE, local_snapshot, refresh
 from desktop_model import require
 from desktop_remote import ROUTE, SCHEME
-from desktop_wire import MAX_GRANT, SharedReport, encode
+from desktop_wire import MAX_GRANT, MIN_PERIOD, SharedReport, encode
 
 HEADER_LIMIT = 8192
 HEADER_SECONDS = 2
-MIN_PERIOD = 2
 
 
 class Request(socketserver.BaseRequestHandler):

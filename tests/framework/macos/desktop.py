@@ -206,7 +206,10 @@ class Adapter(unittest.TestCase):
 
     def test_only_generic_alerts_under_a_clean_environment_once_until_recovery(self):
         status = self.attach(local=True, notify=True)
-        for state in ("offline", "timeout", "checking", "invalid", "stale", "expired", "partial", "expired"):
+        status.update(Report("online", 0))
+        status.update(Report("rate_limited", 0))
+        self.spawn.assert_not_called()
+        for state in ("offline", "rate_limited", "timeout", "checking", "invalid", "stale", "expired", "partial", "expired"):
             status.update(SimpleNamespace(status=state, usage=PRIVATE, address=PRIVATE))
         self.assertEqual(self.spawn.call_count, 3)
         messages = ["offline", "expired", "expired"]

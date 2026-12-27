@@ -43,7 +43,7 @@ class Tray:
             raise
 
     def update(self, report):
-        if self.closed:
+        if self.closed or report.status == "rate_limited":
             return
         if self.ready and self.notify and self.connected and not report.connected:
             self.shell.disconnected()
