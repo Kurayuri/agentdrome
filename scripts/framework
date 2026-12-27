@@ -18,13 +18,17 @@ PY = [sys.executable, "-B"]
 DISTRIBUTION = runpy.run_path(str(ROOT / "scripts/distribution.py"))
 CORDIS = runpy.run_path(str(ROOT / "scripts/cordis.py"))
 digest = DISTRIBUTION["digest"]
+# ADR 0005. This is the complete set of product libraries reviewed for
+# direct linkage, including their permitted production dependencies.
+PURE_DEPS = {"agentdrome-plugin-sdk", "agentdrome-metrics", "anyhow", "serde", "serde_json"}
+BUILTINS = {"routing": PURE_DEPS | {"sha2", "uuid"}, "checks": PURE_DEPS}
 DEPENDENCIES = {
     "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
     "plugin-sdk": {"contracts"}, "core": {"contracts"}, "transport": {"contracts"},
     "agent-adapter": {"plugin-sdk", "metrics", "platform", "native-spec"},
     # The host validates the shared usage, quota and decimal wire formats
     # before showing a review. Core remains independent of those formats.
-    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec", "metrics"},
+    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec", "metrics", *BUILTINS},
 }
 PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics", "native-spec"}
 NPM = "npm.cmd" if os.name == "nt" else "npm"
@@ -55,6 +59,11 @@ def architecture(project):
                   if d["name"] in names}
         if direct - allowed:
             raise SystemExit(f"Forbidden workspace dependency in {path}: {sorted(direct - allowed)}")
+        if name in BUILTINS:
+            dependencies = {d["name"] for d in package["dependencies"] if d["kind"] != "dev"}
+            if (path != Path("plugins") / name / "Cargo.toml" or dependencies - BUILTINS[name]
+                    or not any("lib" in t["kind"] for t in package["targets"])):
+                raise SystemExit(f"Unaudited builtin source or dependency in {path}")
         if plugin and ("plugin-sdk" not in direct or not any("bin" in t["kind"] for t in package["targets"])):
             raise SystemExit(f"{path} must produce an independent SDK executable")
         if name in {"contracts", "core", "plugin-sdk", "transport"}:

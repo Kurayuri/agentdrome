@@ -154,6 +154,7 @@ impl Executor<'_> {
         let resolved = self.resolved(plugin, call, cap);
         let environment = self.grants.environment(plugin.id());
         let verified = self.registry.verified(plugin)?;
+        verified.check(&cap.id)?;
         context.check(self.registry)?;
         let key = ServiceKey::for_call(call, plugin.id(), cap.version);
         let _activity = self.lifecycle.enter(key, context.generation);

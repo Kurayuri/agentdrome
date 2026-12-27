@@ -1,7 +1,7 @@
 //! An explicit local diagnostic reads pinned files and registry metadata.
 //! It never executes a program, changes grants or probes external services.
 use super::{Plugin, Registry};
-use agentdrome_contracts::{BindingScope, Invoke};
+use agentdrome_contracts::{BindingScope, ExecutionKind, Invoke};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -44,6 +44,15 @@ impl Registry {
             } else if let Some(error) = info.error {
                 issues.push(json!({"plugin":id,"code":"incomplete_group","detail":error,
                     "repair":"使用支持完整能力组及其作用范围的实现"}));
+            }
+            if info.execution == Some(ExecutionKind::Builtin) && info.status == "ready" {
+                for capability in &m.capabilities {
+                    if self.verify_service(p, &capability.id).is_err() {
+                        issues.push(json!({"plugin":id,"code":"builtin_failed",
+                            "capability":capability.id,"source":p.source,"execution":info.execution,
+                            "repair":"核查内置实现的故障，修复后停用再启用该插件"}));
+                    }
+                }
             }
             if !info.missing_grants.is_empty() {
                 issues.push(json!({"plugin":id,"code":"missing_grants","capabilities":info.missing_grants,

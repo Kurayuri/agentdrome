@@ -1,5 +1,5 @@
 //! Changes to the registry are persisted before they become visible to a caller.
-use super::{Plugin, Registry, Settings, bad, release::Candidate};
+use super::{Plugin, Program, Registry, Settings, bad, release::Candidate};
 use crate::{Store, policy::Scope};
 use agentdrome_contracts::*;
 use serde_json::{Value, json};
@@ -246,7 +246,16 @@ impl Registry {
             self.check_binding(member)?;
         }
         let chosen = self.plugin(&b.plugin)?;
-        self.verify_executable(chosen)?;
+        // A native executable has one file identity. Linked capabilities
+        // can fail independently, including siblings in a binding group.
+        match chosen.program {
+            Program::ProcessV1 { .. } => self.verify_executable(chosen)?,
+            Program::Builtin(_) => {
+                for member in &family {
+                    self.verify_service(chosen, &member.capability)?;
+                }
+            }
+        }
         let missing = self.missing_grants(chosen);
         let scope = self.group(&b.capability).map_or(Scope::Target, |g| g.scope);
         // Older versions allowed per-target bindings for catalogs.
@@ -313,6 +322,7 @@ impl Registry {
             return Err(Fault::new("conflict", "Registry changed. Preview again."));
         }
         draft.generation = self.publish_config(store, &draft.config)?;
+        draft.reset_reenabled(&self.config);
         *self = draft;
         Ok(())
     }

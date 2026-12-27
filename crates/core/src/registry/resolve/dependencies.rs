@@ -2,7 +2,7 @@
 //! Optional callbacks still resolve and authorize at their point of use.
 use super::{Plugin, Registry, Service};
 use crate::{Grants, registry::Lease};
-use agentdrome_contracts::{Call, Capability, Effect, Invoke, Visibility};
+use agentdrome_contracts::{Call, Capability, Effect, ExecutionKind, Invoke, Visibility};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -168,13 +168,18 @@ impl Registry {
             if checked.contains(&key) {
                 continue;
             }
-            if verified.insert(id) {
-                if let Some(lease) = lease {
-                    lease.include(id).map_err(|_| fail("forbidden", Some(id)))?;
-                }
-                if self.verify_executable(service.provider).is_err() {
-                    return Err(fail("missing", Some(id)));
-                }
+            let first = verified.insert(id);
+            if first && let Some(lease) = lease {
+                lease.include(id).map_err(|_| fail("forbidden", Some(id)))?;
+            }
+            // A native file is identical for every capability. A linked
+            // handler can be disabled for just one capability.
+            if (first || service.provider.info.execution == Some(ExecutionKind::Builtin))
+                && self
+                    .verify_service(service.provider, &service.capability.id)
+                    .is_err()
+            {
+                return Err(fail("missing", Some(id)));
             }
             path.insert(key);
             stack.push(child);

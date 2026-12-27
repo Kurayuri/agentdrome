@@ -5,7 +5,7 @@ mod programs;
 mod tests;
 pub use programs::WebCandidate;
 
-use super::{Registry, bad};
+use super::{Program, Registry, bad};
 use crate::{Core, policy::Scope};
 use agentdrome_contracts::{Binding, Fault, Invoke, Outcome, valid_id};
 use serde_json::{Value, json};
@@ -206,7 +206,10 @@ impl Core {
         {
             return Err(changed());
         }
-        let exe = selected.program.exe.clone();
+        let Program::ProcessV1 { exe, .. } = &selected.program else {
+            return Err(changed());
+        };
+        let exe = exe.clone();
         let expected = expected.to_owned();
         let verify = move || {
             if !std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file())

@@ -26,6 +26,8 @@ impl Slot {
             } else {
                 format!("插件 {id} 保留了同名外部插件的数据。请停服并手动归档 data/{id} 后重启。")
             }))
+        } else if self.program.kind() == ExecutionKind::Builtin {
+            self.program.verify(self.source)
         } else {
             let program = self.program.clone();
             tokio::task::spawn_blocking(move || program.verify(self.source))
@@ -138,12 +140,16 @@ impl Registry {
                     .flatten()
                     .cloned()
                     .collect(),
-                PluginSource::Distribution if error.is_none() => policy
-                    .calls
-                    .iter()
-                    .filter(|(caller, _)| caller == &id)
-                    .map(|(_, cap)| cap.clone())
-                    .collect(),
+                PluginSource::Distribution
+                    if error.is_none() && program.kind() == ExecutionKind::ProcessV1 =>
+                {
+                    policy
+                        .calls
+                        .iter()
+                        .filter(|(caller, _)| caller == &id)
+                        .map(|(_, cap)| cap.clone())
+                        .collect()
+                }
                 PluginSource::Distribution => Vec::new(),
             };
             let info = PluginInfo {
@@ -152,7 +158,7 @@ impl Registry {
                 missing_grants: vec![],
                 builtin: source == PluginSource::Distribution,
                 source: Some(source),
-                execution: Some(ExecutionKind::ProcessV1),
+                execution: Some(program.kind()),
                 enabled,
                 status: status.into(),
                 error,

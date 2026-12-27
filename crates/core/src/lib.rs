@@ -2,6 +2,7 @@
 //! and pinned plugin selection are shared by all frontends and transports.
 mod backend;
 mod binding;
+mod builtin;
 #[cfg(target_os = "linux")]
 mod cordis;
 mod execute;
@@ -18,6 +19,7 @@ pub use transfer::{Transfer, TransferChecks};
 
 pub use agentdrome_contracts::PluginSource;
 use agentdrome_contracts::*;
+pub use builtin::Handler as BuiltinHandler;
 #[cfg(target_os = "linux")]
 pub use cordis::{CordisPlugin, CordisScope, CordisService, CordisSupervisor};
 use execute::Executor;

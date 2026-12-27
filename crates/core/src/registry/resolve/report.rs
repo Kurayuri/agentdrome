@@ -64,7 +64,7 @@ impl Registry {
         let mut dependencies = Value::Null;
         let mut availability = Availability::Failed;
         let result = route.and_then(|s| {
-            self.verify_executable(s.provider)?;
+            self.verify_service(s.provider, &s.capability.id)?;
             let target = Target {
                 node,
                 app: &req.app,

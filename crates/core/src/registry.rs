@@ -184,7 +184,7 @@ impl Plugin {
         Self {
             info,
             source: PluginSource::Installed,
-            program: Program { exe, sha256 },
+            program: Program::ProcessV1 { exe, sha256 },
         }
     }
 
@@ -203,7 +203,7 @@ impl Plugin {
                 grants: vec![],
                 missing_grants: vec![],
             },
-            program: Program {
+            program: Program::ProcessV1 {
                 exe: Default::default(),
                 sha256: String::new(),
             },
@@ -520,8 +520,21 @@ impl Registry {
     }
     fn persist(&mut self, store: &Store, settings: Settings) -> Outcome<()> {
         self.generation = self.publish_config(store, &settings)?;
-        self.config = settings;
+        let previous = std::mem::replace(&mut self.config, settings);
+        self.reset_reenabled(&previous);
         Ok(())
+    }
+
+    // A preview, failed persistence or unrelated registry change must never
+    // clear a capability fault. Only the new generation gets fresh state.
+    fn reset_reenabled(&mut self, previous: &Settings) {
+        for id in previous.disabled.difference(&self.config.disabled) {
+            if let Some(plugin) = self.plugins.get_mut(id)
+                && let Program::Builtin(code) = &mut plugin.program
+            {
+                *code = code.reenabled();
+            }
+        }
     }
     pub(crate) fn host_only(&self, id: &str) -> bool {
         self.direct.contains(id) || self.serialized.contains(id) || self.scoped.contains(id)
@@ -554,9 +567,12 @@ impl Registry {
     }
     pub(crate) fn verified(&self, p: &Plugin) -> Outcome<Verified> {
         if self.name_conflict(p.id()).is_some()
-            || match p.source {
-                PluginSource::Distribution => self.config.installed.contains_key(p.id()),
-                PluginSource::Installed => self.installed_digest(p.id()) != Some(&p.program.sha256),
+            || match (p.source, &p.program) {
+                (PluginSource::Distribution, _) => self.config.installed.contains_key(p.id()),
+                (PluginSource::Installed, Program::ProcessV1 { sha256, .. }) => {
+                    self.installed_digest(p.id()) != Some(sha256)
+                }
+                (PluginSource::Installed, Program::Builtin(_)) => true,
             }
         {
             return Err(Fault::new(
@@ -569,6 +585,11 @@ impl Registry {
 
     pub fn verify_executable(&self, p: &Plugin) -> Outcome<()> {
         self.verified(p).map(drop)
+    }
+
+    pub(crate) fn verify_service(&self, plugin: &Plugin, capability: &str) -> Outcome<()> {
+        plugin.capability(capability)?;
+        self.verified(plugin)?.check(capability)
     }
 
     pub fn owns_group(&self, source: &str, group: &[&str]) -> bool {

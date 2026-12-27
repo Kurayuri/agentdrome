@@ -236,6 +236,7 @@ pub enum PluginSource {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionKind {
     ProcessV1,
+    Builtin,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

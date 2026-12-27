@@ -1,6 +1,197 @@
 use super::*;
 use serde_json::json;
 
+mod builtins {
+    use super::*;
+    use crate::{Core, Origin};
+    use serde_json::Value;
+
+    fn manifest() -> Manifest {
+        Manifest::new("linked", "Linked", "")
+            .app("demo")
+            .instance("default")
+            .capability(
+                Capability::new("probe.read", "Read", Effect::Read)
+                    .visibility(Visibility::Local)
+                    .input(json!({"type":"object","required":["action"]}))
+                    .output(json!({"type":"object","required":["node"]})),
+            )
+            .capability(
+                Capability::new("probe.internal", "Private", Effect::Read)
+                    .visibility(Visibility::Private),
+            )
+    }
+
+    fn compute(call: &Call) -> Outcome<Value> {
+        match call.input["action"].as_str() {
+            Some("panic") => panic!("internal fixture detail"),
+            Some("wrong") => Ok(Value::Null),
+            _ => Ok(json!({"node":call.node,"phase":call.phase,"instance":call.instance})),
+        }
+    }
+
+    fn release() -> Vec<Bundled> {
+        vec![Bundled::builtin(manifest(), compute).unwrap()]
+    }
+
+    fn request(action: &str) -> Invoke {
+        Invoke::new("probe.read", json!({"action":action})).app("demo")
+    }
+
+    #[test]
+    fn only_a_linked_independent_query_can_obtain_a_builtin_backend() {
+        for invalid in [
+            manifest().permission("filesystem"),
+            manifest().requires("other.read"),
+            manifest().capability(Capability::new("extra", "Write", Effect::Write)),
+            manifest().capability(Capability::new("extra", "Refresh", Effect::Refresh)),
+            manifest().capability(Capability::new("probe.read", "Duplicate", Effect::Read)),
+        ] {
+            assert!(Bundled::builtin(invalid, compute).is_err());
+        }
+        let program = release().pop().unwrap().program;
+        assert!(program.verify(PluginSource::Installed).is_err());
+        assert!(matches!(
+            program.verify(PluginSource::Distribution),
+            Ok(Verified::Builtin(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn core_enforces_scope_visibility_schema_and_audits_builtin_management()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("state");
+        let store = Store::open(&home)?;
+        let node = store.identity(None, Some("fixture"))?;
+        let host = Core::open(store, node, release(), Grants::default()).await?;
+        let info = host.snapshot(vec![]).await.plugins.pop().unwrap();
+        assert_eq!(info.source, Some(PluginSource::Distribution));
+        assert_eq!(info.execution, Some(ExecutionKind::Builtin));
+        assert!(info.builtin && info.enabled && info.grants.is_empty());
+        let mut wrong = request("panic");
+        wrong.instance = "elsewhere".into();
+        let mut mismatch = request("panic");
+        mismatch.expected_plugin = Some("another".into());
+        for denied in [wrong, mismatch, request("panic").app("other")] {
+            assert!(host.invoke(denied, Origin::Local).await.is_err());
+        }
+        let private = Invoke::new("probe.internal", json!({})).app("demo");
+        for (req, from) in [
+            (request("panic"), Origin::Remote),
+            (private.clone(), Origin::Cli),
+        ] {
+            assert_eq!(
+                host.invoke(req, from).await.err().unwrap().code,
+                "forbidden"
+            );
+        }
+        host.builtin_query(&private, "linked", host.generation().await)
+            .await?;
+        let bad = Invoke::new("probe.read", json!({})).app("demo");
+        assert_eq!(
+            host.invoke(bad, Origin::Local).await.err().unwrap().code,
+            "invalid_request"
+        );
+        assert_eq!(
+            host.invoke(request("wrong"), Origin::Local)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "plugin_protocol"
+        );
+        let value = host.invoke(request("normal"), Origin::Local).await?.result;
+        assert_eq!(
+            value,
+            json!({"node":host.node.id,"phase":"query","instance":"default"})
+        );
+        assert!(!home.join("data/linked").exists());
+        assert!(host.store.audit()?.is_empty());
+
+        let change = Invoke::new("plugin.disable", json!({"id":"linked"}));
+        assert!(host.invoke(change.clone(), Origin::Remote).await.is_err());
+        let preview = host
+            .invoke(change, Origin::Cli)
+            .await?
+            .operation_id
+            .unwrap();
+        assert!(host.confirm(&preview, Origin::Local).await.is_err());
+        host.confirm(&preview, Origin::Cli).await?;
+        assert!(host.invoke(request("normal"), Origin::Cli).await.is_err());
+        let audit = host.store.audit()?;
+        assert_eq!(
+            audit
+                .iter()
+                .map(|row| row.status.as_str())
+                .collect::<Vec<_>>(),
+            ["ok", "started", "preview"]
+        );
+        assert!(audit[0].operation.is_some());
+        assert!(audit.iter().all(|row| row.operation == audit[0].operation
+            && row.capability == "plugin.disable"
+            && row.plugin == "host"
+            && row.message.is_empty()));
+        drop(host);
+        let store = Store::open(&home)?;
+        let restored = Registry::load(&store, release(), &Grants::default()).await?;
+        assert_eq!(restored.plugin("linked")?.info.status, "disabled");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn faults_survive_repeated_enable_and_draft_previews_but_not_reactivation()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(&temp.path().join("state"))?;
+        let node = store.identity(None, Some("fixture"))?;
+        let host = Core::open(store, node, release(), Grants::default()).await?;
+        let error = host
+            .invoke(request("panic"), Origin::Local)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "plugin_unavailable");
+        assert!(!error.message.contains("internal fixture detail"));
+        let check = |r: &Registry| r.verify_service(r.plugin("linked")?, "probe.read");
+        let old = host.registry.pin().await;
+        old.verify_service(old.plugin("linked")?, "probe.internal")?;
+        let mut registry = host.registry.write().await;
+        let enable = Invoke::new("plugin.enable", json!({"id":"linked"}));
+        let disable = Invoke::new("plugin.disable", json!({"id":"linked"}));
+        let bind = Invoke::new(
+            "plugin.bind",
+            json!(binding("probe.read", "linked", "demo")),
+        );
+        assert_eq!(
+            registry.manage(&host.store, &bind, false).unwrap_err().code,
+            "plugin_unavailable",
+        );
+        registry.manage(&host.store, &enable, true)?;
+        assert!(check(&registry).is_err());
+        registry.manage(&host.store, &disable, true)?;
+        registry.manage(&host.store, &enable, false)?;
+        assert!(check(&registry).is_err());
+        let mut draft = registry.clone();
+        draft.config.disabled.remove("linked");
+        let plugin = draft.plugins.get_mut("linked").unwrap();
+        plugin.info.enabled = true;
+        plugin.info.status = "ready".into();
+        registry.publish_binding(&host.store, draft)?;
+        check(&registry)?;
+        drop(registry);
+        host.invoke(request("normal"), Origin::Local).await?;
+        assert!(host.invoke(request("panic"), Origin::Local).await.is_err());
+        let mut registry = host.registry.write().await;
+        registry.manage(&host.store, &disable, true)?;
+        registry.manage(&host.store, &enable, true)?;
+        check(&registry)?;
+        registry.manage(&host.store, &bind, false)?;
+        assert!(check(&old).is_err());
+        Ok(())
+    }
+}
+
 #[test]
 fn injection_is_a_per_capability_subset_of_declared_dependencies() {
     let manifest = Manifest::new("brief", "Brief", "")
@@ -240,7 +431,7 @@ fn pin_for_binding(registry: &mut Registry, store: &Store, id: &str) {
     }
     let sha256 = digest(&exe).unwrap();
     registry.config.installed.insert(id.into(), sha256.clone());
-    registry.plugins.get_mut(id).unwrap().program = Program { exe, sha256 };
+    registry.plugins.get_mut(id).unwrap().program = Program::ProcessV1 { exe, sha256 };
 }
 
 #[tokio::test]

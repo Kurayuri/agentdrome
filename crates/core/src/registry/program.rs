@@ -1,8 +1,11 @@
 //! Executable identity belongs to the local registry. Neither a received
 //! manifest nor an empty installed digest can create a distribution slot.
 use super::bad;
-use crate::backend::Backend;
-use agentdrome_contracts::{Fault, Manifest, Outcome, PluginSource};
+use crate::{
+    backend::Backend,
+    builtin::{Builtin, Handler},
+};
+use agentdrome_contracts::{Effect, ExecutionKind, Fault, Manifest, Outcome, PluginSource};
 use ring::digest::{Context, SHA256};
 use std::{
     fs::{self, File},
@@ -23,7 +26,28 @@ impl Bundled {
             return Err(bad("Invalid distribution digest"));
         }
         Ok(Self {
-            program: Program { exe, sha256 },
+            program: Program::ProcessV1 { exe, sha256 },
+            manifest,
+        })
+    }
+
+    /// A linked function pointer can only be supplied by the distribution.
+    /// This execution path has no services, ambient permissions or writes.
+    pub fn builtin(manifest: Manifest, handler: Handler) -> Outcome<Self> {
+        super::verify(&manifest)?;
+        if !manifest.permissions.is_empty()
+            || !manifest.requires.is_empty()
+            || manifest
+                .capabilities
+                .iter()
+                .any(|cap| cap.effect != Effect::Read)
+        {
+            return Err(bad(
+                "Builtin handlers must be independent read-only computations",
+            ));
+        }
+        Ok(Self {
+            program: Program::Builtin(Builtin::new(handler)),
             manifest,
         })
     }
@@ -36,9 +60,9 @@ impl Bundled {
 }
 
 #[derive(Clone)]
-pub(super) struct Program {
-    pub(super) exe: PathBuf,
-    pub(super) sha256: String,
+pub(super) enum Program {
+    ProcessV1 { exe: PathBuf, sha256: String },
+    Builtin(Builtin),
 }
 
 fn valid_digest(hash: &str) -> bool {
@@ -90,6 +114,13 @@ pub(super) fn digest(exe: &Path) -> Outcome<String> {
 }
 
 impl Program {
+    pub(super) fn kind(&self) -> ExecutionKind {
+        match self {
+            Self::ProcessV1 { .. } => ExecutionKind::ProcessV1,
+            Self::Builtin(_) => ExecutionKind::Builtin,
+        }
+    }
+
     pub(super) fn installed(home: &Path, digest: &str) -> Self {
         // Quarantine damaged legacy entries without resolving their content
         // as a path or taking unrelated plugins offline.
@@ -98,17 +129,26 @@ impl Program {
         } else {
             PathBuf::new()
         };
-        Self {
+        Self::ProcessV1 {
             exe,
             sha256: digest.to_owned(),
         }
     }
 
     pub(super) fn verify(&self, source: PluginSource) -> Outcome<Verified> {
-        if !valid_digest(&self.sha256) {
+        let (exe, sha256) = match self {
+            Self::ProcessV1 { exe, sha256 } => (exe, sha256),
+            Self::Builtin(code) if source == PluginSource::Distribution => {
+                return Ok(Verified::Builtin(code.clone()));
+            }
+            Self::Builtin(_) => {
+                return Err(Fault::new("plugin_unavailable", "Invalid builtin source"));
+            }
+        };
+        if !valid_digest(sha256) {
             return Err(unavailable());
         }
-        let mut file = open(&self.exe)?;
+        let mut file = open(exe)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -123,7 +163,7 @@ impl Program {
                 return Err(unavailable());
             }
         }
-        if hash(&mut file)? != self.sha256 {
+        if hash(&mut file)? != *sha256 {
             return Err(unavailable());
         }
         // Pin the checked native executable across a directory rename. A
@@ -133,7 +173,7 @@ impl Program {
             use std::os::unix::{fs::FileExt, io::AsRawFd};
             let mut magic = [0u8; 4];
             if file.read_exact_at(&mut magic, 0).is_ok() && magic == *b"\x7fELF" {
-                return Ok(Verified {
+                return Ok(Verified::ProcessV1 {
                     exe: format!("/proc/self/fd/{}", file.as_raw_fd()).into(),
                     _file: file,
                 });
@@ -141,22 +181,30 @@ impl Program {
             #[cfg(not(test))]
             return Err(unavailable());
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = source;
-        Ok(Verified {
-            exe: self.exe.clone(),
+        Ok(Verified::ProcessV1 {
+            exe: exe.clone(),
             _file: file,
         })
     }
 }
 
-pub(crate) struct Verified {
-    exe: PathBuf,
-    _file: File,
+pub(crate) enum Verified {
+    ProcessV1 { exe: PathBuf, _file: File },
+    Builtin(Builtin),
 }
 
 impl Verified {
+    pub(crate) fn check(&self, capability: &str) -> Outcome<()> {
+        match self {
+            Self::ProcessV1 { .. } => Ok(()),
+            Self::Builtin(code) => code.check(capability),
+        }
+    }
+
     pub(crate) fn backend(&self) -> Backend<'_> {
-        Backend::ProcessV1(&self.exe)
+        match self {
+            Self::ProcessV1 { exe, .. } => Backend::ProcessV1(exe),
+            Self::Builtin(code) => Backend::Builtin(code),
+        }
     }
 }
