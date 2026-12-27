@@ -132,10 +132,13 @@ node apps/web/test/v03/acceptance/publish.mjs --release --check
     --legacy "$AGENTDROME_BASELINE_DIR/examples/minimal/agentdrome-example-rust" -v
   python3 -B tests/framework/v03/checks.py --bin "$candidate" --trace -v
   python3 -B tests/ci/test_native_node.py --bin "$candidate" -v
+  python3 -B tests/framework/v03/no_node_root.py --release "$run/$pkg"
 )
 ```
 
-后四项分别覆盖 v1 回调的真实超时与进程回收、无 Node 环境里的旧版 Rust 二进制、两个静态检查的进程与网络跟踪、解包节点重启与断线补传。跟踪需安装 `strace`。原生节点用例中的 Windows 和 macOS 项在 Linux 跳过。已安装 Codex 时，还可在同一源码目录用 `./scripts/v03/isolated-network python3 -B tests/framework/v03/native_contract.py --sessions` 检查本机客户端协议和合成会话分支。客户端使用空白 HOME，不登录或发送消息。
+另行核对 v1 回调的真实超时与进程回收、无 Node 环境里的旧版 Rust 二进制、两个静态检查的进程与网络跟踪、解包节点重启与断线补传。跟踪需安装 `strace`。原生节点用例中的 Windows 和 macOS 项在 Linux 跳过。已安装 Codex 时，还可在同一源码目录用 `./scripts/v03/isolated-network python3 -B tests/framework/v03/native_contract.py --sessions` 检查本机客户端协议和合成会话分支。客户端使用空白 HOME，不登录或发送消息。
+
+最后一项是独立的运行时恢复演练。它需要 `bwrap`、Debian 或 Ubuntu 的 x86_64 glibc 路径、系统 Python 和可独立运行的 Node.js 24。先校验发行包，在无外联的新根目录中仅挂载共享库、Python、测试输入与解包目录，检查其中没有 Node 和 npm。待脚本进入等待状态、Rust 调用及账本判重通过、停用一个脚本后，外层测试才向临时目录提供 Node 24。服务不重建数据，显式重试另一个脚本，重启后核对禁用状态、Token、金额和配额。
 
 逐项核对新旧授权、绑定、原中心待传批次、回执、游标及增量数据。出现越权、重复发送或扣费风险、错误入账或不可恢复的数据差异时，停止发行并保留现场与冷备份。
 

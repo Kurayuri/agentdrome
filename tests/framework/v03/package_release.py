@@ -118,8 +118,11 @@ class Release(unittest.TestCase):
         return {r["plugin"] for r in status["plugins"] if r["state"] == "waiting_runtime"
                 and r["retryable"] and r["last_error"] == "cordis_node_missing"} == set(IDS)
 
+    def repair_binary(self):
+        # The minimal-root variant supplies the interpreter only at repair.
+        return cordis_assets.node24()
+
     def test_no_node_keeps_rust_and_ledger_live_and_respects_disable_after_repair(self):
-        node = cordis_assets.node24()
         host = self.host
         self.assertNotIn("AGENTDROME_NODE_BIN", host.env)
         self.assertIsNone(shutil.which("node", path=host.env["PATH"]))
@@ -160,7 +163,7 @@ class Release(unittest.TestCase):
 
         active, disabled = IDS
         host.json("plugin", "disable", disabled, "--apply")
-        (self.tools / "node").symlink_to(node)
+        (self.tools / "node").symlink_to(self.repair_binary())
         self.assertEqual(host.json("plugin", "retry", active, "--apply")["state"], "ready")
 
         def verify(starts):
