@@ -290,3 +290,22 @@ async fn a_lost_terminal_audit_write_is_unknown_immediately_and_after_restart() 
     assert!(!serde_json::to_string(&reopened.core.store().audit()?)?.contains(OUTPUT));
     Ok(())
 }
+
+#[tokio::test]
+async fn invitation_confirmation_never_reissues_a_secret() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = host(&temp, "one-time", Role::Hub).await?;
+    let owner = actor(&app.core.node.id);
+    let scope = Scope::default();
+    let mut ctx = context(&app, &owner, &scope);
+    ctx.action = management::lookup("pairing.invite")?.1;
+    let mut journal = app.management.journal()?;
+    let ticket = preview(&mut journal, &ctx)?;
+    assert!(journal.start(&ctx, GENERATION, &ticket)?.is_ok());
+    let result = journal.finish(app.core.store(), ctx.operation, Ok(json!({"code":OUTPUT})))?;
+    assert_eq!(result["result"]["code"], OUTPUT);
+    let repeated = journal.start(&ctx, GENERATION, &ticket)?.err().unwrap();
+    assert_eq!(repeated["operation"], result["operation"]);
+    assert!(repeated.get("result").is_none());
+    Ok(())
+}

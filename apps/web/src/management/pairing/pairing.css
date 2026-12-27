@@ -1,0 +1,35 @@
+.pair-layout { display: grid; grid-template-columns: minmax(0,3fr) minmax(230px,2fr); gap: 14px; align-items: start; }
+.pair-main, .pair-side, .pair-card, .pair-peers, .pair-identity, .pair-share, .pair-editor, .pair-choice, .pair-scopes {
+  display: grid; gap: 10px; min-width: 0; grid-template-columns: minmax(0,1fr);
+}
+.pair-card { background: white; border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.pair-card > button { justify-self: start; }
+.pair-card small { line-height: 1.65; }
+.pair-actions, .pair-choice label:not(.field) { display: flex; gap: 9px; align-items: center; }
+.pair-actions { flex-wrap: wrap; }
+.pair-actions input { flex: 1; width: 100%; }
+.pair-peers .btn { margin-left: auto; }
+.pair-identity { gap: 3px; }
+.pair-identity .mono { font-size: 12px; overflow-wrap: anywhere; }
+.pair-identity code { color: #34406b; background: #f5f7fb; border-radius: 5px; padding: 6px 8px; }
+.pair-history summary, .pair-limits summary { font-size: 13px; color: var(--indigo); }
+.pair-history .pair-card { margin-top: 10px; }
+.pair-share { background: #f0f3ff; padding: 12px; border-radius: 8px; }
+.pair-scopes { gap: 5px; }
+.pair-scopes li { display: flex; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap; font-size: 13px; }
+.pair-editor legend { font-size: 13px; font-weight: 600; padding-bottom: 4px; }
+.pair-options { border-block: 1px solid var(--line); max-height: 44dvh; overflow: auto; }
+.pair-choice { padding: 9px 0; font-size: 13px; }
+.pair-choice + .pair-choice { border-top: 1px solid var(--line); }
+.pair-choice input[type=checkbox] { flex-shrink: 0; }
+.pair-choice label:not(.field) { cursor: pointer; }
+.pair-limits > * + * { margin-top: 8px; }
+.pair-range { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) auto; gap: 8px; align-items: end; }
+@media (max-width: 780px) {
+  .pair-layout { grid-template-columns: minmax(0,1fr); }
+  .pair-card { padding: 12px; }
+}
+@media (max-width: 460px) {
+  .pair-range { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pair-range .btn { grid-column: 1 / -1; }
+}

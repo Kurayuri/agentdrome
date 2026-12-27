@@ -7,7 +7,7 @@ mod tests;
 mod wire;
 
 pub use enrollment::{EnrollmentAction, EnrollmentHandler, EnrollmentRequest, EnrollmentStatus};
-pub use identity::{Identity, Peer, PublicIdentity, check_peers};
+pub use identity::{Identity, Peer, PublicIdentity, check_endpoint, check_peers};
 pub use wire::Events;
 
 use agentdrome_contracts::{Fault, Node, Outcome, Role, now};

@@ -18,8 +18,10 @@ interface Discovery {
 const none: Action[] = []
 const Collection = lazy(() => import('./Collection').then(({ Collection }) => ({ default: Collection })))
 const History = lazy(() => import('./History').then(({ History }) => ({ default: History })))
+const Pairing = lazy(() => import('./pairing/Pairing').then(({ Pairing }) => ({ default: Pairing })))
 const panels = {
   collection: ['采集计划', Collection],
+  pairing: ['配对与委托', Pairing],
   history: ['操作记录', History],
 } as const
 
@@ -108,7 +110,7 @@ export function Console({ close }: { close: () => void }) {
         className="management" busy={locked}>
         <div className="management-toolbar">
           <div className="tabs" aria-label="管理功能">
-            {(Object.keys(panels) as Panel[]).map(key => (
+            {(Object.keys(panels) as Panel[]).filter(key => key !== 'pairing' || node.id === local.id).map(key => (
               <button key={key} disabled={locked} aria-pressed={panel === key} onClick={() => {
                 setStatus(undefined)
                 setPanel(key)

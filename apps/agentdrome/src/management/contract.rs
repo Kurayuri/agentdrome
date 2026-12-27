@@ -110,6 +110,7 @@ pub struct Action {
     pub risk: Risk,
     pub local_only: bool,
     pub scoped: bool,
+    pub one_time: bool,
 }
 
 impl Action {
@@ -126,6 +127,7 @@ impl Action {
             risk,
             local_only: false,
             scoped: false,
+            one_time: false,
         }
     }
     pub const fn local(mut self) -> Self {
@@ -135,6 +137,11 @@ impl Action {
     #[cfg_attr(not(test), allow(dead_code))] // Modules may opt in to per-instance grants.
     pub const fn scoped(mut self) -> Self {
         self.scoped = true;
+        self
+    }
+    /// Repeated confirmation may return status, never reissue a secret.
+    pub const fn one_time(mut self) -> Self {
+        self.one_time = true;
         self
     }
     pub fn query(&self) -> bool {

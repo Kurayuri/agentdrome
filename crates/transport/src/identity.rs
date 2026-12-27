@@ -65,9 +65,14 @@ impl Peer {
 
     pub(crate) fn dial_url(&self) -> Result<Url> {
         let address = self.endpoint.as_deref().context("hub URL is required")?;
-        let url = Url::parse(address)?;
-        ensure!(
-            address.len() <= 2048
+        check_endpoint(address)
+    }
+}
+
+pub fn check_endpoint(address: &str) -> Result<Url> {
+    let url = Url::parse(address)?;
+    ensure!(
+        address.len() <= 2048
                 && !address.chars().any(|c| c.is_whitespace() || c.is_control())
                 && url.scheme() == "wss"
                 && url.host().is_some()
@@ -81,10 +86,9 @@ impl Peer {
                 && address.split_once("://").is_some_and(|(_, authority)| {
                     !authority.strip_suffix('/').unwrap_or(authority).contains(['/', '\\', '@'])
                 }),
-            "expected wss://host:port"
-        );
-        Ok(url)
-    }
+        "expected wss://host:port"
+    );
+    Ok(url)
 }
 
 #[derive(Serialize, Deserialize)]

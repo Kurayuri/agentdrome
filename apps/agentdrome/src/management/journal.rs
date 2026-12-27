@@ -76,6 +76,7 @@ pub struct Pending {
 }
 
 struct Receipt {
+    one_time: bool,
     generation: u64,
     revision: u64,
     source: Option<String>,
@@ -315,6 +316,7 @@ impl Journal {
         self.live.insert(
             id,
             Receipt {
+                one_time: ctx.action.one_time,
                 generation,
                 revision: ctx.revision,
                 source: ctx.source.map(str::to_owned),
@@ -451,6 +453,7 @@ impl Journal {
                 .sum::<usize>();
             if size + used <= MAX_BYTES
                 && let Some(row) = self.live.get_mut(&id)
+                && !row.one_time
             {
                 row.result = Some((
                     result.clone(),

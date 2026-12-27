@@ -337,6 +337,16 @@ pub async fn serve(
     // The local listener is bound. Set the mode before any peer can read
     // its first snapshot; a short-lived CLI host never enters this path.
     app.mark_serving();
+    #[cfg(target_os = "linux")]
+    let peer_addr = {
+        let address = app
+            .network
+            .start_with_enrollment(peers, app.clone(), app.clone())
+            .await?;
+        app.management.listening(address)?;
+        address
+    };
+    #[cfg(not(target_os = "linux"))]
     let peer_addr = app.network.start(peers, app.clone()).await?;
     let api = Router::new()
         .route("/api/v1/snapshot", get(snapshot))

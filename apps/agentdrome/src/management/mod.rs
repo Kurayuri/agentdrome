@@ -5,6 +5,7 @@ mod collection;
 mod contract;
 mod delegation;
 mod journal;
+mod pairing;
 
 use crate::{
     host::{App, invalid},
@@ -26,7 +27,11 @@ use uuid::Uuid;
 pub use contract::METHOD as RPC;
 
 fn modules() -> &'static [&'static dyn Module] {
-    &[&collection::Collection, &delegation::Delegates]
+    &[
+        &collection::Collection,
+        &delegation::Delegates,
+        &pairing::Pairing,
+    ]
 }
 
 fn lookup(id: &str) -> Outcome<(&'static dyn Module, &'static Action)> {
@@ -55,6 +60,7 @@ struct Console {
 pub struct Management {
     console: OnceLock<Console>,
     journal: Mutex<Journal>,
+    pairing: pairing::State,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
     // specific resource revision they are about to change.
@@ -66,6 +72,7 @@ impl Management {
         Ok(Self {
             console: OnceLock::new(),
             journal: Mutex::new(Journal::open(store)?),
+            pairing: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),
         })
@@ -104,6 +111,19 @@ impl Management {
     fn journal(&self) -> Outcome<MutexGuard<'_, Journal>> {
         self.journal.lock().map_err(storage)
     }
+}
+
+/// As soon as an admin is registered or the node has an explicit grant,
+/// a paired hub cannot use v1's generic RPCs to bypass delegated actions.
+/// A revoked grant retains its destination and cannot re-enable writes.
+pub fn restrict_legacy(app: &App) -> Outcome<bool> {
+    Ok(app
+        .core
+        .store()
+        .get::<Value>("console.identity.v1")
+        .map_err(storage)?
+        .is_some()
+        || authority::Delegation::load(app)?.destination.is_some())
 }
 
 fn check_request(req: &Request) -> Outcome<()> {

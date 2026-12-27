@@ -14,7 +14,7 @@ const assets = process.env.AGENTDROME_TEST_WEB || resolve(app, 'dist')
 
 export async function createHost({
   role = 'standalone', name = 'Test console', port = 0, peerListen,
-  env = {}, args = [], bin = executable, web = assets,
+  env = {}, args = [], bin = executable, web = assets, startImmediately = true,
 } = {}) {
   const program = resolve(bin)
   const ui = resolve(web)
@@ -86,7 +86,7 @@ export async function createHost({
   }
 
   try {
-    await start()
+    if (startImmediately) await start()
     return {
       home, state, get port() { return actualPort },
       get origin() { return 'http://localhost:' + actualPort },

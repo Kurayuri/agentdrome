@@ -69,6 +69,9 @@ impl EnrollmentRequest {
 pub enum EnrollmentStatus {
     Pending,
     Approved,
+    /// The verified node acknowledged approval and the hub committed trust.
+    Completed,
+    Busy,
     Rejected,
     Expired,
     Cancelled,

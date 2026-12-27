@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { roleName, type Host } from './contracts'
+import { useIdentity } from './identity/Identity'
 import { Notice } from './ui'
 
 type PairedRole = 'hub' | 'node'
@@ -65,7 +66,24 @@ function instructions(role: PairedRole, initialize: boolean) {
 export function PairingGuide({ local, paired }: { local: Host; paired: boolean }) {
   const [step, setStep] = useState(0)
   const [selected, setSelected] = useState<PairedRole>('hub')
+  const { admin } = useIdentity()
   const standalone = local.role === 'standalone'
+  if (admin) {
+    return (
+      <details className="panel local-service pairing-guide">
+        <summary>配对与委托 · {local.name}</summary>
+        {standalone ? (
+          <p>单机角色不建立设备配对。请在首次部署时分别选择中心及节点角色。</p>
+        ) : (
+          <p>请切到本机，打开顶部「管理中心」中的「配对与委托」。
+            {local.role === 'hub'
+              ? '创建短期邀请，在新节点确认后核对它的身份和授权。'
+              : paired ? '核对中心身份，选择或撤回允许中心执行的操作。' : '输入中心的邀请码，核对指纹并选择授权范围。'}
+          </p>
+        )}
+      </details>
+    )
+  }
   const role = local.role === 'standalone' ? selected : local.role
   const steps = instructions(role, standalone)
   const current = steps[step]

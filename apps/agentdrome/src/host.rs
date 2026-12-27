@@ -174,6 +174,12 @@ impl App {
             .await
     }
     async fn control(&self, req: Request, from: Origin) -> Outcome<Value> {
+        #[cfg(target_os = "linux")]
+        let read_only = from == Origin::Remote
+            && matches!(req.method.as_str(), "invoke" | "confirm")
+            && crate::management::restrict_legacy(self)?;
+        #[cfg(not(target_os = "linux"))]
+        let read_only = false;
         match req.method.as_str() {
             "snapshot" => {
                 let nodes = if from != Origin::Remote {
@@ -229,7 +235,11 @@ impl App {
                     }
                 }
                 let health = (invoke.capability == "telemetry.health").then(|| invoke.app.clone());
-                let mut result = self.core.invoke(invoke, from).await?;
+                let mut result = if read_only {
+                    self.core.read_only(invoke, from).await?
+                } else {
+                    self.core.invoke(invoke, from).await?
+                };
                 if let Some(app) = health {
                     let (usage, quota) = crate::worker::sources(self).await;
                     crate::local::apply_schedule(
@@ -241,6 +251,7 @@ impl App {
                 }
                 Ok(self.present(result, from))
             }
+            "confirm" if read_only => Err(forbidden()),
             "confirm" => {
                 let c: Confirm = serde_json::from_value(req.params).map_err(|_| invalid())?;
                 // Losing a client or peer must not interrupt an approved write
