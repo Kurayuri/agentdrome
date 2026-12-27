@@ -87,14 +87,46 @@ export function move(layout: Layout, groups: Section[], id: string, group: strin
 }
 
 export function rename(layout: Layout, id: string, label: string) {
-  return { ...layout, names: [...layout.names.filter(g => g.id !== id), { id, label }] }
+  // Newly created groups follow names until the user explicitly sorts them.
+  const names = [...layout.names]
+  const index = names.findIndex(g => g.id === id)
+  names[index < 0 ? names.length : index] = { id, label }
+  return { ...layout, names }
 }
 
-export function remove(layout: Layout, id: string) {
+// Moving a link into a group records its existing links too. Dropping a
+// position outright would put a returning link after all those saved links.
+// Anchor it to the next recommended neighbour, or the previous one at the end.
+// Without a saved neighbour, leave the order entirely to the live catalog.
+function restore(positions: Position[], deleted: string, catalog: Catalog) {
+  const saved = new Map(positions.map(p => [p.id, p]))
+  const pending = new Map<string, Position[]>()
+  const before = new Map<Position, Position[]>()
+  const last = new Map<string, Position>()
+  for (const { id, group } of catalog.pages) {
+    const position = saved.get(id)
+    if (position?.group === deleted) {
+      if (!pending.has(group)) pending.set(group, [])
+      pending.get(group)!.push({ id, group })
+    } else if (position?.group === group) {
+      const links = pending.get(group)
+      if (links) before.set(position, links)
+      pending.delete(group)
+      last.set(group, position)
+    }
+  }
+  return positions.flatMap(position => {
+    if (position.group === deleted) return []
+    const after = last.get(position.group) === position ? pending.get(position.group) : undefined
+    return [...(before.get(position) ?? []), position, ...(after ?? [])]
+  })
+}
+
+export function remove(layout: Layout, id: string, catalog: Catalog) {
   if (!custom(id)) return layout
   return { ...layout, order: layout.order.filter(k => k !== id), names: layout.names.filter(g => g.id !== id),
     collapsed: layout.collapsed?.filter(k => k !== id),
-    positions: layout.positions.filter(p => p.group !== id) }
+    positions: restore(layout.positions, id, catalog) }
 }
 
 export function fold(layout: Layout, id: string): Layout {

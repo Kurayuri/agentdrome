@@ -121,7 +121,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
                   warn(''); changeName({ id: current.id, name: current.label })
                 }}><Pencil size={15} /></button>
                 {custom(current.id) && <button className="icon-btn" aria-label="删除分组" title="删除分组并将入口放回推荐位置"
-                  onClick={() => { edit(remove(draft, current.id)); show('') }}><Trash2 size={15} /></button>}
+                  onClick={() => { edit(remove(draft, current.id, catalog)); show('') }}><Trash2 size={15} /></button>}
               </div>
             )}
             {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
