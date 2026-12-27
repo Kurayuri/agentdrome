@@ -33,11 +33,16 @@ async function site(outDir) {
   assert.equal(assets.length, 1, 'The sandbox must be a separately served host document')
   const framePath = '/assets/' + assets[0]
   const frame = readFileSync(join(outDir, framePath), 'utf8')
+  const hashes = {}
   for (const tag of ['style', 'script']) {
     const content = frame.split('<' + tag + '>')[1].split('</' + tag + '>')[0]
     const hash = createHash('sha256').update(content).digest('base64')
     assert(frame.includes(tag + "-src 'sha256-" + hash + "'"), 'Stale frame CSP hash for ' + tag)
+    hashes[tag] = hash
   }
+  assert.equal(frame.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1],
+    "default-src 'none'; script-src 'sha256-" + hashes.script + "'; style-src 'sha256-" + hashes.style +
+    "'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; worker-src 'none'")
   const pages = new Map([
     ['/', ['text/html', html]],
     ['/fixture.js', ['application/javascript', readFileSync(join(outDir, 'fixture.js'))]],
@@ -120,7 +125,7 @@ async function verify(page) {
   await send(sibling, next)
   await send(page, next)
   for (const changes of [{ seq: last.seq }, { session: 'stale' }, { generation: '999' }, { target: 'elsewhere' },
-    { block: -1 }, { action: 'preview' }, { capability: 'telemetry.summary' }, { extra: true }]) {
+    { block: -1 }, { action: 'preview' }, { capability: 'telemetry.summary' }, { expression: ['value'] }, { extra: true }]) {
     await send(child, { ...next, ...changes })
   }
   await page.waitForFunction(() => window.fixture.records().last.extra === true)
@@ -197,6 +202,65 @@ async function verify(page) {
   await area.waitFor({ state: 'detached' })
 }
 
+async function verifyExpressions(page) {
+  const area = page.getByRole('region', { name: '隔离插件页面' })
+  const frame = area.frameLocator('iframe')
+  const calls = async () => page.evaluate(() => window.fixture.records().calls)
+  const baseline = (await calls()).length
+  const show = async (rows, mode) => {
+    await page.evaluate(() => window.fixture.show({ page: null }))
+    await area.waitFor({ state: 'detached' })
+    const fields = rows.map(([name, source]) =>
+      '<label>值<output data-field="' + name + '" data-js="' + source + '"/></label>').join('')
+    const html = '<main><section data-query="brief.show">' + fields + '<button>格式化</button></section></main>'
+    await page.evaluate(options => window.fixture.show(options), { page: { ...defaultPage, html }, mode })
+  }
+  const run = async (rows, mode) => {
+    const before = (await calls()).length
+    await show(rows, mode)
+    const button = frame.getByRole('button', { name: '格式化' })
+    await button.waitFor()
+    assert.equal((await calls()).length, before)
+    assert.deepEqual(await frame.locator('output').allTextContents(), rows.map(() => '未读取'))
+    await button.click()
+    await frame.getByText('已读取', { exact: true }).waitFor()
+    assert.deepEqual(await frame.locator('output').allTextContents(), rows.map(row => row[2]))
+    assert.deepEqual((await calls()).slice(before), [{ capability: 'brief.show', input: {} }])
+    assert.equal(await frame.locator('output *, [data-js]').count(), 0)
+  }
+  await show([['requests', 'value.length']])
+  await page.getByText(/页面声明不兼容/).waitFor()
+  assert.equal(await area.count(), 0)
+  assert.equal((await calls()).length, baseline)
+  const legacy = defaultPage.html.replace(/\s+data-js="[^"]*"/g, '')
+  assert.notEqual(legacy, defaultPage.html)
+  await page.evaluate(options => window.fixture.show(options), { page: { ...defaultPage, html: legacy } })
+  await frame.getByRole('button', { name: '读取简报' }).click()
+  await frame.getByText('0%', { exact: true }).waitFor()
+  assert.deepEqual((await calls()).slice(baseline), [{ capability: 'brief.show', input: {} }])
+  await run([
+    ['quota_percent', "value === null ? '缺测' : value + '%'", '0%'],
+    ['missing', "value === null ? '缺测' : value + '%'", '缺测'],
+    ['requests', "value + 1.5 === 18.5 ? value + ' 次' : null + 1", '17 次'],
+    ['requests', "value === '17' ? '文本' : value === 17 ? '数字' : '其他'", '数字'],
+    ['requests', "'&lt;em&gt;' + value + '&lt;/em&gt;'", '<em>17</em>'],
+    ['requests', 'value + 1.5', '18.5'],
+    ['requests', 'value === 17', '是'],
+    ['requests', 'value === 0', '否'],
+    ['missing', 'value + 1', '未知'],
+    ['missing', 'value + 1 === null', '未知'],
+    ['requests', 'value ? 1 : 0', '未知'],
+    ['requests', 'value + true', '未知'],
+  ])
+  await run([
+    ['text', 'value', 'a'.repeat(1024)],
+    ['text', "value + 'a'", '未知'],
+    ['text', "(value + value) === 'x' ? 1 : 2", '未知'],
+    ['veryLarge', 'value + value', '未知'],
+    ['veryLarge', 'false ? value + value : 0', '0'],
+  ], 'limits')
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'ad-package-frame-'))
 let browser, server
 try {
@@ -219,9 +283,10 @@ try {
   page.setDefaultTimeout(5000)
   await page.goto(siteInfo.origin)
   await verify(page)
+  await verifyExpressions(page)
   assert.deepEqual(siteInfo.credentials, [])
   assert.deepEqual(errors, [])
-  console.log('Package frame: isolated documents, explicit reads, preview handoff and revocation passed')
+  console.log('Package frame: bounded expressions, isolated documents, explicit reads, preview handoff and revocation passed')
 } finally {
   await browser?.close()
   server?.close()

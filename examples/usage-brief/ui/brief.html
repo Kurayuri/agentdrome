@@ -11,7 +11,8 @@
     <section data-query="brief.show" style="border-color:#bdded9">
       <h2>已保存用量</h2>
       <label>已保存请求数<output data-field="requests">未读取</output></label>
-      <label>最近配额读数<output data-field="quota_percent" data-format="percent">未读取</output></label>
+      <label>最近配额读数<output data-field="quota_percent" data-format="percent"
+        data-js="value === null ? '未知' : value + '%'">未读取</output></label>
       <button type="button">读取简报</button>
     </section>
     <section data-query="brief.help" style="border-color:#bdded9">

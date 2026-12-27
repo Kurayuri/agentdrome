@@ -1,6 +1,7 @@
 // The plugin supplies an inert description. Only host-created controls and
 // scalar text cross the frame boundary. Never append a parsed node to a DOM.
 import type { Capability, Fields } from '../../contracts'
+import { parseExpression, type Expression, type Scalar } from './expression'
 
 export interface PackagePage {
   node: string
@@ -29,6 +30,7 @@ interface Output {
   field: string
   label: string
   percent: boolean
+  expression?: Expression
 }
 export interface Block {
   action: 'query' | 'preview'
@@ -113,7 +115,10 @@ function block(section: Element, page: PackagePage, canPreview: boolean): Block 
     } else {
       const key = control.getAttribute('data-field') ?? ''
       check(!preview && control.tagName === 'output' && field(key))
-      outputs.push({ label: caption, field: key, percent: control.getAttribute('data-format') === 'percent' })
+      const output: Output = { label: caption, field: key, percent: control.getAttribute('data-format') === 'percent' }
+      const source = control.getAttribute('data-js')
+      if (source !== null) output.expression = parseExpression(source)
+      outputs.push(output)
     }
   }
   check(inputs.length <= 12 && outputs.length <= 16 && (preview || outputs.length > 0))
@@ -147,10 +152,14 @@ export function parsePage(page: PackagePage, canPreview: boolean): Layout | unde
     check(main?.tagName === 'main')
     const sections = Array.from(main.children).filter(entry => entry.tagName === 'section')
     check(sections.length > 0 && sections.length <= 12)
+    const blocks = sections.map(section => block(section, page, canPreview))
+    // An expression can only belong to an output of a declared query.
+    check(xml.querySelectorAll('[data-js]').length ===
+      blocks.flatMap(block => block.outputs).filter(output => output.expression).length)
     return {
       title: text(child(main, 'h1'), 96) || page.title,
       description: text(child(main, 'p'), 480),
-      style: style(main), blocks: sections.map(section => block(section, page, canPreview)),
+      style: style(main), blocks,
     }
   } catch {
     return undefined
@@ -173,13 +182,21 @@ export function inputs(block: Block, values: unknown): Fields | undefined {
   return result
 }
 
+function scalar({ field, percent }: Output, result: unknown): Scalar {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null
+  const value: unknown = Object.getOwnPropertyDescriptor(result, field)?.value
+  if (percent) return typeof value === 'number' && value >= 0 && value <= 100 ? value : null
+  if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return value
+  return typeof value === 'string' && value.length <= 1024 && plain(value) ? value : null
+}
+
 export function project(block: Block, result: unknown) {
-  return block.outputs.map(({ field, percent }) => {
-    if (!result || typeof result !== 'object' || Array.isArray(result) || !Object.hasOwn(result, field)) return '未知'
-    const value = (result as Fields)[field]
-    if (percent) return typeof value === 'number' && value >= 0 && value <= 100 ? `${value}%` : '未知'
+  return block.outputs.map(output => {
+    const value = scalar(output, result)
+    if (output.expression) return value
+    if (value === null) return '未知'
+    if (output.percent) return `${value}%`
     if (typeof value === 'boolean') return value ? '是' : '否'
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-    return typeof value === 'string' && value.length <= 1024 && plain(value) ? value : '未知'
+    return String(value)
   })
 }

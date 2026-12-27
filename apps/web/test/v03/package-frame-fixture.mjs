@@ -21,6 +21,7 @@ window.fixture = {
   show({ page, mode }) {
     async function query(capability, input, signal) {
       calls.push({ capability, input })
+      if (mode === 'limits') return { text: 'a'.repeat(1024), veryLarge: Number.MAX_VALUE }
       if (mode === 'hold') {
         signal.addEventListener('abort', () => { aborted++ })
         return new Promise(done => { resolve = done })
