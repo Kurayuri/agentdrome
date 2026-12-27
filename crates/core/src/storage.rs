@@ -52,11 +52,20 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 
 pub struct Store {
     base: PathBuf,
-    _owner: File,
+    owner: File,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("an Agentdrome host already owns this directory")]
 pub struct HostBusy;
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // On Linux a brief fork/exec window can leave another descriptor
+        // referencing the same open file description. Release our advisory
+        // ownership now, independently of when that descriptor closes.
+        let _ = self.owner.unlock();
+    }
+}
 
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
@@ -74,7 +83,7 @@ impl Store {
         }
         let s = Self {
             base: home.canonicalize()?,
-            _owner: lock,
+            owner: lock,
         };
         let db = s.db()?;
         db.execute_batch(
@@ -231,6 +240,25 @@ mod tests {
         assert_eq!(Store::open(&root)?.audit()?.len(), 2);
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_transient_duplicate_does_not_extend_a_closed_hosts_lock() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("duplicate");
+        let first = Store::open(&root)?;
+        // fork duplicates the open file description before CLOEXEC can close
+        // it. Reproduce that exact lifetime without spawning a real child.
+        let transient = first.owner.try_clone()?;
+        assert!(Store::open(&root).is_err());
+        drop(first);
+        let second = Store::open(&root)?;
+        drop(transient);
+        assert!(Store::open(&root).is_err());
+        drop(second);
+        Store::open(&root)?;
+        Ok(())
+    }
+
     #[test]
     fn one_authority_per_home() -> Result<()> {
         let tmp = tempfile::tempdir()?;

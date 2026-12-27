@@ -36,22 +36,7 @@ fn error<T>(result: Outcome<T>) -> String {
 
 async fn host(temp: &TempDir, name: &str, role: Role) -> Result<Arc<App>> {
     let home = temp.path().join(name);
-    // Parallel fixtures can briefly inherit the just-closed lock through
-    // plugin discovery before exec. Retry only this fixture's own restart.
-    let restarting = home.join("host.lock").try_exists()?;
-    let deadline = Instant::now() + Duration::from_millis(250);
-    let app = loop {
-        match App::open(&home, Some(role), Some(name)).await {
-            Err(error)
-                if restarting
-                    && error.is::<agentdrome_core::HostBusy>()
-                    && Instant::now() < deadline =>
-            {
-                sleep(Duration::from_millis(2)).await
-            }
-            result => break result?,
-        }
-    };
+    let app = App::open(&home, Some(role), Some(name)).await?;
     let store = app.core.store();
     let (controls, _) = Controls::open(store)?;
     app.management
