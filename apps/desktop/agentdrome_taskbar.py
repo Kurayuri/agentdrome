@@ -1,5 +1,4 @@
-"""Windows taskbar summary of one explicitly selected WSL Linux host."""
-import argparse
+"""Cross-platform desktop summary. Windows can also read an explicit WSL host."""
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -10,16 +9,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from desktop_labels import group_note, lines
 from desktop_model import Report
-from desktop_wsl import Probe, command, fresh
+from desktop_connect import Source, choose, local_source, once, settings
+from desktop_wire import SharedReport, fresh
 
 
 STATES = {
-    "checking": ("读取中", "正在读取所选 WSL 发行版的本机摘要"),
-    "unavailable": ("助手不可用", "请核对 WSL 发行版、发行目录和助手权限"),
-    "offline": ("服务离线", "请检查 WSL 节点上的宿主与数据目录"),
+    "checking": ("读取中", "正在读取所选摘要"),
+    "unavailable": ("暂不可用", "请等待几秒再刷新，或检查程序路径"),
+    "offline": ("服务离线", "请检查宿主和连接地址"),
     "timeout": ("读取超时", "未及时收到摘要，请稍后刷新"),
-    "expired": ("授权失效", "请核对 WSL 主机上的控制台授权"),
-    "invalid": ("摘要无效", "无法核对助手输出，请检查发行版本"),
+    "expired": ("授权失效", "请选择「连接」重新授权"),
+    "invalid": ("摘要无效", "请检查服务版本和连接地址"),
     "stale": ("摘要过期", "请同步两端时钟并刷新"),
     "online": ("在线", ""),
     "partial": ("部分缺失", "部分数据不可用"),
@@ -53,11 +53,12 @@ def icon(tk, root):
 
 
 class Taskbar:
-    def __init__(self, root, start, interval):
+    def __init__(self, root, start, interval, label="本机"):
         import tkinter as tk
         from tkinter import font, ttk
 
         self.root, self.start, self.interval = root, start, interval
+        self.label, self.reconnect = label, False
         self.probe = None
         self.next_read = 0
         self.mark = icon(tk, root)
@@ -71,7 +72,7 @@ class Taskbar:
         frame.pack()
         header = ttk.Frame(frame, style="Card.TFrame")
         header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        self.brand = ttk.Label(header, text="  Agentdrome  /  WSL", font="TkHeadingFont",
+        self.brand = ttk.Label(header, font="TkHeadingFont",
                                style="Card.TLabel", compound="left", image=self.mark)
         self.brand.pack(side="left", padx=(0, 12))
         self.badge = tk.Label(header, padx=8, pady=3)
@@ -95,8 +96,9 @@ class Taskbar:
         footer.grid(row=8, columnspan=2, sticky="ew")
         self.note = ttk.Label(footer, wraplength="125p", style="Key.Card.TLabel")
         self.note.pack(side="left")
-        ttk.Button(footer, text="退出", width=7, command=self.close).pack(side="right")
-        self.button = ttk.Button(footer, text="刷新", width=7, command=self.refresh)
+        ttk.Button(footer, text="退出", width=5, command=self.close).pack(side="right")
+        ttk.Button(footer, text="连接", width=5, command=self.change).pack(side="right", padx=(0, 4))
+        self.button = ttk.Button(footer, text="刷新", width=6, command=self.refresh)
         self.button.pack(side="right", padx=(4, 6))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<Control-q>", lambda _: self.close())
@@ -113,6 +115,10 @@ class Taskbar:
             report = Report("invalid", 0)
             data = lines(report)
         self.report = report
+        label = self.label
+        if isinstance(report, SharedReport):
+            label = "中心全部来源" if report.scope == "ledger" else "共享单机"
+        self.brand.configure(text=f"  Agentdrome  /  {label}")
         status, note = STATES[report.status]
         title, hero, badge = status, status, "未更新"
         bg, fg = "#ffebe4", "#962d1d"
@@ -137,7 +143,7 @@ class Taskbar:
                 bg, fg = "#ffebe4", "#962d1d"
             note = datetime.fromtimestamp(report.checked_at).strftime("%H:%M:%S 更新")
         elif report.status == "checking":
-            badge, bg, fg = "本机", "#e7e9ff", "#38419b"
+            badge, bg, fg = "读取中", "#e7e9ff", "#38419b"
         self.root.title(f"{title} · Agentdrome")
         self.root.iconname(self.root.title())
         self.badge.configure(text=badge, background=bg, foreground=fg)
@@ -147,7 +153,7 @@ class Taskbar:
             row.configure(text=data[key])
 
     def refresh(self):
-        if self.probe is not None:
+        if self.probe is not None or self.start is None:
             return
         try:
             self.probe = self.start()
@@ -160,6 +166,12 @@ class Taskbar:
     def tick(self):
         if (current := fresh(self.report, int(time.time()))) != self.report:
             self.show(current)
+        if self.report.status == "expired" and self.label == "共享摘要":
+            self.start = None
+            if self.probe is not None:
+                self.probe.close()
+                self.probe = None
+            self.button.configure(state="disabled", text="刷新")
         if self.probe is None:
             if time.monotonic() >= self.next_read:
                 self.refresh()
@@ -170,6 +182,10 @@ class Taskbar:
             self.show(result)
         self.timer = self.root.after(200 if self.probe else 1000, self.tick)
 
+    def change(self):
+        self.reconnect = True
+        self.close()
+
     def close(self):
         self.root.after_cancel(self.timer)
         if self.probe is not None:
@@ -178,34 +194,46 @@ class Taskbar:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Windows 任务栏只读摘要。刷新会唤起指定 WSL 发行版，不会启动 Agentdrome 服务。")
-    parser.add_argument("--distribution", required=True, help="本机 WSL 发行版名称")
-    parser.add_argument("--release", required=True, help="可信 Linux 发行包的绝对目录")
-    parser.add_argument("--home", help="已运行 Linux 宿主的数据绝对目录")
-    parser.add_argument("--interval", type=int, default=60, help="刷新间隔，15 至 60 秒")
-    args = parser.parse_args()
-    if sys.platform != "win32":
-        parser.error("该视图需要 Windows、WSL 和 Python Tk。Linux 请使用 agentdrome-desktop。")
-    if not 15 <= args.interval <= 60:
-        parser.error("刷新间隔需在 15 至 60 秒之间")
-    try:
-        argv = command(args.distribution, args.release, args.home)
-    except ValueError:
-        parser.error("请核对 WSL 发行版名和 Linux 绝对路径")
-    except OSError:
-        parser.error("无法定位系统 wsl.exe")
+    parser, args = settings()
+    if args.once:
+        return once(parser, args)
+    source = None
+    if args.distribution is not None:
+        from desktop_wsl import command
+        try:
+            source = Source("WSL", command(args.distribution, args.release, args.home))
+        except ValueError:
+            parser.error("请核对 WSL 发行版名和 Linux 绝对路径")
+        except OSError:
+            parser.error("无法定位系统 wsl.exe")
+    elif args.bin or args.home:
+        try:
+            source = local_source(args.bin, args.home)
+        except (ValueError, OSError):
+            parser.error("请核对可信本机程序与数据目录的绝对路径")
     try:
         import tkinter as tk
     except ImportError:
-        parser.error("需要带 Tcl/Tk 的 Windows Python")
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        parser.error("需要 Windows 图形桌面")
-    Taskbar(root, lambda: Probe(argv), args.interval)
-    root.mainloop()
+        parser.error("需要带 Tcl/Tk 的 Python")
+    while True:
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            parser.error("需要图形桌面，或使用 --once")
+        root.withdraw()
+        if source is None:
+            source = choose(root, args.server)
+        if source is None:
+            root.destroy()
+            return 0
+        window = Taskbar(root, source, args.interval, source.label)
+        source = None
+        root.deiconify()
+        root.mainloop()
+        if not window.reconnect:
+            return 0
+        del window
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
