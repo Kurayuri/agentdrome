@@ -45,6 +45,7 @@ export interface Capability {
 }
 
 export interface Plugin {
+  package_id?: string
   manifest: {
     id: string
     name: string

@@ -32,9 +32,14 @@ export function groupTitles(groups: Section[]): TitledSection[] {
 
 const pluginId = (s: unknown) =>
   typeof s === 'string' && s.startsWith('p/') && s.split('/').length === 3 && s.split('/').every(identifier)
-const pageId = (id: unknown): id is string => identifier(id) || pluginId(id)
+const pageId = (id: unknown): id is string => {
+  if (identifier(id) || pluginId(id)) return true
+  if (typeof id !== 'string' || !id.startsWith('pkg/')) return false
+  const parts = id.split('/')
+  return parts.length === 6 && parts.every((part, index) => (index === 4 && part === '_') || identifier(part))
+}
 const groupId = (id: unknown): id is string =>
-  pageId(id) || (typeof id === 'string' && custom(id) && identifier(id.slice(2)))
+  identifier(id) || pluginId(id) || (typeof id === 'string' && custom(id) && identifier(id.slice(2)))
 
 export function parseLayout(raw: string | null): Layout {
   if (!raw || raw.length > 1_048_576) return emptyLayout()

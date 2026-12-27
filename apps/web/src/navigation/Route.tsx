@@ -14,6 +14,7 @@ const Accounts = lazy(() => import('../Accounts').then(({ Accounts }) => ({ defa
 const Plugins = lazy(() => import('../Plugins').then(({ Plugins }) => ({ default: Plugins })))
 const Usage = lazy(() => import('../Usage').then(({ Usage }) => ({ default: Usage })))
 const Reader = lazy(() => import('../reader/Reader'))
+const PackageRoute = lazy(() => import('./PackageRoute'))
 const DirectoryPage = lazy(() => import('./DirectoryPage'))
 
 function Jobs() {
@@ -36,6 +37,10 @@ export function Route({ page, missing }: { page: Page; missing: boolean }) {
   if (!entry) {
     const Component = components[page.id as keyof typeof components]
     return <Component />
+  }
+  if (entry.packageEntry) {
+    const target = entry.packageEntry
+    return <PackageRoute key={JSON.stringify(target)} entry={target} />
   }
   if (entry.viewKey) return <Analysis initial={entry.viewKey} />
   if (entry.native === 'simulation') return <Analysis initial="simulation" />

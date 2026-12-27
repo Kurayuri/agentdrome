@@ -34,13 +34,13 @@ import { Workspace, useDashboard } from './dashboard'
 import { Navigation, useNavigation } from './navigation/Navigation'
 import { Route } from './navigation/Route'
 import { Commands } from './navigation/Commands'
-import { Editor as NavigationEditor } from './navigation/Editor'
 import { CollectionGuide } from './LocalSettings'
 import { BrowserLogin, revokeRemembered } from './local'
 import { NotificationListener } from './Notifications'
 import { Badge, Brand, Modal, Notice, Pending, time } from './ui'
 
 const ActionDialog = lazy(() => import('./ActionDialog').then(({ ActionDialog }) => ({ default: ActionDialog })))
+const NavigationEditor = lazy(() => import('./navigation/Editor').then(({ Editor }) => ({ default: Editor })))
 
 function SwitchNode({ onClose }: { onClose: () => void }) {
   const {
@@ -203,7 +203,9 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
       </div>
       {overlay === 'identity' && <Account close={close} connect={connect} logout={logout} />}
       {overlay === 'organize' && (
-        <NavigationEditor catalog={nav.menu} initial={nav.layout} close={close} save={nav.save} />
+        <Suspense fallback={<Pending />}>
+          <NavigationEditor catalog={nav.menu} initial={nav.layout} close={close} save={nav.save} />
+        </Suspense>
       )}
       {overlay === 'commands' && <Commands sections={nav.visible} onClose={close} />}
       {overlay === 'switch' && <SwitchNode onClose={close} />}

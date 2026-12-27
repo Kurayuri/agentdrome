@@ -5,6 +5,7 @@ import { useDashboard } from '../dashboard'
 import { Brand } from '../ui'
 import { catalog, type Page } from './catalog'
 import { fold, groupTitles, layoutKey, parseLayout, sections, type Layout } from './layout'
+import { usePackagePages } from './packages'
 import { Icon } from './Icon'
 import './navigation.css'
 
@@ -15,9 +16,10 @@ function read(key: string) {
 export function useNavigation() {
   const { snapshot, local, actions, openManagement } = useDashboard()
   const managed = !!openManagement
+  const packages = usePackagePages()
   const key = layoutKey(local.id, snapshot.node.id)
-  const menu = useMemo(() => catalog(snapshot, actions, local.id === snapshot.node.id, managed),
-    [snapshot, actions, local.id, managed])
+  const menu = useMemo(() => catalog(snapshot, actions, local.id === snapshot.node.id, managed, packages),
+    [snapshot, actions, local.id, managed, packages])
   const [raw, change] = useState(() => read(key))
   const layout = useMemo(() => parseLayout(raw), [raw])
   const [temporary, setTemporary] = useState<{ base: Layout; draft: Layout }>()
@@ -59,7 +61,7 @@ export function useNavigation() {
     .filter(group => group.pages.length)
   const requested = hash.slice(1)
   const current = menu.pages.find(p => p.id === requested)
-  const missing = !current && (requested.startsWith('p/') || ['reader', 'projects', 'jobs'].includes(requested))
+  const missing = !current && (requested.startsWith('p/') || requested.startsWith('pkg/') || ['reader', 'projects', 'jobs'].includes(requested))
   return { current: current ?? menu.pages.find(p => p.id === 'overview')!, missing,
     visible: groupTitles(visible), menu, layout,
     collapsed: display.collapsed ?? [], toggleGroup, save }

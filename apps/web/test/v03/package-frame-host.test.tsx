@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { apiClient } from '../../src/api'
+import type { Fields, Plugin, Snapshot } from '../../src/contracts'
+import { Workspace, type Dashboard } from '../../src/dashboard'
+import type { Action } from '../../src/management/control'
+import { catalog } from '../../src/navigation/catalog'
+import { emptyLayout, move, parseLayout, rename, sections, toggle } from '../../src/navigation/layout'
+import { Navigation, useNavigation } from '../../src/navigation/Navigation'
+import { packagePages } from '../../src/navigation/packages'
+import { Route } from '../../src/navigation/Route'
+
+vi.mock('../../src/identity/Identity', () => ({ useIdentity: () => ({ admin: true, verified: true }) }))
+afterEach(() => { cleanup(); location.hash = '' })
+
+const actions = ['plugins.pages', 'plugins.page_read', 'plugins.page', 'plugins.page_write'].map((id): Action =>
+  ({ id, version: 1, title: id, permission: id === 'plugins.page_write' ? id : 'plugins.pages',
+    minimum_host: '0.3.0', allowed: true, local_only: false, cancel: 'preview', scoped: false,
+    risk: id === 'plugins.page_write' ? 'privileged' : 'read' }))
+const node = { id: 'node', name: 'Fixture', online: true, role: 'standalone' as const, last_seen: 1 }
+const entry = { plugin: 'reader', app: '', instance: 'default', generation: '3', capability: 'brief.help',
+  title: '说明', effect: 'read' as const, sha256: null, queries: [] }
+const change = { ...entry, capability: 'brief.change', title: '改名', effect: 'write' as const }
+const plugin: Plugin = {
+  package_id: 'example', enabled: true, builtin: false, status: 'ready',
+  manifest: { id: 'reader', version: '1', protocol: 1, apps: [], name: 'Reader', instances: [], description: '',
+    requires: [], permissions: [], capabilities: [entry, change].map(target => ({
+      id: target.capability, version: 1, effect: target.effect, title: target.title, description: '',
+      visibility: 'public', resource: '', presentation: '', input_schema: {}, output_schema: {},
+    })) },
+}
+const snapshot: Snapshot = { node, nodes: [], plugins: [plugin], bindings: [] }
+const list = { node: node.id, epoch: '9', entries: [entry, change] }
+const path = '#pkg/example/reader/brief.help/_/default'
+
+it('accepts only issued, unambiguous permissions, owners, targets and same-owner public queries', () => {
+  const pages = packagePages(snapshot, actions, list)
+  expect(pages.map(page => page.label)).toEqual(['说明', '改名'])
+  expect('#' + pages[0].id).toBe(path)
+  const denied = actions.map(a => ({ ...a, allowed: a.risk === 'read' }))
+  expect(packagePages(snapshot, denied, list)).toEqual(pages.slice(0, 1))
+  expect(packagePages(snapshot, actions.slice(1), list)).toEqual([])
+  expect(packagePages(snapshot, [...actions, actions[0]], list)).toEqual([])
+  expect(packagePages(snapshot, actions, { ...list, node: 'other' })).toEqual([])
+  expect(packagePages(snapshot, actions, { ...list, entries: [entry, entry] })).toEqual([])
+  for (const patch of [{ package_id: undefined }, { enabled: false }, { status: 'disabled' as const }])
+    expect(packagePages({ ...snapshot, plugins: [{ ...plugin, ...patch }] }, actions, list)).toEqual([])
+  for (const patch of [{ instance: '../' }, { title: 'bad\u202e' }, { generation: 2 }, { plugin: 'unknown' },
+    { sha256: 'a'.repeat(64), queries: ['brief.change'] }, { queries: ['brief.help'] }])
+    expect(packagePages(snapshot, actions, { ...list, entries: [{ ...entry, ...patch }] })).toEqual([])
+})
+
+it('keeps layout hints when a package goes away without manufacturing a missing route', () => {
+  const pages = packagePages(snapshot, actions, list)
+  const menu = catalog(snapshot, [], true, true, pages)
+  const layout = rename(emptyLayout(), 'u/mine', '我的分组')
+  const placed = move(layout, sections(menu, layout), pages[0].id, 'u/mine')
+  const saved = parseLayout(JSON.stringify(toggle(placed, pages[1].id)))
+  expect(saved.hidden).toEqual([pages[1].id])
+  for (const managed of [true, false]) {
+    const groups = sections(catalog(snapshot, [], true, managed, pages), saved)
+    expect(groups.find(g => g.id === 'u/mine')?.pages).toEqual(managed ? [pages[0]] : [])
+  }
+  expect(sections(catalog(snapshot, [], true, true), saved).flatMap(g => g.pages).some(p => p.id === pages[0].id)).toBe(false)
+})
+
+function Shell() {
+  const nav = useNavigation()
+  return <>
+    <Navigation nav={nav} close={vi.fn()} organize={vi.fn()} logout={vi.fn()} />
+    <Route page={nav.current} missing={nav.missing} />
+  </>
+}
+
+function fixture({ update = false, stale = false, suspend = false, admin = true } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } })
+  const commands: Fields[] = []
+  let permission = true
+  let signal: AbortSignal | undefined
+  const api = apiClient('', vi.fn())
+  api.invoke = vi.fn()
+  api.management = async <T,>(body: Fields, abort?: AbortSignal) => {
+    const command = body.command as Fields
+    commands.push(command)
+    const operation = { state: 'preview', node: node.id, action: 'plugins.page_write',
+      scope: { app: '', instance: 'default' }, id: 'test', expires_at: Math.floor(Date.now() / 1000) + 60 }
+    const send = (data: Fields) => ({ node: node.id, version: 1, ...data } as T)
+    if (command.type === 'discover') return send({ actions: permission ? actions : [] })
+    if (command.action === 'plugins.pages') return send({ result: list })
+    if (command.action === 'plugins.page_read') {
+      signal = abort
+      if (suspend) return new Promise<T>(() => {})
+      return send({ result: { message: '只读结果' } })
+    }
+    if (command.type === 'preview') return send({ operation, ticket: 'test',
+      review: { ...change, generation: stale ? '2' : '3', warning: '请核对', package_id: 'example', version: '1',
+        preview: { text: '<b>插件声明</b>' } } })
+    if (command.type === 'confirm') return send({ operation: { ...operation, state: 'succeeded' } })
+    throw new Error('unexpected command')
+  }
+  const value: Dashboard = { local: node, snapshot, api, nodes: [], launch: vi.fn(), switchTo: vi.fn(),
+    openManagement: admin ? vi.fn() : undefined, actions: [], conflicts: [], alternatives: [] }
+  location.hash = update ? path.replace('brief.help', 'brief.change') : path
+  render(<QueryClientProvider client={client}><Workspace.Provider value={value}><Shell /></Workspace.Provider></QueryClientProvider>)
+  return {
+    value, signal: () => signal, commands,
+    revoke() { permission = false; return client.invalidateQueries({ queryKey: ['management'] }) },
+  }
+}
+
+it('never starts discovery or opens a deep link under a legacy login', async () => {
+  const { commands } = fixture({ admin: false })
+  await screen.findByText('该入口在当前节点不可用')
+  expect(commands).toEqual([])
+})
+
+it('does not execute an authorized deep link until clicked, and sends only the exact page read target', async () => {
+  const { value, commands } = fixture()
+  const read = await screen.findByRole('button', { name: '查询' })
+  expect(commands.filter(command => command.action === 'plugins.page_read')).toEqual([])
+  expect(commands.filter(command => command.type === 'discover')).toHaveLength(1)
+  fireEvent.click(read)
+  await screen.findByText('只读结果')
+  expect(commands.filter(command => command.action === 'plugins.page_read')).toEqual([{
+    type: 'query', action: 'plugins.page_read', input: { query: 'brief.help', input: {},
+      app: '', instance: 'default', generation: '3', plugin: 'reader', capability: 'brief.help', epoch: '9' },
+  }])
+  expect(value.launch).not.toHaveBeenCalled()
+  expect(value.api.invoke).not.toHaveBeenCalled()
+})
+
+it('removes the active target and aborts in-flight reads on delegation loss', async () => {
+  const { signal, revoke } = fixture({ suspend: true })
+  fireEvent.click(await screen.findByRole('button', { name: '查询' }))
+  await waitFor(() => expect(signal()?.aborted).toBe(false))
+  await revoke()
+  await screen.findByText('该入口在当前节点不可用')
+  expect(signal()?.aborted).toBe(true)
+})
+
+it.each([true, false])('requires an explicit host confirmation and matching review generation, stale=%s', async stale => {
+  const { commands } = fixture({ update: true, stale })
+  const start = await screen.findByRole('button', { name: '前往宿主预演' })
+  expect(commands.some(c => c.type === 'preview')).toBe(false)
+  fireEvent.click(start)
+  const confirm = await screen.findByRole('button', { name: '确认执行' })
+  expect(commands.filter(c => c.type === 'preview')).toHaveLength(1)
+  expect(commands.some(c => c.type === 'confirm')).toBe(false)
+  expect(confirm.hasAttribute('disabled')).toBe(stale)
+  if (!stale) {
+    const report = screen.getByRole('region', { name: '插件报告' })
+    expect(report.textContent).toContain('<b>插件声明</b>')
+    expect(report.querySelector('b')).toBeNull()
+  }
+  fireEvent.click(confirm)
+  expect(commands.filter(c => c.type === 'confirm')).toHaveLength(stale ? 0 : 1)
+})

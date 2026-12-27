@@ -7,6 +7,7 @@ import { Modal, Notice, Pending, time, translate } from '../ui'
 import { useControl, type Action, type Operation } from './control'
 import { packageChange, validPlan } from './plugins/packages-model'
 import { retryPlan, states } from './plugins/diagnostics-model'
+import { PageReview, pageReport, type PageTarget } from './PageReview'
 import { extractImpact } from './plugins/impact-model'
 
 const LedgerReview = lazy(() => import('./ledger/LedgerReview').then(({ LedgerReview }) => ({ default: LedgerReview })))
@@ -132,7 +133,8 @@ export function managementError(failure: unknown) {
   }
 }
 
-export function Review({ draft, close }: {
+export function Review({ draft, close, pageTarget }: {
+  pageTarget?: PageTarget
   draft: Draft
   close: (message?: string, failure?: boolean) => void
 }) {
@@ -148,7 +150,11 @@ export function Review({ draft, close }: {
   const retry = action.id === 'plugins.retry'
   const restart = retry && action.risk === 'privileged' && retryPlan(draft.review) ? draft.review : undefined
   const impact = extractImpact(action.id, draft.review, node.id, operation.scope)
-  const blocked = draft.review.safe === false || (bundle && !plan) || (retry && !restart) || !!impact.invalid
+  const page = action.id === 'plugins.page_write'
+  const report = page && action.risk === 'privileged' && action.permission === action.id &&
+    pageTarget?.entry.node === node.id ? pageReport(draft.review, pageTarget) : undefined
+  const blocked = draft.review.safe === false || (page && !report) ||
+    (bundle && !plan) || (retry && !restart) || !!impact.invalid
   const verify = !blocked && action.risk === 'privileged' && !identity.verified
   useEffect(() => {
     const timer = window.setTimeout(() => setExpired(true),
@@ -206,6 +212,8 @@ export function Review({ draft, close }: {
                 <p>登记表第 {restart.generation} 代 · {states[restart.state]} · 已自动重试 {restart.attempts} 次</p>
                 <small>将以目标服务账户重新加载仍获授权的组件。不会重发中断的调用。</small>
               </section> : <Notice>缺少可重试脚本的有效状态，请重新检查。</Notice> :
+              page ? report && pageTarget ? <PageReview target={pageTarget} report={report} /> :
+                <Notice>插件预演与当前页面目标或代际不符。</Notice> :
               <Details value={impact.details} />}
             {impact.invalid && <Notice>影响报告与目标或操作范围不符，或格式不完整。</Notice>}
             {impact.missing && <Notice>目标未提供能力影响预览。请先核对依赖和现有绑定。</Notice>}

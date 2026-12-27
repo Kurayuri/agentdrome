@@ -3,6 +3,7 @@ import { available as canCompare } from '../analysis/simulation/access'
 import { hasWorkspace } from '../projects/access'
 import { readerVersion } from '../reader/protocol'
 import { record, type Action, type Snapshot } from '../contracts'
+import type { Entry } from './packages'
 
 // This is the host's route catalog. Only the host can register a React component.
 export const defaults = [
@@ -21,6 +22,7 @@ export type Group = { id: string; label: string }
 export type Contribution = {
   plugin: string
   actions: Action[]
+  packageEntry?: Entry
   viewKey?: string
   native?: 'proxy' | 'callers' | 'models' | 'simulation'
 }
@@ -84,8 +86,8 @@ function select(available: Action[], requested: unknown) {
 
 const entryFields = new Set(['version', 'id', 'label', 'icon', 'order', 'group', 'group_label', 'capabilities', 'view'])
 
-export function catalog(snapshot: Snapshot, actions: Action[], local: boolean, managed = false): Catalog {
-  const pages = [...common]
+export function catalog(snapshot: Snapshot, actions: Action[], local: boolean, managed = false, packages: Page[] = []): Catalog {
+  const pages = [...common, ...(managed ? packages : [])]
   if (local) pages.push(page('jobs', 'automation', '任务与检测', 'clock', 10))
   // Registered administrators start in the target's management panel.
   // A shortcut grants no read access. Legacy tools remain local only.
@@ -103,9 +105,9 @@ export function catalog(snapshot: Snapshot, actions: Action[], local: boolean, m
   }
   const reports = new Map(views(actions).filter(v => v.query && !v.reason).map(v => [v.key, v]))
   const occupied = new Set(pages.map(p => p.id))
-  for (const { enabled, status, builtin, missing_grants, manifest } of snapshot.plugins) {
+  for (const { enabled, status, builtin, missing_grants, manifest, package_id } of snapshot.plugins) {
     const { id: plugin, navigation } = manifest
-    if (!enabled || status !== 'ready' || missing_grants?.length || manifest.protocol !== 1 ||
+    if (package_id !== undefined || !enabled || status !== 'ready' || missing_grants?.length || manifest.protocol !== 1 ||
       !identifier(plugin) || !Array.isArray(navigation) || navigation.length > 16) continue
     const available = byPlugin.get(plugin)
     if (!available) continue
