@@ -21,13 +21,11 @@ export function NativeLogin({
   const scope = selected ? 'managed_cli' : 'current_login'
   const extension = nativeExtension(action)
   const localOnly = action.capability.visibility === 'local' && !supportsAccount(action)
-  // The local desktop adapter exposes only the default CLI and uses the
-  // explicit AGY login subcommand. Linux retains its original TUI command.
-  const validCommand = localOnly
-    ? action.instance === 'default' && accountId === undefined && record(guide) &&
-      localLogin(dashboard, action.app)?.plugin === action.plugin && guide.instance === 'default' &&
-      guide.command === (action.app === 'agy' ? 'agy login' : 'codex login')
-    : record(guide) && loginCommand(guide.command, action.app, accountId)
+  // A desktop adapter exposes only the default client. In particular, do
+  // not suggest an extra word to AGY that it might interpret as a prompt.
+  const validCommand = record(guide) && loginCommand(guide.command, action.app, accountId) &&
+    (!localOnly || (action.instance === 'default' && accountId === undefined &&
+      localLogin(dashboard, action.app)?.plugin === action.plugin && guide.instance === 'default'))
   if (
     !record(guide) ||
     guide.status !== 'action_required' ||

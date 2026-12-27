@@ -67,7 +67,7 @@ function open(app: 'codex' | 'agy', {
         instance: 'default', mode: 'native', source: 'cli',
         warnings: app === 'agy' ? ['system_keyring_may_be_shared'] : [] },
       'account.login': { app, status: 'action_required', scope: 'current_login', instance: 'default',
-        command: command ?? (app === 'agy' ? 'agy login' : 'codex login'), message: '请使用本机终端。' },
+        command: command ?? (app === 'agy' ? 'agy' : 'codex login'), message: '请使用本机终端。' },
       'account.verify': {
         app, status: selected && status === 'authenticated' ? 'verified' : status, instance: 'default',
         scope: selected ? 'managed_cli' : 'current_login', verified: selected && status === 'authenticated',
@@ -119,7 +119,7 @@ it.each(['agy', 'codex'] as const)('verifies only the local default client on a 
   expect(calls.filter((c) => c.capability === 'account.status')).toHaveLength(2)
   await user.click(screen.getByText('登录指引'))
   await user.click(action('查询'))
-  await modal().findByText(app === 'agy' ? 'agy login' : 'codex login')
+  await modal().findByText(app === 'agy' ? 'agy' : 'codex login')
   await user.click(action('我已完成，核实登录'))
   await modal().findByText(/本机核实时间/)
   for (const c of calls) {
@@ -187,11 +187,11 @@ it('keeps local-only capabilities entirely off the remote account page', async (
   expect(calls.map((c) => c.capability)).toEqual(['account.list'])
 })
 
-it('rejects command substitutions on the desktop-only AGY adapter', async () => {
-  const { user } = open('agy', { desktop: true, login: 'agy login --other' })
+it.each(['agy login', 'agy login --other'])('rejects extra arguments on the desktop-only AGY adapter: %s', async (login) => {
+  const { user } = open('agy', { desktop: true, login })
   await waitFor(() => expect(screen.getByText('登录指引')).toBeTruthy())
   await user.click(screen.getByText('登录指引'))
   await user.click(action('查询'))
   await modal().findByText(/登录指引与所选目标不一致/)
-  expect(document.body.textContent).not.toContain('--other')
+  expect(document.body.textContent).not.toContain(login)
 })

@@ -209,7 +209,12 @@ impl<'a> Fixture<'a> {
             assert_eq!(status["result"]["reason"], "client_not_configured");
         }
         let login = self.query("account.login");
-        assert_eq!(login["command"], format!("{} login", self.spec.program));
+        let expected = match self.spec.program {
+            "agy" => "agy",
+            "codex" => "codex login",
+            other => panic!("missing interactive login fixture for {other}"),
+        };
+        assert_eq!(login["command"], expected);
         for (field, bad) in [
             ("node", json!("other")),
             ("local_node", json!("")),

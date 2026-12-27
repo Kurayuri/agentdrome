@@ -79,7 +79,8 @@ class NativeNode(unittest.TestCase):
         app = client.app
         self.assertEqual(client.calls(), [])
         login = host.invoke("account.login", app=app)
-        self.assertEqual((login["command"], login["status"]), (app + " login", "action_required"))
+        command = "codex login" if app == "codex" else "agy"
+        self.assertEqual((login["command"], login["status"]), (command, "action_required"))
         self.assertEqual(client.calls(), [])
         runtime = host.invoke("runtime.status", app=app)
         self.assertTrue(runtime["configured"])
