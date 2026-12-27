@@ -156,6 +156,24 @@ class Adapter(unittest.TestCase):
         self.empty()
         self.spawn.assert_not_called()
 
+    def test_failed_action_restores_window_and_keeps_quit_reachable(self):
+        status = self.attach(local=True)
+        status.update(Report("online", 123))
+        self.root.commands[self.root.dismiss]()
+        self.window.open_dashboard.side_effect = OSError("synthetic dashboard failure")
+        self.click("dashboard")
+        self.window.reveal.assert_called_once_with()
+        self.click("quit")
+        self.window.close.assert_called_once_with()
+        self.empty()
+
+    def test_tk_lost_while_scheduling_the_next_poll_releases_menu(self):
+        status = self.attach()
+        self.root.after = Mock(side_effect=RuntimeError("no interpreter"))
+        self.root.advance()
+        self.assertTrue(status.closed)
+        self.empty()
+
     def test_remote_has_no_dashboard_or_refresh_after_expiry(self):
         status = self.attach()
         self.create.assert_called_once_with(dashboard=False)

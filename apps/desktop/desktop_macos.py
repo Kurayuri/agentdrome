@@ -138,16 +138,28 @@ class Status:
             self.window.reveal()
             return
         if action == "quit":
+            self.close()
             self.window.close()
             return
-        if action == "reveal":
-            self.window.reveal()
-        elif action == "refresh" and self.can_refresh:
-            self.window.refresh()
-        elif action == "dashboard" and self.dashboard and self.connected:
-            self.window.open_dashboard()
-        if not self.closed:
-            self.timer = self.root.after(200, self.tick)
+        try:
+            if action == "reveal":
+                self.window.reveal()
+            elif action == "refresh" and self.can_refresh:
+                self.window.refresh()
+            elif action == "dashboard" and self.dashboard and self.connected:
+                self.window.open_dashboard()
+        except Exception:
+            # Keep the ordinary window accessible if an action fails. Do not
+            # let Tk log the exception, which may include a local path.
+            if not self.closed:
+                with suppress(Exception):
+                    self.window.reveal()
+        finally:
+            if not self.closed:
+                try:
+                    self.timer = self.root.after(200, self.tick)
+                except Exception:
+                    self.close()
 
     def close(self):
         if self.closed:
@@ -156,6 +168,7 @@ class Status:
         if self.timer is not None:
             with suppress(Exception):
                 self.root.after_cancel(self.timer)
+            self.timer = None
         # Even when the Tcl interpreter is already going away, run every
         # cleanup handler, including notification reaping and AppKit release.
         with suppress(Exception):
