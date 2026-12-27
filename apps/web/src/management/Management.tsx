@@ -26,6 +26,7 @@ const Instances = lazy(() => import('./instances/Instances').then(({ Instances }
 const Providers = lazy(() => import('./providers/Providers').then(({ Providers }) => ({ default: Providers })))
 const Services = lazy(() => import('./services/Services').then(({ Services }) => ({ default: Services })))
 const Sessions = lazy(() => import('./sessions/Sessions').then(({ Sessions }) => ({ default: Sessions })))
+const Handoff = lazy(() => import('./handoff/Handoff').then(({ Handoff }) => ({ default: Handoff })))
 const Refresh = lazy(() => import('./refresh/Refresh').then(({ Refresh }) => ({ default: Refresh })))
 const Automation = lazy(() => import('./automation/Automation').then(({ Automation }) => ({ default: Automation })))
 const panels = {
@@ -38,6 +39,7 @@ const panels = {
   providers: ['供应商与代理', Providers],
   plugins: ['插件与套件', Plugins],
   sessions: ['会话与迁移', Sessions],
+  handoff: ['状态交接', Handoff],
   services: ['用户服务', Services],
   history: ['操作记录', History],
 } as const

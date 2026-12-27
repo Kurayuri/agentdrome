@@ -6,6 +6,10 @@ use agentdrome_contracts::*;
 use serde_json::{Value, json};
 use std::path::Path;
 impl Registry {
+    pub(crate) fn was_transferred(&self, capability: &str) -> bool {
+        self.config.migrated.contains(capability)
+    }
+
     pub(crate) fn installed_digest(&self, id: &str) -> Option<&str> {
         self.config.installed.get(id).map(String::as_str)
     }

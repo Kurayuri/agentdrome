@@ -7,17 +7,17 @@ use agentdrome_contracts::Outcome;
 use agentdrome_core::{Core, Transfer};
 use serde_json::Value;
 
-struct Family {
-    id: &'static str,
-    members: &'static [&'static str],
-    additional: &'static [&'static str],
-    optional: &'static [&'static str],
-    export: &'static str,
-    restore: &'static str,
-    grants: &'static [&'static str],
+pub(crate) struct Family {
+    pub(crate) id: &'static str,
+    pub(crate) members: &'static [&'static str],
+    pub(crate) additional: &'static [&'static str],
+    pub(crate) optional: &'static [&'static str],
+    pub(crate) export: &'static str,
+    pub(crate) restore: &'static str,
+    pub(crate) grants: &'static [&'static str],
 }
 
-const FAMILIES: &[Family] = &[
+pub(crate) const FAMILIES: &[Family] = &[
     Family {
         id: "accounts",
         members: ACCOUNTS,
@@ -91,6 +91,20 @@ pub(super) fn policy(mut policy: Grants) -> Grants {
 }
 
 pub async fn replace(core: &Core, input: &Value) -> Outcome<Value> {
+    replace_checked(core, input, None, || Ok(())).await
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn account_checks() -> &'static agentdrome_core::TransferChecks {
+    &accounts::CHECKS
+}
+
+pub(crate) async fn replace_checked(
+    core: &Core,
+    input: &Value,
+    generation: Option<u64>,
+    authorize: impl Fn() -> Outcome<()> + Send + Sync,
+) -> Outcome<Value> {
     let from = input["from"].as_str().ok_or_else(invalid)?;
     let to = input["to"].as_str().ok_or_else(invalid)?;
     let key = match input.get("group") {
@@ -122,20 +136,24 @@ pub async fn replace(core: &Core, input: &Value) -> Outcome<Value> {
         _ => return Err(invalid()),
     };
     let mut plan = core
-        .transfer(Transfer {
-            checks,
-            app,
-            from,
-            to,
-            group: &group,
-            optional: family.optional,
-            export: family.export,
-            restore: family.restore,
-            required_grants: family.grants,
-            expect: input["expect"].as_str(),
-            apply: input["apply"] == true,
-            overwrite: input["overwrite"] == true,
-        })
+        .transfer_checked(
+            Transfer {
+                checks,
+                app,
+                from,
+                to,
+                group: &group,
+                optional: family.optional,
+                export: family.export,
+                restore: family.restore,
+                required_grants: family.grants,
+                expect: input["expect"].as_str(),
+                apply: input["apply"] == true,
+                overwrite: input["overwrite"] == true,
+            },
+            generation,
+            authorize,
+        )
         .await?;
     if key == "accounts" {
         plan["reauthorization_required"] = serde_json::json!(true);

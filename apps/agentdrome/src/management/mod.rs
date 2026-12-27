@@ -4,6 +4,7 @@ mod authority;
 mod collection;
 mod contract;
 mod delegation;
+mod handoff;
 mod instances;
 mod journal;
 mod login;
@@ -44,6 +45,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &login::Login,
         &instances::Instances,
         &providers::Providers,
+        &handoff::Handoff,
         &probes::Probes,
         &refresh::Refresh,
         &notifications::Notifications,

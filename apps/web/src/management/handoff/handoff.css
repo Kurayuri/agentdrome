@@ -1,0 +1,17 @@
+.handoff {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.handoff code { font-size: 12px; color: #354475; }
+.handoff .btn[aria-pressed=true] { color: white; background: #3f4da5; border-color: #3f4da5; }
+.handoff input[type=checkbox] { vertical-align: middle; margin-right: 8px; }
+.handoff .field, .handoff .field select, .handoff .field input { max-width: 100%; min-width: 0; }
+.handoff table td, .handoff table th { padding: 6px 9px; border-bottom: 1px solid var(--line); text-align: left; }
+.handoff table th { font-weight: 600; }
+.handoff summary { color: #354475; cursor: pointer; }

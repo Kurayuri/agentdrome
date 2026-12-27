@@ -1,5 +1,6 @@
 //! Transfer a stateful capability group as one operation. The host understands
 //! the pagination envelope but never interprets the business rows.
+mod owner;
 mod plan;
 use crate::{Core, registry::bad};
 use agentdrome_contracts::{Effect, Invoke, Outcome, Phase, PluginInfo, Visibility};
@@ -119,10 +120,41 @@ pub struct Transfer<'a> {
 }
 impl Core {
     pub async fn transfer(&self, op: Transfer<'_>) -> Outcome<Value> {
+        self.transfer_checked(op, None, || Ok(())).await
+    }
+
+    /// Interactive transfers pin a registry generation and recheck the caller
+    /// before every page and publication. The legacy local transaction keeps
+    /// its original inputs, checks and plan hash.
+    pub async fn transfer_checked(
+        &self,
+        op: Transfer<'_>,
+        generation: Option<u64>,
+        authorize: impl Fn() -> Outcome<()> + Send + Sync,
+    ) -> Outcome<Value> {
         let _gate = self.mutation.write().await;
         // Serialize writers while keeping the original bindings available
         // to readers during export, staging and the independent readback.
         let registry = self.registry.read().await.clone();
+        if generation.is_some_and(|value| value != registry.generation)
+            || generation.is_some() && op.apply && op.expect.is_none()
+        {
+            return Err(agentdrome_contracts::Fault::new(
+                "conflict",
+                "Review the current transfer again",
+            ));
+        }
+        let pairing = self.pairing_generation();
+        let admit = || {
+            if generation.is_some() && self.pairing_generation() != pairing {
+                return Err(agentdrome_contracts::Fault::new(
+                    "conflict",
+                    "Pairing changed during review",
+                ));
+            }
+            authorize()
+        };
+        admit()?;
         let src = registry.plugin(op.from)?;
         let dst = registry.plugin(op.to)?;
         if op.from == op.to
@@ -192,7 +224,9 @@ impl Core {
                 None,
             )
         };
+        admit()?;
         let first = executor.call(src, &read(Value::Null), None).await?;
+        admit()?;
         let existing = executor.call(dst, &read(Value::Null), None).await?;
         if let Some(checks) = op.checks {
             (checks.page)(&first)?;
@@ -230,7 +264,11 @@ impl Core {
             summary["all_instances"] = json!(true);
             summary["source_stays_enabled"] = json!(next.plugin(op.from)?.info.enabled);
         }
-        if draft.is_some() || op.checks.is_some() {
+        if let Some(revision) = generation {
+            summary["registry_generation"] = json!(revision);
+            summary["pairing_generation"] = json!(pairing);
+        }
+        if generation.is_some() || draft.is_some() || op.checks.is_some() {
             summary["source_version"] = json!(src.info.manifest.version);
             summary["destination_version"] = json!(dst.info.manifest.version);
             summary["source_executable"] = json!(registry.installed_digest(op.from));
@@ -258,16 +296,18 @@ impl Core {
                 "Destination is not empty. Back it up and explicitly authorize replacement.",
             ));
         }
-        let mut page = first;
+        let mut page = first.clone();
         loop {
             let request =
                 Invoke::new(op.restore, json!({"page":page})).app(op.app.unwrap_or_default());
             let write = self.prepare(&request, &self.node.id, Phase::Apply, None);
+            admit()?;
             let ack = executor.call(dst, &write, None).await?;
             source.confirm(&ack)?;
             if source.complete() {
                 break;
             }
+            admit()?;
             page = executor.call(src, &read(page["next"].take()), None).await?;
             if let Some(checks) = op.checks {
                 (checks.page)(&page)?;
@@ -276,6 +316,7 @@ impl Core {
         }
         let mut cursor = Value::Null;
         loop {
+            admit()?;
             let mut check = executor.call(dst, &read(cursor), None).await?;
             if let Some(checks) = op.checks {
                 (checks.page)(&check)?;
@@ -301,11 +342,27 @@ impl Core {
         if source.content.finalize() != destination.content.finalize() {
             return Err(bad("Destination rows differ from the source snapshot"));
         }
+        // A managed directory or an independent writer can change outside
+        // the host gate. Check the original snapshot again after readback.
+        if generation.is_some() {
+            admit()?;
+            let final_source = executor.call(src, &read(Value::Null), None).await?;
+            if ["schema", "snapshot", "total", "digest", "migration"]
+                .iter()
+                .any(|key| final_source[*key] != first[*key])
+            {
+                return Err(agentdrome_contracts::Fault::new(
+                    "conflict",
+                    "Source changed during transfer",
+                ));
+            }
+        }
         {
             let mut current = self.registry.write().await;
             if current.generation != registry.generation {
                 return Err(bad("Plugin bindings changed during transfer"));
             }
+            admit()?;
             if let Some(draft) = draft {
                 current.publish_binding(&self.store, draft)?;
             } else {
@@ -317,7 +374,15 @@ impl Core {
             op.to,
             "ok",
             op.from,
-        )?;
+        )
+        .map_err(|error| {
+            if generation.is_some() {
+                // Publication is durable. A later audit failure is not a rollback.
+                agentdrome_contracts::Fault::new("outcome_unknown", "Check the published owner")
+            } else {
+                error
+            }
+        })?;
         Ok(summary)
     }
 }

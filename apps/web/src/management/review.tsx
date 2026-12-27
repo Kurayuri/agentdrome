@@ -20,6 +20,21 @@ export interface Draft {
 }
 
 const names: Record<string, string> = {
+  // Handoff
+  from: '当前实现', to: '目标实现', owner: '当前账号库', group: '整组能力',
+  source_snapshot: '来源快照摘要', destination_snapshot: '目标原有快照摘要',
+  source_summary: '来源摘要', destination_summary: '目标原有摘要',
+  source_version: '来源版本', destination_version: '目标版本',
+  source_executable: '来源程序摘要', destination_executable: '目标程序摘要',
+  records: '来源记录数', destination_records: '目标原有记录数',
+  overwrite_required: '覆盖目标数据', reauthorization_required: '需要重新授权',
+  unavailable_after_switch: '切换后不可用', missing_grants: '未获授权的依赖',
+  missing_required_grants: '缺少的必要授权', schema_compatible: '快照格式兼容',
+  incompatible: '不兼容数据特性', plan_sha256: '交接计划 SHA-256',
+  all_instances: '所有实例', source_stays_enabled: '来源保持启用',
+  custody: '保管位置', assigned_nodes: '授权节点数', approved_upstream: '原核准上游',
+  permitted: '允许补录', retains_assignments: '保留原分配', nodes: '授权节点', expiry: '授权有效期',
+  unverified_routes: '供应商引用未核实，请在目标本机检查',
   before: '当前', after: '变更后', impact: '影响范围', recovery: '恢复方法',
   revision: '修订号', paused: '暂停', effective: '生效设置', saved: '已保存设置',
   configured: '已配置', overrides: '部署覆盖', seconds: '间隔（秒）', usage: '用量', quota: '联网配额',

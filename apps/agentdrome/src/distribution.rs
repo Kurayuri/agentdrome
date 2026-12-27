@@ -5,6 +5,8 @@ mod suites;
 use agentdrome_core::Grants;
 use anyhow::{Context, Result};
 pub use state::replace;
+#[cfg(target_os = "linux")]
+pub(crate) use state::{FAMILIES, Family, account_checks, replace_checked};
 use std::path::PathBuf;
 
 const BUNDLED: &[&str] = &[
