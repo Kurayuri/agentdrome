@@ -1,6 +1,6 @@
 //! Only an approved slot accepts bytes. Keep the selector, scope and payload
 //! destination inseparable so that a data file can never authorize discovery.
-use super::{Actor, App, Context, Scope, authority, catalog, invalid, lookup, plugins};
+use super::{Actor, App, Context, Scope, authority, catalog, invalid, lookup, plugins, pricing};
 use agentdrome_contracts::Outcome;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub(super) enum Channel {
     Plugin,
     Catalog(String),
+    Pricing,
 }
 
 impl Channel {
@@ -22,6 +23,7 @@ impl Channel {
     ) -> Outcome<Value> {
         let (name, input) = match &self {
             Self::Plugin => ("plugins.upload", json!({})),
+            Self::Pricing => ("pricing.upload", json!({})),
             Self::Catalog(app) if matches!(app.as_str(), "codex" | "agy") => {
                 ("catalog.upload", json!({"app": app}))
             }
@@ -41,6 +43,7 @@ impl Channel {
         };
         let receipt = match self {
             Self::Plugin => plugins::upload_chunk(&ctx, id, offset, data),
+            Self::Pricing => pricing::upload_chunk(&ctx, id, offset, data),
             Self::Catalog(_) => catalog::upload_chunk(&ctx, id, offset, data),
         }?;
         ctx.check()?;

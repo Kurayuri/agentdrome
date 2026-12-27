@@ -1,0 +1,9 @@
+.managed-pricing { font-size: 14px; overflow-wrap: anywhere; }
+.managed-pricing [aria-pressed=true] { background: #eef0ff; color: #3b4894; border-color: #c7d2fe; }
+.managed-pricing :is(article,section,form,div,.field) { min-width: 0; }
+.managed-pricing :is(input,select) { max-width: 100%; }
+.managed-pricing h3 { margin-top: 6px; font-weight: 600; }
+.managed-pricing small { color: var(--muted); }
+.managed-pricing table { width: 100%; text-align: left; font-size: 13px; font-variant-numeric: tabular-nums; }
+.managed-pricing :is(th,td) { padding: 7px 8px; border-bottom: 1px solid var(--line); min-width: 68px; }
+.managed-pricing th { color: var(--muted); }

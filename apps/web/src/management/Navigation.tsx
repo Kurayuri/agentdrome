@@ -18,12 +18,14 @@ const Accounts = lazy(() => import('./catalog/Accounts').then(({ Accounts }) => 
 const Ledger = lazy(() => import('./ledger/Ledger').then(({ Ledger }) => ({ default: Ledger })))
 const Projects = lazy(() => import('./catalog/Projects').then(({ Projects }) => ({ default: Projects })))
 const Native = lazy(() => import('./catalog/Native').then(({ Native }) => ({ default: Native })))
+const Pricing = lazy(() => import('./pricing/Pricing').then(({ Pricing }) => ({ default: Pricing })))
 
 export const panels = {
   collection: ['采集计划', Collection, '数据与任务'],
   refresh: ['用量与配额', Refresh, '数据与任务'],
   automation: ['检测与通知', Automation, '数据与任务'],
   ledger: ['账本与投递', Ledger, '数据与任务'],
+  pricing: ['价格与重计价', Pricing, '数据与任务'],
   login: ['官方登录', Login, '账号与开发'],
   accounts: ['账号与分配', Accounts, '账号与开发'],
   native: ['原生客户端', Native, '账号与开发'],

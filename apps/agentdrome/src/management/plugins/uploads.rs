@@ -200,7 +200,9 @@ impl Uploads {
     ) -> Outcome<File> {
         let mut slots = self.slots()?;
         let slot = lookup(&mut slots, ctx, id)?;
-        if slot.file.sha256 != digest || ctx.action.id != "catalog.import" {
+        if slot.file.sha256 != digest
+            || !matches!(ctx.action.id, "catalog.import" | "pricing.import")
+        {
             return Err(changed());
         }
         let Payload::Verified(file) = &slot.payload else {

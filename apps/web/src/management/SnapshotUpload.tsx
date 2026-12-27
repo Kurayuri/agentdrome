@@ -14,7 +14,7 @@ async function bytes(file: File, offset: number) {
   return btoa(text)
 }
 
-type Target = { action: 'catalog.upload'; app: App }
+type Target = { action: 'catalog.upload'; app: App } | { action: 'pricing.upload'; app?: never }
 
 // The module decides the staging space and action, never the browser user.
 // No filename, path or contents are sent until the target issues a receipt.
@@ -52,7 +52,7 @@ export function SnapshotUpload({ action, app, label }: Target & { label: string 
       for (let offset = 0; offset < file.size; offset += chunk) {
         const data = await bytes(file, offset)
         if (signal.aborted) return
-        const result: Fields = await request<Fields>({ type: 'catalog_upload', app, id, offset, data }, signal)
+        const result: Fields = await request<Fields>({ type: app ? 'catalog_upload' : 'pricing_upload', app, id, offset, data }, signal)
         const end = Math.min(file.size, offset + chunk)
         if (result.id !== id || result.offset !== end || result.complete !== (end === file.size)) throw new Error()
         update(Math.floor(end * 100 / file.size))

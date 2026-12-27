@@ -22,6 +22,26 @@ export interface Draft {
 }
 
 const names: Record<string, string> = {
+  // Pricing
+  window_start: '起始时间（含，Unix 秒）', window_end: '结束时间（不含，Unix 秒）', app_wide: '应用内所有实例',
+  recorded_usd: '记录金额（美元）', requests: '请求数', unknown_requests: '未知金额请求数',
+  unknown_token_requests: '未知用量请求数',
+  active_implementation: '生效实现', selected: '所选来源', key: '费率键', input: '未缓存输入',
+  output: '输出', cache_read: '缓存读取', cache_write: '缓存写入', unchanged: '未变更',
+  source_plugin: '来源实现', target_plugin: '目标实现', target_version: '目标版本',
+  same_implementation: '当前已绑定此实现', changes: '变更明细', changed: '改价', samples: '变动示例',
+  aliases: '模型别名', patterns: '匹配规则', pattern: '匹配模式', provider_multipliers: '供应商倍率',
+  tier_multipliers: '档位倍率', tier_multiplier: '档位倍率', provider_multiplier: '供应商倍率',
+  filter: '计量筛选', channel: '通道', rule: '规则', quote: '报价依据', at: '时间', tier: '档位',
+  scanned: '扫描', eligible: '可试算', repriced: '补齐金额', estimated_usd: '估算美元',
+  cost_usd: '美元', unknown: '仍未知', unknown_reasons: '未知原因', skipped: '跳过',
+  day: '日汇总', priced: '已计价', unmeasured: '未计量', limit: '每页条数', offset: '跳过条数',
+  has_more: '还有更多', next_offset: '下一页起点', receipt: '核对摘要', sources: '来源清单',
+  source_index: '来源序号', utc_offset_minutes: 'UTC 偏移分钟', mappings: '节点归属',
+  inserted: '新增', updated: '更新', duplicates: '重复', conflicts: '冲突', verified: '核实',
+  retired: '已退役', observations: '配额观测', observations_before: '原配额观测',
+  excluded_before: '原排除记录', excluded: '排除记录', rows: '条数', outcomes: '合并结果',
+  first_at: '首条时间', last_at: '末条时间', days: '日汇总数', type: '来源类型',
   // Handoff
   from: '当前实现', to: '目标实现', owner: '当前账号库', group: '整组能力',
   source_snapshot: '来源快照摘要', destination_snapshot: '目标原有快照摘要',

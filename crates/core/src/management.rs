@@ -1,6 +1,8 @@
 //! A host module with its own typed inputs, authorization and durable ticket
 //! may drive a specific bundled handler directly. There is deliberately no
 //! RPC for this interface. No second, unowned preview ticket is created.
+mod reviewed;
+
 use super::{Core, Origin, Registry, registry::Plugin};
 use agentdrome_contracts::{Effect, Fault, Invoke, Outcome, Phase, Reply, valid_id};
 use serde_json::Value;

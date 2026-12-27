@@ -7,6 +7,8 @@ mod native;
 mod projects;
 mod target;
 
+pub(super) use imports::materialize;
+
 use super::{contract::*, denied, instances, invalid, plugins, providers, storage, unavailable};
 use agentdrome_contracts::{Effect, Fault, Invoke, Outcome, Role};
 use async_trait::async_trait;

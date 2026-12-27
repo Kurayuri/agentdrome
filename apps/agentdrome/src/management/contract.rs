@@ -46,6 +46,11 @@ pub enum Command {
         offset: u64,
         data: String,
     },
+    PricingUpload {
+        id: Uuid,
+        offset: u64,
+        data: String,
+    },
     Cancel {
         id: Uuid,
     },

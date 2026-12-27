@@ -14,6 +14,7 @@ mod login;
 mod notifications;
 mod pairing;
 mod plugins;
+mod pricing;
 mod probes;
 mod providers;
 mod refresh;
@@ -51,6 +52,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &instances::Instances,
         &providers::Providers,
         &handoff::Handoff,
+        &pricing::Pricing,
         &probes::Probes,
         &refresh::Refresh,
         &ledger::Ledger,
@@ -101,6 +103,7 @@ pub struct Management {
     sessions: sessions::Access,
     uploads: plugins::Uploads,
     catalog_uploads: plugins::Uploads,
+    pricing_uploads: plugins::Uploads,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
     // specific resource revision they are about to change.
@@ -118,6 +121,7 @@ impl Management {
             sessions: Default::default(),
             uploads: Default::default(),
             catalog_uploads: Default::default(),
+            pricing_uploads: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),
         })
@@ -145,6 +149,7 @@ impl Management {
                 let Some(app) = weak.upgrade() else { break };
                 app.management.uploads.prune();
                 app.management.catalog_uploads.prune();
+                app.management.pricing_uploads.prune();
                 if let Ok(mut journal) = app.management.journal() {
                     let _ = journal.prune(app.core.store());
                 }
@@ -414,6 +419,9 @@ async fn target(app: &App, actor: Actor, req: Request) -> Outcome<Value> {
             offset,
             data,
         )?,
+        Command::PricingUpload { id, offset, data } => {
+            chunks::Channel::Pricing.receive(app, &actor, source.as_deref(), id, offset, data)?
+        }
         Command::Confirm { id, ticket } => {
             let app = service.console()?.app.upgrade().ok_or_else(unavailable)?;
             confirm(app, actor, id, ticket, source).await?
