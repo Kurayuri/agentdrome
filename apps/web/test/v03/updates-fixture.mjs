@@ -54,8 +54,7 @@ export async function buildReleases({ faults = false } = {}) {
       const directory = join(folder, id)
       copyRelease(release, plugins, directory)
       if (id === 'base') {
-        // The development host still reports 0.2.1. Both signed variants
-        // carry the actual locked runtime, unlike the archived 0.2.1.
+        // Both signed variants carry the locked runtime from this build.
         const runtime = join(directory, 'runtime/cordis')
         cpSync(join(dirname(source), 'runtime/cordis'), runtime, { recursive: true })
         execFileSync('python3', ['-B', join(root, 'scripts/cordis.py'), 'verify', '--output', runtime])

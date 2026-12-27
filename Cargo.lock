@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-checks",
  "agentdrome-contracts",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-accounts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-native-spec",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-agent-adapter"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-native-spec",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-analysis"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-antigravity"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-agent-adapter",
  "agentdrome-native-spec",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-callers"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-checks"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-codex"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-agent-adapter",
  "agentdrome-platform",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-contracts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-contracts",
  "anyhow",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-delegation"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-display"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-filters"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-gateway"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-importer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-agent-adapter",
  "agentdrome-plugin-sdk",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-mcp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-metrics"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "rust_decimal",
@@ -342,14 +342,14 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-native-spec"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "agentdrome-platform"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-native-spec",
  "anyhow",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-plugin-sdk"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-contracts",
  "anyhow",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-pricing"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-projects"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-platform",
  "agentdrome-plugin-sdk",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-providers"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-native-spec",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-quota"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-reader"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-resources"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-plugin-sdk",
  "anyhow",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-routing"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-session-migration"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-platform",
  "agentdrome-plugin-sdk",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-sync"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-telemetry"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-transport"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-contracts",
  "anyhow",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "agentdrome-usage"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-plugin-sdk",

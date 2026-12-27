@@ -16,8 +16,8 @@ pub(super) fn verify(
     mut resources: BTreeMap<&str, &str>,
 ) -> Result<()> {
     // A pre-runtime host may lack a version in an older rollout journal.
-    // Development hosts still reporting 0.2.1 ship the full tree. Verify
-    // every such tree even when the numeric version predates the change.
+    // Some development builds reported 0.2.1 but shipped the full tree.
+    // Verify any runtime present, including those transitional builds.
     if resources.is_empty() {
         ensure!(
             host_version

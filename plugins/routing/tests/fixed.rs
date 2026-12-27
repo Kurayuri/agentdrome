@@ -90,8 +90,21 @@ fn full() -> Value {
 #[test]
 fn manifest_and_offline_plans_match_v1_including_at_capacity() {
     let binary = reference();
-    let manifest = process(&binary, "manifest", json!({}));
-    assert_eq!(json!(fixed_manifest()), manifest["result"]);
+    let current = json!(fixed_manifest());
+    let standalone = Path::new(env!("CARGO_BIN_EXE_agentdrome-routing-fixed"));
+    assert_eq!(current["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        current,
+        process(standalone, "manifest", json!({}))["result"]
+    );
+    if env::var_os("AGENTDROME_BASELINE_DIR").is_some() {
+        // The R01 executable is digest-pinned in reference(). Only its own
+        // release version differs. Keep the full capability schemas identical.
+        let mut frozen = process(&binary, "manifest", json!({}));
+        assert_eq!(frozen["result"]["version"], "0.2.1");
+        frozen["result"]["version"] = current["version"].clone();
+        assert_eq!(current, frozen["result"]);
+    }
     let vectors: Value = serde_json::from_str(include_str!(
         "../../../tests/framework/v03/baseline_vectors.json"
     ))

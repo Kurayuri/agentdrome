@@ -121,8 +121,8 @@ def packages(root, plugins):
         if linked:
             table = {"format": 1, "host_sha256": digest(folder / "agentdrome"), "plugins": linked}
             (folder / BUILTINS).write_text(json.dumps(table) + "\n", encoding="utf-8")
-        # Both installations use the current build even while it shares
-        # 0.2.1's version string. Legacy packages are tested separately.
+        # Both installations use the current build. The frozen 0.2.1
+        # installation below exercises the historical layout separately.
         shutil.copytree(BIN.parent / "runtime/cordis", folder / "runtime/cordis")
     return old, new, manifest(old), manifest(new)
 
