@@ -191,12 +191,15 @@ def release_build(target, *, node):
     # environment so this release profile cannot affect graph/check/smoke.
     flags = os.getenv("CARGO_ENCODED_RUSTFLAGS")
     flags = flags.split("\x1f") if flags else os.getenv("RUSTFLAGS", "").split()
-    flags.extend(f"--remap-path-prefix={path}={replacement}"
-                 for path, replacement in roots.items() if path != path.parent)
+    flags.extend(f"--remap-path-prefix={prefix}={replacement}"
+                 for path, replacement in roots.items() if path != path.parent
+                 for prefix in dict.fromkeys((str(path), path.as_posix())))
     if target.endswith("-windows-gnu"):
         flags.append("-Clink-arg=-Wl,--no-insert-timestamp")
     elif target.endswith("-windows-msvc"):
-        flags.append("-Clink-arg=/Brepro")
+        # Rust source remapping does not cover the CodeView record inserted
+        # by link.exe. Retain only the file name of the matching symbol file.
+        flags.extend(("-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:%_PDB%"))
     wanted, include, scope = release_selection(project, host, node)
     output = cargo("build", "--target", target, "--release", *scope,
                    "--message-format=json-render-diagnostics",
@@ -234,9 +237,15 @@ def verify_release(body, executable, target, roots):
     for root, replacement in roots.items():
         if root == root.parent or root.as_posix() == replacement:
             continue
-        if any(path.encode(enc) in body for path in {str(root), root.as_posix()}
-               for enc in ("utf-8", "utf-16-le")):
-            raise SystemExit(f"{target}: {executable} contains an unremapped build path")
+        for path in dict.fromkeys((str(root), root.as_posix())):
+            for encoding in ("utf-8", "utf-16-le"):
+                position = body.find(path.encode(encoding))
+                if position < 0:
+                    continue
+                # Report the category, never the local directory or nearby bytes.
+                kind = "CodeView" if body[max(0, position - 24):position].startswith(b"RSDS") else "data"
+                raise SystemExit(f"{target}: {executable} contains an unremapped build path "
+                                 f"({replacement}, {kind}, {encoding})")
 
 
 def diagnostic_guide(target, version, executable):
