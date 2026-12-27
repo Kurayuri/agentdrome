@@ -9,6 +9,9 @@ use tokio::{
     time::timeout,
 };
 
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
 pub(crate) struct Process {
     child: tokio::process::Child,
     input: ChildStdin,
@@ -22,7 +25,7 @@ fn wire() -> Fault {
     )
 }
 impl Process {
-    pub fn spawn(exe: &Path, home: &Path, plugin: &str, extra_env: &[&str]) -> Outcome<Self> {
+    fn command(exe: &Path, home: &Path, plugin: &str, extra_env: &[&str]) -> Outcome<Command> {
         let dir = home.join("data").join(plugin);
         private_dir(&dir).map_err(internal_error)?;
         let mut command = Command::new(exe);
@@ -70,7 +73,7 @@ impl Process {
                 command.env(key, val);
             }
         }
-        let mut child = command
+        command
             .env("AGENTDROME_HOME", home)
             .env("AGENTDROME_PLUGIN_DATA", &dir)
             .env(
@@ -81,8 +84,34 @@ impl Process {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        Ok(command)
+    }
+
+    pub fn spawn(exe: &Path, home: &Path, plugin: &str, extra_env: &[&str]) -> Outcome<Self> {
+        Self::from_spawn(Self::command(exe, home, plugin, extra_env)?.spawn())
+    }
+
+    async fn start_discovery(exe: &Path, home: &Path) -> Outcome<Self> {
+        let mut command = Self::command(exe, home, "_discovery", &[])?;
+        // Another thread can fork while the staged file is open for writing.
+        // Linux keeps that writer until the other child closes its CLOEXEC
+        // descriptors. Only ETXTBSY proves this exec never entered the program.
+        // Stay inside describe's deadline. Never replay an invocation or RPC.
+        #[cfg(target_os = "linux")]
+        for millis in [1, 2, 4, 8, 16] {
+            match command.spawn() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    tokio::time::sleep(Duration::from_millis(millis)).await;
+                }
+                result => return Self::from_spawn(result),
+            }
+        }
+        Self::from_spawn(command.spawn())
+    }
+
+    fn from_spawn(result: std::io::Result<tokio::process::Child>) -> Outcome<Self> {
+        let mut child = result
             .map_err(|_| Fault::new("plugin_unavailable", "Cannot start plugin executable"))?;
         Ok(Self {
             input: child.stdin.take().ok_or_else(wire)?,
@@ -146,7 +175,7 @@ impl Process {
 
 pub async fn describe(exe: &Path, home: &Path) -> Outcome<Manifest> {
     timeout(Duration::from_secs(5), async {
-        let mut p = Process::spawn(exe, home, "_discovery", &[])?;
+        let mut p = Process::start_discovery(exe, home).await?;
         p.send(json!({"jsonrpc":"2.0","method":"manifest","params":{},"id":1}))
             .await?;
         let msg = p.recv().await?;
