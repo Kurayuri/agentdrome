@@ -611,7 +611,14 @@ impl Cli {
                         #[cfg(target_os = "linux")]
                         PluginCommand::Package { command } => command.run(&client).await?,
                         PluginCommand::List => {
-                            client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
+                            let mut snapshot = client.rpc("snapshot", json!({"node":node})).await?;
+                            let mut plugins = snapshot["plugins"].take();
+                            if let Some(generation) = snapshot["registry_generation"].as_u64() {
+                                for plugin in plugins.as_array_mut().into_iter().flatten().filter(|p| p.is_object()) {
+                                    plugin["registry_generation"] = json!(generation);
+                                }
+                            }
+                            plugins
                         }
                         PluginCommand::Doctor => client.rpc("doctor", json!({})).await?,
                         #[cfg(target_os = "linux")]

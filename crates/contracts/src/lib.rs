@@ -292,6 +292,10 @@ pub struct BindingGroup {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// A routing snapshot revision on this node, distinct from a running
+    /// worker or a particular capability's activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_generation: Option<u64>,
     /// Set by the serving application. Older hosts do not publish a version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_version: Option<String>,

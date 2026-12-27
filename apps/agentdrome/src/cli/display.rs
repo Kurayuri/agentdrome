@@ -3,6 +3,7 @@
 use super::{Command, PluginCommand};
 use serde_json::Value;
 use std::fmt::Write;
+mod diagnostics;
 
 pub(super) type Renderer = fn(&Value) -> String;
 
@@ -23,6 +24,9 @@ pub(super) fn renderer(command: &Command) -> Option<Renderer> {
         Command::Plugin {
             command: PluginCommand::List,
         } => Some(plugins),
+        Command::Plugin {
+            command: PluginCommand::Doctor,
+        } => Some(diagnostics::doctor),
         Command::Capabilities => Some(capabilities),
         Command::Audit => Some(audit),
         _ => None,
@@ -353,25 +357,43 @@ fn status(data: &Value) -> String {
 
 fn plugins(data: &Value) -> String {
     let mut out = format!(
-        "{:<22} {:<11} {:<12} {:<10} NAME\n",
-        "PLUGIN", "SOURCE", "STATE", "VERSION"
+        "{:<22} {:<11} {:<12} {:<8} {:<12} {:<10} NAME\n",
+        "PLUGIN", "SOURCE", "RUNTIME", "ENABLED", "STATE", "VERSION"
     );
+    if let Some(revision) = rows(data)
+        .first()
+        .and_then(|row| row["registry_generation"].as_u64())
+    {
+        out.insert_str(0, &format!("Registry generation {revision}\n"));
+    }
     for row in rows(data) {
         let m = &row["manifest"];
-        let source = if row["builtin"] == true {
-            "bundled"
-        } else {
-            "installed"
+        let source = match (row["execution"].as_str(), row["source"].as_str()) {
+            (Some("builtin"), _) => "static",
+            (_, Some("distribution")) => "bundled",
+            _ if row["package_id"].is_string() => "package",
+            (_, Some("installed")) => "external",
+            _ if row["builtin"] == true => "bundled",
+            _ => "installed",
+        };
+        let enabled = match row["enabled"].as_bool() {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "-",
         };
         writeln!(
             out,
-            "{:<22} {source:<11} {:<12} {:<10} {}",
+            "{:<22} {source:<11} {:<12} {enabled:<8} {:<12} {:<10} {}",
             field(m, "id"),
+            field(row, "execution"),
             field(row, "status"),
             field(m, "version"),
             field(m, "name")
         )
         .unwrap();
+        if row["package_id"].is_string() {
+            writeln!(out, "  Package  {}", field(row, "package_id")).unwrap();
+        }
         if row["error"].is_string() {
             writeln!(out, "  {}", field(row, "error")).unwrap();
         }

@@ -519,6 +519,7 @@ impl Registry {
     }
     pub fn snapshot(&self, node: Node, nodes: Vec<Node>) -> Snapshot {
         Snapshot {
+            registry_generation: Some(self.generation),
             host_version: None,
             supports_expected_plugin: Some(true),
             service: None,
