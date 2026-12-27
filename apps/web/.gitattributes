@@ -1,0 +1,2 @@
+# Keep Vite's HTML input and verbatim public assets identical across checkouts.
+* text=auto eol=lf
