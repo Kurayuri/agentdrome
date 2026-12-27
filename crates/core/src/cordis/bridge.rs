@@ -12,12 +12,14 @@ use serde_json::Value;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     process::{Child, Command},
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::timeout,
 };
 
 const MAX_PENDING: usize = 16;
 const BUFFER: usize = 16 * 1024 * 1024;
+// One lifecycle frame, including the maximum capability list and entry path.
+const LIFECYCLE_BYTES: usize = 64 * 1024;
 const EXIT: Duration = Duration::from_secs(2);
 type Reply = oneshot::Sender<Outcome<Value>>;
 
@@ -53,6 +55,8 @@ pub(super) struct Bridge {
     requests: mpsc::Sender<Request>,
     slots: Arc<Semaphore>,
     outbound: Arc<Semaphore>,
+    lifecycle: Mutex<()>,
+    control: Arc<Semaphore>,
     wake: Arc<Notify>,
     stop: watch::Sender<Stop>,
     done: watch::Receiver<Option<Outcome<()>>>,
@@ -101,6 +105,8 @@ impl Bridge {
             requests,
             slots: Arc::new(Semaphore::new(MAX_PENDING)),
             outbound,
+            lifecycle: Mutex::new(()),
+            control: Arc::new(Semaphore::new(LIFECYCLE_BYTES)),
             wake,
             stop,
             done,
@@ -138,8 +144,12 @@ impl Bridge {
         if *self.stop.borrow() != Stop::Running {
             return Err(unavailable());
         }
-        let quota = self
-            .outbound
+        let budget = if parent.is_some() {
+            &self.outbound
+        } else {
+            &self.control
+        };
+        let quota = budget
             .clone()
             .try_acquire_many_owned(frame::measure(&params)?)
             .map_err(|_| busy())?;
@@ -166,6 +176,10 @@ impl Bridge {
         params: Value,
         budget: Duration,
     ) -> Outcome<Value> {
+        // The extra request slot belongs to a single lifecycle change. Wait
+        // before arming its timeout and abort guard. Ordinary calls, callbacks
+        // and cancellations never need this lock, including during drain.
+        let _admission = self.lifecycle.lock().await;
         let (reply, rx) = oneshot::channel();
         self.submit(method, params, reply, None)?;
         let mut change = Change(Some(self));

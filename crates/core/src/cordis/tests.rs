@@ -1,4 +1,5 @@
 //! Linux process tests use only temporary homes and a synthetic ESM component.
+mod disposal;
 mod duplex;
 mod partial;
 mod peer;
@@ -325,6 +326,7 @@ async fn real_crash_or_hung_disposer_is_confined_to_one_plugin() {
         .unwrap_err();
     assert_eq!(fault.code, "cordis_timeout");
     assert!(!pid.exists());
+    assert_eq!(blocked.unmount().await.unwrap_err().code, fault.code);
     assert!(
         crash
             .invoke("sample.read", json!({"exit":true}))

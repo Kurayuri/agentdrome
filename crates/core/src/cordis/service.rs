@@ -14,14 +14,14 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 use tokio::{
     runtime::Handle,
-    sync::{Mutex, RwLock},
+    sync::{Mutex, RwLock, watch},
     time::timeout,
 };
 
@@ -61,7 +61,7 @@ struct Activation {
     gate: RwLock<()>,
     draining: AtomicBool,
     bridge: Arc<Bridge>,
-    disposal: Mutex<()>,
+    disposal: OnceLock<watch::Receiver<Option<Outcome<()>>>>,
 }
 
 struct Worker {
@@ -169,7 +169,7 @@ impl Slot {
             gate: RwLock::new(()),
             draining: AtomicBool::new(false),
             bridge: worker.bridge.clone(),
-            disposal: Mutex::new(()),
+            disposal: OnceLock::new(),
         });
         worker
             .active
@@ -181,8 +181,38 @@ impl Slot {
         })
     }
 
-    async fn unmount(&self, activation: &Arc<Activation>) -> Outcome<()> {
-        let _dispose = activation.disposal.lock().await;
+    // Exactly one task owns a mounted scope's drain, unmount acknowledgement
+    // and (if needed) process retirement. Waiters can leave at any point.
+    fn start_disposal(
+        self: &Arc<Self>,
+        activation: &Arc<Activation>,
+    ) -> watch::Receiver<Option<Outcome<()>>> {
+        activation
+            .disposal
+            .get_or_init(|| {
+                let (finished, done) = watch::channel(None);
+                let slot = self.clone();
+                let activation = activation.clone();
+                activation.draining.store(true, Ordering::Release);
+                self.executor.spawn(async move {
+                    let result = slot.dispose(&activation).await;
+                    finished.send_replace(Some(result));
+                });
+                done
+            })
+            .clone()
+    }
+
+    async fn unmount(self: &Arc<Self>, activation: &Arc<Activation>) -> Outcome<()> {
+        let mut done = self.start_disposal(activation);
+        done.wait_for(Option::is_some)
+            .await
+            .map_err(|_| unavailable())?
+            .clone()
+            .ok_or_else(unavailable)?
+    }
+
+    async fn dispose(&self, activation: &Arc<Activation>) -> Outcome<()> {
         let state = self.state.lock().await;
         let Some(worker) = state.as_ref() else {
             return Ok(());
@@ -195,9 +225,7 @@ impl Slot {
         {
             return Ok(());
         }
-        // Stop admission, then release the slot before waiting for a call
-        // which may in turn need to enter another scope on this worker.
-        activation.draining.store(true, Ordering::Release);
+        // An admitted call may still need to enter another scope on this worker.
         drop(state);
         let result = Worker::dispose(&activation.bridge, activation).await;
         let mut state = self.state.lock().await;
@@ -253,11 +281,7 @@ pub struct CordisService {
 impl Drop for CordisService {
     fn drop(&mut self) {
         if Arc::strong_count(&self.activation) > 1 {
-            let slot = self.slot.clone();
-            let activation = self.activation.clone();
-            self.slot.executor.spawn(async move {
-                let _ = slot.unmount(&activation).await;
-            });
+            self.slot.start_disposal(&self.activation);
         }
     }
 }
