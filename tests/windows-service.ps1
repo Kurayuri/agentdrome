@@ -22,6 +22,22 @@ function Assert-Rejected([scriptblock] $Command, [string] $Pattern) {
     throw "Expected rejection: $Pattern"
 }
 
+# Preserve the original assertion and stack location when cleanup also fails.
+# A cleanup failure on its own must still fail the test.
+function Invoke-TestCleanup([bool] $Passed, [scriptblock] $Cleanup) {
+    try { & $Cleanup }
+    catch {
+        if ($Passed) { throw }
+        Write-Warning "Additional cleanup error: $($_.Exception.Message)" -WarningAction Continue
+    }
+}
+
+Assert-Rejected {
+    try { throw 'original assertion' }
+    finally { Invoke-TestCleanup $false { throw 'cleanup failed' } 3>$null }
+} 'original assertion'
+Assert-Rejected { Invoke-TestCleanup $true { throw 'cleanup failed' } } 'cleanup failed'
+
 # Invalid syntax must be rejected before any disk is inspected.
 foreach ($bad in 'relative', 'C:relative', '\\server\share', '\\?\C:\app', 'C:\app\..\path',
                  'C:\NUL\path', 'C:\app\com1.txt', 'C:\app.', 'C:\app\', 'C:\data:stream', 'C:\%TEMP%', 'C:\arg" --port 1') {
@@ -81,6 +97,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     # Use a new empty test directory only. No scheduler calls or changes to
     # the inherited permissions of any existing user or runner directory.
     $sample = [IO.Path]::Combine($base, 'agentdrome acl ' + [guid]::NewGuid().ToString('N'))
+    $passed = $false
     try {
         [void][IO.Directory]::CreateDirectory($sample)
         $acl = Get-Acl -LiteralPath $sample
@@ -109,8 +126,11 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         try {
             Assert-True ((Get-AgentdromeColdDigest $sample $currentSid) -cmatch '^[a-f0-9]{64}$') 'inherited Windows ACL'
         } finally { $cold.Dispose() }
+        $passed = $true
     } finally {
-        if ([IO.Directory]::Exists($sample)) { [IO.Directory]::Delete($sample, $true) }
+        Invoke-TestCleanup $passed {
+            if ([IO.Directory]::Exists($sample)) { [IO.Directory]::Delete($sample, $true) }
+        }
     }
     Write-Output 'PASS Windows ACL inheritance, path validation, host locks and endpoint publication'
 }
@@ -177,6 +197,14 @@ function New-ExampleRelease([string] $Root, [string] $Version) {
     [IO.File]::WriteAllLines($manifest, [string[]]$lines)
     return @{Release=$Root; ManifestSha256=(Get-FileHash -LiteralPath $manifest).Hash}
 }
+function Assert-ReleasedReaders($Package) {
+    # Do not retry or force collection. The first exclusive open must succeed.
+    foreach ($name in 'README.zh-CN.md', 'SHA256SUMS') {
+        $file = [IO.Path]::Combine($Package.Release, $name)
+        [IO.File]::Open($file, 'Open', 'Read', 'None').Dispose()
+    }
+}
+
 function Invoke-VerifiedChange($Inputs, [string] $Action, $Options, [string] $State) {
     $before = $script:writes
     $preview = Invoke-AgentdromeService @Inputs -Action $Action @Options
@@ -188,6 +216,7 @@ function Invoke-VerifiedChange($Inputs, [string] $Action, $Options, [string] $St
 }
 
 $temp = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'agentdrome service ' + [guid]::NewGuid().ToString('N'))
+$passed = $false
 try {
     $data = [IO.Path]::Combine($temp, 'node home')
     [void][IO.Directory]::CreateDirectory($data)
@@ -203,6 +232,10 @@ try {
     $install.PeerListen = '[::1]:17841'
     Assert-True ((Invoke-AgentdromeService @inputs).State -ceq 'Absent') 'no pre-existing service'
     $stale = Invoke-AgentdromeService @inputs -Action Install @first
+    Assert-ReleasedReaders $first
+    $invalid = New-ExampleRelease ([IO.Path]::Combine($temp, 'invalid title')) 'bad-version'
+    Assert-Rejected { Invoke-AgentdromeService @inputs -Action Install @invalid } 'Expected a versioned'
+    Assert-ReleasedReaders $invalid
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Install @install -Apply -Expect $stale.PlanSha256 } 'Preview changed'
     $busy = [IO.File]::Open($lock, 'Open', 'Read', 'None')
     try { Assert-Rejected { Invoke-AgentdromeService @inputs -Action Install @install } 'Open|access|used by' }
@@ -239,11 +272,14 @@ try {
     $duplicate = $second.Clone()
     $duplicate.ManifestSha256 = (Get-FileHash -LiteralPath $manifest).Hash
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @duplicate } 'duplicate manifest'
+    Assert-ReleasedReaders $duplicate
     [IO.File]::WriteAllText($manifest, $original)
     $preview = Invoke-AgentdromeService @inputs -Action Upgrade @second
     $exe = [IO.Path]::Combine($second.Release,'agentdrome.exe')
     [IO.File]::AppendAllText($exe,'new bytes')
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @second -Apply -Expect $preview.PlanSha256 } 'manifest disagree'
+    Assert-ReleasedReaders $second
+    Write-Output 'PASS package readers released after success and rejected title, manifest and file'
     $second = New-ExampleRelease $second.Release '0.2.1'
     [IO.File]::WriteAllText($db,'changed')
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @second -Apply -Expect $preview.PlanSha256 } 'Preview changed'
@@ -258,6 +294,9 @@ try {
     Invoke-VerifiedChange $inputs Uninstall @{} Absent
     Assert-True ([IO.File]::ReadAllText($db) -ceq 'before') 'private node state preserved'
     Write-Output 'PASS full manifest, separate releases, stale preview, disabled switch and cold rollback'
+    $passed = $true
 } finally {
-    if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp, $true) }
+    Invoke-TestCleanup $passed {
+        if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp, $true) }
+    }
 }
