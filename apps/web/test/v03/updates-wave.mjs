@@ -1,7 +1,7 @@
 // Operate only the central browser. Read the target's durable receipts and
 // restored copy independently; never inject invitations or approval tickets.
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { button, loginAdmin } from './identity-fixture.mjs'
@@ -9,6 +9,37 @@ import { management, openPairing, review, selectPermission } from './pairing-fix
 import {
   approve, journal, openReport, peerStatus, restored, untilUpdate, waitReceipt,
 } from './updates-fixture.mjs'
+
+// Check only the fixture manager's own children. A correct journal alone
+// would not establish which signed directory the live business process uses.
+function runningRelease(machine, build) {
+  const state = journal(machine)
+  assert.equal(state.active.sha256, build.sha256)
+  assert.equal(state.active.version, build.version)
+  const manager = machine.host.pid
+  assert(Number.isInteger(manager) && manager > 0)
+  const parent = '/proc/' + manager
+  const release = join(dirname(dirname(machine.binary)), build.id, 'agentdrome')
+  const children = new Set()
+  for (const task of readdirSync(parent + '/task')) {
+    try {
+      const ids = readFileSync(parent + '/task/' + task + '/children', 'utf8')
+      for (const pid of ids.match(/\d+/g) ?? []) children.add(pid)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error // A short-lived helper thread exited.
+    }
+  }
+  const processes = []
+  for (const pid of children) {
+    try {
+      const exe = readlinkSync('/proc/' + pid + '/exe')
+      if (exe.endsWith('/agentdrome')) processes.push(exe)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+  assert.deepEqual(processes, [release], 'Expected one live business process from ' + build.id)
+}
 
 function restoredPermissions(target, receipt) {
   const root = join(target.host.home, '.local/share/agentdrome-backups')
@@ -100,7 +131,7 @@ export async function runWave(ctx, { disconnect = false, changeGrant = disconnec
   const center = await approve(page, hub, '切换到 ' + next.version, { expected: [next.sha256, '隔离副本'] })
   await restored(hub, center)
   await panel.getByText('批次 ID · ' + center.id, { exact: true }).waitFor()
-  assert.equal(journal(hub).active.sha256, next.sha256)
+  runningRelease(hub, next)
   evidence('F05', '中心升级后重新登录并回读原批次、版本、摘要和执行 ID',
     '中心 ' + base.version + ' → ' + next.version + '，批次与切换回执一致，清单摘要已核对', hub)
   if (disconnect) {
@@ -119,11 +150,11 @@ export async function runWave(ctx, { disconnect = false, changeGrant = disconnec
     await target.host.start()
     const rejected = await waitReceipt(target, null, 'recovered')
     assert.equal(interrupted.id, rejected.id)
-    assert.equal(journal(target).active.sha256, base.sha256)
     const archive = join(target.host.home, '.local/share/agentdrome-backups')
     const account = join(archive, readdirSync(archive)[0])
     assert(!readdirSync(account).some(name => name.startsWith('probe-')))
     await first.getByText(/试点 · 操作失败/).waitFor({ timeout: 45_000 })
+    runningRelease(target, base)
     assert(await button(second, '扩批到此节点').isDisabled())
     assert.equal(journal(other), null)
     evidence('F06', '试点在隔离健康检查阶段中断', '试点自动回退，中心阻止扩批，第二台无安装记录', target)
@@ -138,6 +169,7 @@ export async function runWave(ctx, { disconnect = false, changeGrant = disconnec
   const pilot = await stage(target, '设为首台试点', [next.sha256, '首台试点'])
   await first.getByText(/试点 · 已回读，健康检查通过/).waitFor({ timeout: 45_000 })
   assert.equal(journal(target).installation, pilot.id)
+  runningRelease(target, next)
   assert.equal(journal(other), null)
   if (changeGrant) {
     await grantGate(ctx)
@@ -150,7 +182,8 @@ export async function runWave(ctx, { disconnect = false, changeGrant = disconnec
   const expansion = await stage(other, '扩批到此节点', [next.sha256, '扩批一台'])
   await second.getByText(/扩批 · 已回读，健康检查通过/).waitFor({ timeout: 45_000 })
   assert.equal(journal(other).installation, expansion.id)
-  evidence('F06', '一台试点回报实际健康后才放行扩批', '两台切换到相同清单，试点和扩批均有独立备份与目标回执', other)
+  for (const machine of [hub, target, other]) runningRelease(machine, next)
+  evidence('F06', '一台试点回报实际健康后才放行扩批', '三台的生效版本、清单摘要和业务进程路径一致，试点和扩批均有独立备份与目标回执', other)
   const isolated = await archiveRoundtrip(ctx)
   evidence('F07', '目标独立冷备份、核验和隔离恢复', '浏览器回读三次操作，独立副本未保留管理员设备和中心委托', target)
   await go(hub)
@@ -164,6 +197,6 @@ export async function runWave(ctx, { disconnect = false, changeGrant = disconnec
   evidence('F06', '回退时使用最新状态', '回退后仍能独立核对试点切版后新增的恢复操作', target)
   const rollback = await approve(page, hub, '回退到 ' + base.version, { expected: [base.sha256] })
   await restored(hub, rollback)
-  for (const machine of [hub, target, other]) assert.equal(journal(machine).active.sha256, base.sha256)
+  for (const machine of [hub, target, other]) runningRelease(machine, base)
   await untilUpdate(async () => (await first.innerText()).includes('运行正常') && (await second.innerText()).includes('运行正常'), 'Nodes did not reconnect after center rollback')
 }

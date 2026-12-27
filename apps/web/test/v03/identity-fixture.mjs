@@ -89,6 +89,7 @@ export async function createHost({
     if (startImmediately) await start()
     return {
       home, state, get port() { return actualPort },
+      get pid() { return running() ? child.pid : undefined },
       get origin() { return 'http://localhost:' + actualPort },
       start, stop, close,
       async restart(signal) { await stop(signal); await start() },

@@ -42,6 +42,7 @@ export async function run(ctx) {
   }
   const pair = async (family, original, candidate) => {
     const prior = observe(host, original)
+    assert(prior.count > 0, family + ' must carry state through both transfers')
     await transfer(family, original, candidate, prior.count, 0)
     assert.deepEqual(observe(host, candidate), prior)
     assert.deepEqual(observe(host, original), prior)
@@ -67,9 +68,8 @@ export async function run(ctx) {
   const managed = await transferDefinition(page, host)
   await install(page, 'providers-alt', ['account.import', 'account.resolve'])
   const providers = await pair('providers', 'providers', 'providers-alt')
-  assert(providers >= 1)
   evidence('C10', '核对来源及目标原有记录总数、计划摘要和双向回执，独立比对存储内容。',
-    `账本 ${entries} 条、队列 ${queue} 条、供应商 ${providers} 条，双向内容摘要一致。启动定义库 ${managed} 条，回切后复核同一实例。`)
+    `账本 ${entries} 条、队列状态 ${queue} 条（含游标或序号）、供应商库 ${providers} 条，双向内容摘要一致。启动定义库 ${managed} 条，回切后复核同一实例。`)
 
   console.log('C10 · 切换账号库，分别确认两次重新授权')
   await install(page, 'accounts-reauth', ['provider.references'])
