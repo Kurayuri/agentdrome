@@ -12,6 +12,7 @@ use tokio::{sync::mpsc::Sender, time::timeout_at};
 pub type Stream = Sender<Value>;
 
 use crate::Grants;
+mod audit;
 mod batch;
 mod callbacks;
 mod context;
@@ -73,7 +74,17 @@ impl Executor<'_> {
         dispatched: Option<&mut bool>,
     ) -> Outcome<Value> {
         let context = Context::root(self.registry, plugin, call, stream.is_some());
-        self.run(context, stream, dispatched).await
+        #[cfg(target_os = "linux")]
+        let mut trace = audit::Trace::new(self.store, call);
+        #[cfg(target_os = "linux")]
+        let context = Context {
+            audit: (stream.is_none() && self.scripts.is_some()).then_some(&trace),
+            ..context
+        };
+        let result = self.run(context, stream, dispatched).await;
+        #[cfg(target_os = "linux")]
+        trace.commit(&result)?;
+        result
     }
 
     pub(crate) async fn stream(
@@ -94,40 +105,62 @@ impl Executor<'_> {
         stream: Option<Stream>,
         dispatched: Option<&'a mut bool>,
     ) -> Pin<Box<dyn Future<Output = Outcome<Value>> + Send + 'a>> {
-        Box::pin(self.lifecycle.metrics.measure(context.plugin, context.lease.clone(), async move {
-            context.check(self.registry)?;
-            // Dropping this future cancels the outstanding backend operation
-            // together with its descendants. No scope can extend its parent.
-            let result = tokio::select! {
-                biased;
-                _ = context.lease.revoked() => Err(Fault::new("forbidden", "Plugin authorization was revoked")),
-                result = timeout_at(context.deadline, self.execute(&context, stream, dispatched)) => result.map_err(|_| deadline())?,
-            };
-            context.check(self.registry)?;
-            result.map_err(|error| {
-                // Plugin text may echo arbitrary input. Only the local
-                // distribution may explain a top-level refusal verbatim.
-                if error.code == "plugin_error" && context.parent.is_some() {
-                    let message = (context.trusted_caller
-                        && context.plugin.is_distribution()
-                        && context.call.node == context.call.local_node)
-                        .then(|| {
-                            self.grants.reviewed_message(
-                                context.plugin.id(),
-                                &context.call.capability,
-                                &error.message,
-                            )
-                        })
-                        .flatten()
-                        .unwrap_or("Dependency failed");
-                    Fault::new("plugin_error", message)
-                } else if error.code == "plugin_error" && !context.plugin.is_distribution() {
-                    Fault::new("plugin_error", "Plugin refused request")
-                } else {
-                    error
-                }
-            })
-        }))
+        Box::pin(async move {
+            #[cfg(target_os = "linux")]
+            audit::begin(&context);
+            let result = self
+                .lifecycle
+                .metrics
+                .measure(
+                    context.plugin,
+                    context.lease.clone(),
+                    self.checked(&context, stream, dispatched),
+                )
+                .await;
+            #[cfg(target_os = "linux")]
+            audit::finish(&context, &result);
+            result
+        })
+    }
+
+    async fn checked(
+        &self,
+        context: &Context<'_>,
+        stream: Option<Stream>,
+        dispatched: Option<&mut bool>,
+    ) -> Outcome<Value> {
+        context.check(self.registry)?;
+        // Dropping this future cancels the outstanding backend operation
+        // together with its descendants. No scope can extend its parent.
+        let result = tokio::select! {
+            biased;
+            _ = context.lease.revoked() => Err(Fault::new("forbidden", "Plugin authorization was revoked")),
+            result = timeout_at(context.deadline, self.execute(context, stream, dispatched)) => result.map_err(|_| deadline())?,
+        };
+        context.check(self.registry)?;
+        result.map_err(|error| {
+            // Plugin text may echo arbitrary input. Only the local
+            // distribution may explain a top-level refusal verbatim.
+            if error.code == "plugin_error" && context.parent.is_some() {
+                let message = (context.trusted_caller
+                    && context.plugin.is_distribution()
+                    && context.call.node == context.call.local_node)
+                    .then(|| {
+                        self.grants.reviewed_message(
+                            context.plugin.id(),
+                            &context.call.capability,
+                            &error.message,
+                        )
+                    })
+                    .flatten()
+                    .unwrap_or("Dependency failed");
+                Fault::new("plugin_error", message)
+            } else if error.code == "plugin_error" && !context.plugin.is_distribution() {
+                Fault::new("plugin_error", "Plugin refused request")
+            } else {
+                error
+            }
+        })
     }
 
     async fn execute(
@@ -156,7 +189,18 @@ impl Executor<'_> {
                 &context.path,
                 Some(&context.lease),
             )
-            .map_err(|_| Fault::new("unavailable", "Required plugin service unavailable"))?;
+            .map_err(|_blocked| {
+                #[cfg(target_os = "linux")]
+                audit::blocked(
+                    context,
+                    if _blocked.reason == "cycle" {
+                        audit::Block::Cycle
+                    } else {
+                        audit::Block::Unavailable
+                    },
+                );
+                Fault::new("unavailable", "Required plugin service unavailable")
+            })?;
         let verified = self.registry.verified(plugin)?;
         verified.check(&cap.id)?;
         context.check(self.registry)?;
@@ -284,16 +328,23 @@ impl Executor<'_> {
             .ok_or_else(|| bad("Missing dependency name"))?;
         if self.registry.host_only(name) || !caller.info.manifest.requires.iter().any(|s| s == name)
         {
+            #[cfg(target_os = "linux")]
+            audit::blocked(context, audit::Block::Undeclared);
             return Err(bad("Undeclared plugin dependency"));
         }
         let mut req = Invoke::new(name, params["input"].clone()).app(&parent.app);
         req.instance = parent.instance.clone();
-        let service = self.registry.resolve(&req, 1)?;
+        let service = self.registry.resolve(&req, 1).inspect_err(|_| {
+            #[cfg(target_os = "linux")]
+            audit::blocked(context, audit::Block::Unavailable);
+        })?;
         let target = service.provider;
         let cap = service.capability;
         if !service.authorized(caller, self.grants)
             || (cap.effect != Effect::Read && parent.phase != Phase::Apply)
         {
+            #[cfg(target_os = "linux")]
+            audit::blocked(context, audit::Block::Forbidden);
             return Err(Fault::new(
                 "forbidden",
                 "Dependency does not permit this call",

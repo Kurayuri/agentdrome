@@ -276,9 +276,7 @@ impl App {
                 }
                 Ok(json!(snapshot))
             }
-            "audit" => Ok(
-                json!({"entries":self.core.store().audit().map_err(|_|Fault::new("storage_error","Could not read log"))?}),
-            ),
+            "audit" => Ok(json!({"entries":self.core.audit_for(from)?})),
             "invoke" | "invoke.read.v1" if req.method == "invoke" || read_only => {
                 let invoke: Invoke = serde_json::from_value(req.params).map_err(|_| invalid())?;
                 if from == Origin::Remote

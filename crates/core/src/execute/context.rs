@@ -15,6 +15,10 @@ pub(super) struct Context<'a> {
     pub path: Vec<String>,
     pub id: Uuid,
     pub parent: Option<Uuid>,
+    #[cfg(target_os = "linux")]
+    pub audit: Option<&'a super::audit::Trace<'a>>,
+    #[cfg(target_os = "linux")]
+    pub ancestor: Option<&'a Context<'a>>,
     pub trusted_caller: bool,
 }
 
@@ -30,17 +34,30 @@ impl<'a> Context<'a> {
             path: vec![call.capability.clone()],
             id: Uuid::new_v4(),
             parent: None,
+            #[cfg(target_os = "linux")]
+            audit: None,
+            #[cfg(target_os = "linux")]
+            ancestor: None,
             trusted_caller: false,
         }
     }
 
     pub fn child<'b>(
-        &self,
+        &'b self,
         plugin: &'b Plugin,
         call: &'b Call,
         maximum: Option<Duration>,
     ) -> Outcome<Context<'b>> {
         if self.path.len() >= 8 || self.path.contains(&call.capability) {
+            #[cfg(target_os = "linux")]
+            super::audit::blocked(
+                self,
+                if self.path.len() >= 8 {
+                    super::audit::Block::Depth
+                } else {
+                    super::audit::Block::Cycle
+                },
+            );
             return Err(bad("Cyclic plugin dependency or depth limit exceeded"));
         }
         self.lease.include(plugin.id())?;
@@ -57,6 +74,10 @@ impl<'a> Context<'a> {
             path,
             id: Uuid::new_v4(),
             parent: Some(self.id),
+            #[cfg(target_os = "linux")]
+            audit: self.audit,
+            #[cfg(target_os = "linux")]
+            ancestor: Some(self),
             trusted_caller: self.plugin.is_distribution(),
         })
     }

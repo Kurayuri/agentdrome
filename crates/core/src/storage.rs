@@ -216,10 +216,19 @@ impl Store {
         Ok(())
     }
     pub fn audit(&self) -> Result<Vec<Audit>> {
+        self.recent_audit(None)
+    }
+    pub(crate) fn recent_audit(&self, exclude_status: Option<&str>) -> Result<Vec<Audit>> {
         let db = self.db()?;
-        let mut stmt = db.prepare("SELECT entry FROM audit ORDER BY seq DESC LIMIT 150")?;
+        // Apply visibility before the window so a burst of private traces
+        // cannot displace every public row from the management UI.
+        let mut stmt = db.prepare(
+            "SELECT entry FROM audit
+             WHERE ?1 IS NULL OR json_extract(entry, '$.status') IS NOT ?1
+             ORDER BY seq DESC LIMIT 150",
+        )?;
         let mut out = Vec::new();
-        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        for row in stmt.query_map([exclude_status], |r| r.get::<_, String>(0))? {
             out.push(serde_json::from_str(&row?)?)
         }
         Ok(out)
@@ -229,6 +238,36 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_events_do_not_consume_the_visible_audit_window() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::open(&tmp.path().join("owner"))?;
+        let mut entry = Audit {
+            id: "first".into(),
+            operation: None,
+            at: now(),
+            capability: "sample.write".into(),
+            app: "sample".into(),
+            instance: "default".into(),
+            plugin: "p".into(),
+            status: "ok".into(),
+            message: String::new(),
+        };
+        store.append(&entry)?;
+        entry.status = "private".into();
+        for n in 0..151 {
+            entry.id = n.to_string();
+            store.append(&entry)?;
+        }
+        let private = store.audit()?;
+        assert_eq!(private.len(), 150);
+        assert_eq!(private.first().unwrap().id, "150");
+        let public = store.recent_audit(Some("private"))?;
+        assert_eq!(public.len(), 1);
+        assert_eq!(public[0].id, "first");
+        Ok(())
+    }
+
     #[test]
     fn interrupted_action_is_recorded_once_without_replay() -> Result<()> {
         let tmp = tempfile::tempdir()?;

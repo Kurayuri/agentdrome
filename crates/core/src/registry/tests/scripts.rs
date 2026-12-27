@@ -1,5 +1,7 @@
 //! Core dispatch with a real Node worker and synchronous v1 callbacks. Use
 //! a fixed registry to test the executor separately from package installation.
+mod audit;
+
 use super::*;
 use crate::{CordisPlugin, CordisSupervisor, Core, Origin};
 use anyhow::Context;
@@ -26,6 +28,11 @@ export const apply = definePlugin({
       while (!existsSync('go')) await delay(5)
     }
     if (input.bad) return 'wrong schema'
+    if (input.fail) throw new Error(input.fail)
+    if (input.many) {
+      for (let i = 0; i < 70; i++) await ctx.ad.call('metric.read', {})
+      return {data: true}
+    }
     return { pid: process.pid, mode: ctx.ad.mode, data: await ctx.ad.call('metric.read', input) }
   })
   ctx.ad.handle('brief.help', async input => {
@@ -96,7 +103,8 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"total":7}}\n'"#,
         Manifest::new("report", "Report", "")
             .requires("brief.show")
             .requires("brief.help")
-            .capability(Capability::new("report.read", "Report", Effect::Read)),
+            .capability(Capability::new("report.read", "Report", Effect::Read))
+            .capability(Capability::new("report.change", "Change", Effect::Write)),
         r#"case "$frame" in
     *'"loop":true'*) echo '{"jsonrpc":"2.0","id":2,"method":"host.call","params":{"capability":"brief.help","input":{"try":"report.read"}}}';;
     *) echo '{"jsonrpc":"2.0","id":2,"method":"host.call","params":{"capability":"brief.show","input":{"query":true}}}';;
@@ -190,6 +198,21 @@ async fn temporary_scopes_round_trip_and_cannot_escalate() -> anyhow::Result<()>
     .await??;
     assert!(cycle["result"].is_string(), "{cycle}");
     assert_eq!(fs::read_to_string(&seen)?.lines().count(), 1);
+    let entries = core.audit_for(Origin::Cli)?;
+    assert_eq!(entries.len(), 6);
+    let last = chain(&entries[0])?;
+    assert_eq!(last["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(last["steps"][1]["blocked"], json!(["cycle"]));
+    assert_eq!(chain(&entries[4])?["steps"][0]["status"], "protocol");
+    let contents = serde_json::to_string(&entries)?;
+    for hidden in [
+        "metric.write",
+        "metric.extra",
+        "plugin.enable",
+        "wrong schema",
+    ] {
+        assert!(!contents.contains(hidden));
+    }
     Ok(())
 }
 #[tokio::test]
@@ -224,6 +247,12 @@ async fn serving_host_withdraws_the_proxy_without_restarting_an_independent_hand
             .code,
         "forbidden"
     );
+    let audit = core.audit_for(Origin::Cli)?;
+    let interrupted = audit
+        .iter()
+        .find(|row| row.status == "cordis_chain")
+        .unwrap();
+    assert_eq!(chain(interrupted)?["steps"][0]["status"], "forbidden");
     fs::write(data.join("go"), "ok")?;
     assert!(invoke(&core, "brief.show", json!({})).await.is_err());
     let help = invoke(&core, "brief.help", json!({}))
@@ -302,4 +331,11 @@ async fn cancelled_package_trials_dispose_before_the_committed_scope_resumes() -
     let effects = fs::read_to_string(core.store.home().join("cordis/brief/marks"))?;
     assert_eq!(effects, "open service\nclose service\n".repeat(9));
     Ok(())
+}
+
+fn chain(row: &agentdrome_contracts::Audit) -> anyhow::Result<Value> {
+    assert_eq!(row.status, "cordis_chain");
+    assert!(serde_json::to_vec(&row)?.len() <= 12 * 1024);
+    uuid::Uuid::parse_str(row.operation.as_ref().unwrap())?;
+    Ok(serde_json::from_str(&row.message)?)
 }
