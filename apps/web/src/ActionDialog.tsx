@@ -9,6 +9,7 @@ import { collectors } from './applications'
 import type { Account } from './Accounts'
 import { accountReferences, compatibleSave } from './native/catalog'
 import { DefaultLoginDialog } from './DefaultLogin'
+import { LoginReviewDialog } from './native/LoginReview'
 import { CallerFields } from './callers/CallerFields'
 import { MaintenanceDialog } from './ledger/MaintenanceDialog'
 import { maintenanceId } from './ledger/maintenance'
@@ -25,6 +26,8 @@ type DialogProps = { request: Request; onClose: () => void }
 // Commands and the plugin list must use the same scope and receipt checks
 // as local settings, even when the caller supplies fixed values.
 export function ActionDialog({ request, onClose }: DialogProps) {
+  if (request.loginReview)
+    return <LoginReviewDialog request={request} onClose={onClose} />
   if (request.action.capability.id === 'account.verify_default')
     return <DefaultLoginDialog request={request} onClose={onClose} />
   if (request.action.capability.id === 'provider.save' && !request.options?.account_id)

@@ -56,7 +56,7 @@ export function useActionTarget(
     !isLocal || plugin !== 'callers' || !callerAction(actions, app, id.slice('caller.'.length))
   )
   const pin = supports_expected_plugin === true && isLocal && !management &&
-    (capability.effect !== 'read' || project || extension)
+    (capability.effect !== 'read' || project || extension || id === 'account.login' || id === 'account.verify')
 
   let problem: string | undefined
   if (project && (!isLocal || !supports_expected_plugin || capability.visibility !== 'local' || current?.plugin !== plugin))

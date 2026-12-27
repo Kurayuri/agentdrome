@@ -18,6 +18,7 @@ import { verifyLocal } from './local-browser.mjs'
 import { verifyNodeLedger, verifyProxy } from './proxy-browser.mjs'
 import { installFilters } from './filter-browser.mjs'
 import { verifyQuota } from './quota-browser.mjs'
+import { verifyLocalLogin } from './login-review-browser.mjs'
 import { verifyCallers } from './callers-browser.mjs'
 import { verifyAccountTransfer } from './account-transfer-browser.mjs'
 import { verifyAnalysis } from './analysis-browser.mjs'
@@ -450,6 +451,7 @@ async function verify() {
   assert.equal(await modal.getByText('已验证', { exact: true }).count(), 0)
   await capture('native-login')
   await button('关闭窗口', modal).click()
+  await verifyLocalLogin({ page, hub, nav, modal, button, capture, checkpoint })
   // The fixture Codex has no signed-in workspace. No check may silently
   // refresh the login, request quota, or turn a missing proof into success.
   await button('核实默认工作区').click()
@@ -512,6 +514,8 @@ async function verify() {
   await modal.getByRole('button', { name: /Worker/ }).click()
   await page.getByText('中心分配').waitFor()
   assert.equal(await button('核实默认工作区').count(), 0)
+  assert.equal(await button('核实本机登录').count(), 0)
+  assert.equal(await button('核实受管登录').count(), 0)
   assert.equal(await button('本机代理').count(), 0)
   await button('登录指引', agyLogin).click()
   await button('查询', modal).click()

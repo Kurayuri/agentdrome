@@ -186,7 +186,9 @@ it('pins reads, explicit identity verification, managed instances and activation
   expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
   await user.click(modal().getByText('我已完成，核实登录'))
   await modal().findByText('已验证')
-  expect(calls.at(-1)?.input).toEqual({ account_id: account.id, account_revision: 7 })
+  expect(calls.find((c) => c.capability === 'account.verify')?.input)
+    .toEqual({ account_id: account.id, account_revision: 7 })
+  expect(calls.at(-1)?.capability).toBe('account.status')
   await user.click(modal().getByText('关闭窗口'))
   await user.click(screen.getByText('受管实例'))
   await screen.findByText(instance.command)
@@ -195,7 +197,7 @@ it('pins reads, explicit identity verification, managed instances and activation
   await modal().findByText(command)
   expect(calls.at(-1)?.input).toEqual({ provider_id: provider.id })
   expect(calls.filter((c) => c.expected_plugin === owner).map((c) => c.capability)).toEqual([
-    'account.status', 'account.login', 'account.verify', 'instance.list', 'provider.activate',
+    'account.status', 'account.login', 'account.verify', 'account.status', 'instance.list', 'provider.activate',
   ])
 })
 

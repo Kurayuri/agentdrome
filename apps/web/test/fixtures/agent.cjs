@@ -5,6 +5,8 @@ async function run() {
     case 'help login':
       return '--status'
     case 'login --status':
+      if (require('node:fs').existsSync(require('node:path').join(__dirname, 'fixture-signed-out')))
+        process.exitCode = 1
       return
     case 'help usage':
       return '--json'

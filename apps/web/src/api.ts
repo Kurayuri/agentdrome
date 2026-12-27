@@ -160,7 +160,7 @@ export function apiClient(token: string, expire: () => void) {
       action.plugin && !capability.id.startsWith('plugin.') &&
       (mutation ||
         nativeExtension(action) ||
-        (capability.id === 'account.verify_default' && capability.effect === 'read') ||
+        (['account.verify_default', 'account.verify', 'account.login'].includes(capability.id) && capability.effect === 'read') ||
         (capability.id === 'simulation.compare' && capability.effect === 'read') ||
         projectAction(capability.id))
         ? action.plugin

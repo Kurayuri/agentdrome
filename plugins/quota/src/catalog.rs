@@ -55,6 +55,11 @@ pub struct Entry {
     provider_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     account_name: Option<String>,
+    // The public revision of the target host's local account (account.list).
+    // A remote directory is not authority to call the local account.verify.
+    // Keep the historical TargetRef and its revision digest unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_revision: Option<u64>,
     // Internal parameters stay private. Even here a billing adapter receives
     // only the exact public binding and must resolve it again at the source.
     #[serde(skip)]
@@ -252,6 +257,16 @@ impl Directory<'_> {
             target,
             app: call.app.clone(),
             node: call.node.clone(),
+            account_revision: a
+                .filter(|a| {
+                    native
+                        && a.kind == "native"
+                        && a.custody == "local"
+                        && custody == "local"
+                        && !call.local_node.is_empty()
+                        && call.node == call.local_node
+                })
+                .map(|a| a.revision),
             custody,
             kind: if native { "native" } else { "balance" },
             login_status: route.login_status.to_owned(),

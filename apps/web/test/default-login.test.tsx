@@ -34,7 +34,11 @@ function plugin(id: string, app: string, ids: string[]): Plugin {
       capabilities: ids.map((id): Capability => ({
         id, title: id, version: 1, description: '', resource: '', effect: 'read', presentation: '',
         visibility: id.startsWith('account.verify') ? 'local' : 'public',
-        input_schema: {}, output_schema: {},
+        input_schema: {
+          properties: id === 'account.login' || id === 'account.verify'
+            ? { account_id: { type: 'string' }, account_revision: { type: 'integer' } }
+            : {},
+        }, output_schema: {},
       })),
     },
   }
@@ -47,7 +51,7 @@ function setup({
   node?: Host; app?: string; legacy?: boolean; builtin?: boolean; targets?: QuotaTarget[]
   history?: Sample[]; input?: Request['input']; desktop?: boolean
 } = {}) {
-  const native = plugin(app, app, ['account.login', 'account.verify', ...(legacy ? [] : ['account.verify_default'])])
+  const native = plugin(app === 'agy' ? 'antigravity' : app, app, ['account.login', 'account.verify', ...(legacy ? [] : ['account.verify_default'])])
   native.builtin = builtin
   const snapshot: Snapshot = {
     node, nodes: [home, peer], bindings: [], supports_expected_plugin: true,
@@ -64,9 +68,12 @@ function setup({
     const results: Record<string, unknown> = {
       'account.verify_default': result,
       'account.login': {
-        app, status: 'action_required', command: 'codex login', scope: 'current_login',
+        app, status: 'action_required', command: app === 'agy' ? 'agy' : 'codex login', scope: 'current_login',
       },
-      'account.verify': {
+      'account.verify': body.input.account_id ? {
+        app, status: 'verified', instance: 'default', scope: 'managed_cli', ...body.input,
+        verified: true, login_status: 'authenticated', message: '受管目录与客户端一致。',
+      } : {
         app, status: 'authenticated', instance: 'default', scope: 'current_login',
         verified: false, login_status: 'authenticated', message: '默认客户端已登录。',
       },
@@ -124,6 +131,7 @@ it('sends only the local boolean contract after an explicit click and renders no
     expected_plugin: 'codex', input: { quota: true, verify_default: true },
   }])
   expect(screen.getByText(/不能确认上游授权仍有效/)).toBeTruthy()
+  expect(screen.getByText(/本机核实时间/)).toBeTruthy()
   for (const marker of [secret, pool]) {
     expect(document.body.textContent).not.toContain(marker)
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain(marker)
@@ -227,7 +235,7 @@ it.each([
   await user.click(await screen.findByRole('button', { name }))
   expect(launch).toHaveBeenCalledWith({
     action: expect.objectContaining({
-      app: target.app, instance: 'default', plugin: target.app,
+      app: target.app, instance: 'default', plugin: target.app === 'agy' ? 'antigravity' : target.app,
       capability: expect.objectContaining({ id: 'account.login', effect: 'read' }),
     }),
     fixed: true, input,
@@ -265,4 +273,62 @@ it('never derives a login action from history, even for the same target revision
   await screen.findByText('就绪')
   expect(screen.queryByRole('button', { name: /登录指引/ })).toBeNull()
   expect(launch).not.toHaveBeenCalled()
+})
+
+it.each([managed, routed])('rechecks the exact managed login revision of an expired target %#', async (target) => {
+  const { calls, user } = setup({ targets: [{ ...target, account_revision: 7 }] })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  expect(screen.getByText(/不能证明上游授权已恢复/)).toBeTruthy()
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+  await user.click(button('开始核实'))
+  await screen.findByText('受管目录与客户端一致。')
+  expect(calls.filter((c) => c.capability === 'account.verify')).toEqual([{
+    node: home.id, instance: 'default', app: 'codex', expected_plugin: 'codex', capability: 'account.verify',
+    input: { account_id: account, account_revision: 7 },
+  }])
+  expect(calls.filter((c) => c.capability === 'quota.targets')).toHaveLength(2)
+  expect(calls.filter((c) => c.capability === 'telemetry.quota_status')).toHaveLength(1)
+  expect(calls.every((c) => ['account.verify', 'quota.targets', 'telemetry.quota_status'].includes(c.capability))).toBe(true)
+})
+
+it('keeps the managed guide but never defaults when an older directory lacks a revision', async () => {
+  setup({ targets: [managed] })
+  await screen.findByText('受管登录指引')
+  expect(screen.queryByText('复核本机登录')).toBeNull()
+  expect(screen.queryByText('默认登录指引')).toBeNull()
+})
+
+const ready = { ...current, pool_ref: pool, status: 'ready', available: true, login_status: 'authenticated' }
+const observed: Sample = {
+  node: home.id, app: 'codex', provider: 'native', at: 0, status: 'auth_expired', metrics: [],
+  target_v2: { id: current.id, revision: current.revision, pool_ref: pool },
+}
+
+it('offers a separate local check for a recent upstream failure without amending that observation', async () => {
+  const history = [{ ...observed, at: Math.floor(Date.now() / 1000) - 10 }]
+  const { user, calls } = setup({ targets: [ready], history })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  expect(screen.getByText(/额度观测记录了授权过期/)).toBeTruthy()
+  await user.click(button('开始核实'))
+  await screen.findByText(/本机核实时间/)
+  expect(screen.getByText(/不能证明上游授权已恢复/)).toBeTruthy()
+  await user.click(button('关闭窗口'))
+  expect(screen.getByText('授权过期', { selector: '.badge' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /登录指引/ })).toBeNull()
+  expect(calls.filter((c) => c.capability === 'account.verify').map((c) => c.input)).toEqual([{}])
+  expect(calls.filter((c) => c.capability === 'telemetry.quota_status')).toHaveLength(1)
+})
+
+it.each([
+  { seconds: -3605 }, { seconds: 60 }, { result: 'ok' }, { result: 'timeout' },
+  { change: { pool_ref: 'other' } }, { change: { pool_ref: undefined } },
+  { change: { account_ref: account } }, { change: { revision: 'b'.repeat(64) } },
+])('cannot infer a repair target from stale or inconsistent evidence %#', async ({ seconds, result, change }) => {
+  setup({ targets: [ready], history: [{
+    ...observed, at: Math.floor(Date.now() / 1000) + (seconds ?? -5), status: result ?? observed.status,
+    target_v2: { ...observed.target_v2, ...change },
+  }] })
+  await screen.findByText('就绪')
+  await screen.findByText('暂无成功样本')
+  expect(screen.queryByRole('button', { name: /复核本机登录|登录指引/ })).toBeNull()
 })
