@@ -19,7 +19,7 @@ const statuses = {
   inconclusive: '无法判定',
 }
 
-const reasons = {
+export const reasons = {
   clock_changed: '本机时间回退',
   interrupted: '执行中断',
   in_progress: '已有探测在执行',

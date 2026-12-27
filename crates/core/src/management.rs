@@ -42,6 +42,29 @@ fn selected<'a>(
 }
 
 impl Core {
+    /// Report the actual resolver decision without invoking an executable.
+    pub async fn managed_resolution(
+        &self,
+        req: &Invoke,
+        generation: u64,
+        effect: Effect,
+    ) -> Outcome<(String, bool)> {
+        let registry = self.registry.read().await;
+        if generation != registry.generation {
+            return Err(changed());
+        }
+        let selected = registry.select(req)?;
+        if selected.capability(&req.capability)?.effect != effect
+            || req
+                .expected_plugin
+                .as_deref()
+                .is_some_and(|id| id != selected.id())
+        {
+            return Err(changed());
+        }
+        Ok((selected.id().to_owned(), selected.info.builtin))
+    }
+
     /// Restrict a legacy UI or peer to reads after an installation opts into
     /// target-issued management actions. Check effect under the same selection
     /// lock that dispatches the request, including during a binding change.
@@ -161,6 +184,21 @@ esac
                     .is_err()
             );
         }
+        assert_eq!(
+            core.managed_resolution(&request, generation, Effect::Write)
+                .await?,
+            ("fixture".to_string(), true)
+        );
+        assert!(
+            core.managed_resolution(&request, generation, Effect::Read)
+                .await
+                .is_err()
+        );
+        assert!(
+            core.managed_resolution(&request, generation + 1, Effect::Write)
+                .await
+                .is_err()
+        );
         assert!(!home.join("calls").exists());
         let read = Invoke::new("sample.read", json!({}));
         assert_eq!(

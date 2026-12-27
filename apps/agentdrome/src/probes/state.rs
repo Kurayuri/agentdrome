@@ -1,6 +1,7 @@
 //! Decisions and receipts live in the host store. A model run is charged
 //! and its window consumed before spawn. No failure path reissues the call.
 use super::{Arm, Kind, Native, Window};
+use crate::management::schedule::Lease;
 use agentdrome_contracts::{Audit, Fault, Outcome, now};
 use agentdrome_core::Store;
 use serde::{Deserialize, Serialize};
@@ -82,7 +83,15 @@ fn storage(_: impl Sized) -> Fault {
 
 impl State {
     pub fn load(store: &Store) -> Outcome<Self> {
-        Ok(store.get(KEY).map_err(storage)?.unwrap_or_default())
+        let mut state: Self = store.get(KEY).map_err(storage)?.unwrap_or_default();
+        for (kind, lane) in &mut state.lanes {
+            if lane.plan.is_some() && !Lease::valid(store, kind.lease(), lane.epoch)? {
+                // Revocation suppresses admission immediately and leaves the
+                // consumed windows, reservations and receipts intact.
+                lane.plan = None;
+            }
+        }
+        Ok(state)
     }
 
     pub fn plan(&self, kind: Kind) -> Option<&Plan> {
@@ -124,12 +133,29 @@ impl State {
         plan: Option<Plan>,
         at: i64,
     ) -> Outcome<()> {
+        self.update_managed(store, kind, plan, at, None)
+    }
+
+    pub fn update_managed(
+        &mut self,
+        store: &Store,
+        kind: Kind,
+        plan: Option<Plan>,
+        at: i64,
+        lease: Option<Lease>,
+    ) -> Outcome<()> {
         let lane = self.lanes.entry(kind).or_default();
         lane.epoch = lane.epoch.checked_add(1).ok_or_else(|| storage(()))?;
         let status = if plan.is_some() { "armed" } else { "disabled" };
         lane.plan = plan;
         lane.checked = None;
-        self.record(store, kind, at, status, "", 0)?;
+        if lease.as_ref().is_some_and(|l| l.revision != lane.epoch) {
+            return Err(storage(()));
+        }
+        let audit = self.push(kind, at, status, "", 0)?;
+        store
+            .set_many_with_audit(&[(KEY, json!(self)), (kind.lease(), json!(lease))], &audit)
+            .map_err(storage)?;
         Ok(())
     }
 
@@ -226,9 +252,21 @@ impl State {
         reason: &str,
         cost: u64,
     ) -> Outcome<String> {
-        let id = Uuid::new_v4().to_string();
+        let audit = self.push(kind, at, status, reason, cost)?;
+        store.set_with_audit(KEY, self, &audit).map_err(storage)?;
+        audit.operation.ok_or_else(|| storage(()))
+    }
+
+    fn push(
+        &mut self,
+        kind: Kind,
+        at: i64,
+        status: &str,
+        reason: &str,
+        cost: u64,
+    ) -> Outcome<Audit> {
         let entry = Entry {
-            id: id.clone(),
+            id: Uuid::new_v4().to_string(),
             kind,
             started_at: at,
             finished_at: (status != "running").then_some(at),
@@ -246,8 +284,7 @@ impl State {
                 .ok_or_else(|| storage(()))?;
             self.history.remove(index);
         }
-        store.set_with_audit(KEY, self, &audit).map_err(storage)?;
-        Ok(id)
+        Ok(audit)
     }
 
     pub fn finish(&mut self, store: &Store, id: &str, status: &str, reason: &str) -> Outcome<()> {

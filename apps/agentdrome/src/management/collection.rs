@@ -104,11 +104,14 @@ impl Module for Collection {
     }
 
     async fn apply(&self, ctx: &Context<'_>, _input: Value, plan: Plan) -> Outcome<Value> {
-        ctx.check()?;
+        let revision = plan.guard["diff"]["after"]["revision"]
+            .as_u64()
+            .ok_or_else(invalid)?;
+        let lease = super::schedule::Lease::issue(ctx, revision)?;
         ctx.app.management.console()?.controls.managed_schedule(
             ctx.app.core.store(),
             plan.guard["request"].clone(),
-            Some(&plan.guard["diff"]),
+            Some((&plan.guard["diff"], lease)),
         )
     }
 }

@@ -236,6 +236,10 @@ impl Module for Pairing {
                 let Selection { id } = decode(input)?;
                 let peer = trust::find(app, id)?;
                 trust::change(app, &peer, false, BTreeSet::new())?;
+                app.management
+                    .console()?
+                    .controls
+                    .recheck_schedule(app.core.store())?;
                 // Prevent old receipts from admitting the same node on a
                 // later pairing, even with an identical certificate.
                 let mut book = state.book()?;

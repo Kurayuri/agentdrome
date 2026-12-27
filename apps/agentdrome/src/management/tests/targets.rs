@@ -347,3 +347,39 @@ async fn cancelling_collection_creates_no_legacy_ticket_or_second_audit_trace() 
     assert_eq!(rows[0].status, "cancelled");
     Ok(())
 }
+
+#[tokio::test]
+async fn passive_probe_access_is_independent_of_spend_and_native_checks() -> Result<()> {
+    let pair = Pair::connect().await?;
+    pair.delegate(&["probes.read"])?;
+    let status = pair
+        .rpc(json!({"type":"query","action":"probes.status","input":{}}))
+        .await?;
+    assert_eq!(status["result"]["automatic"], false);
+    for (command, action) in [
+        ("query", "probes.window"),
+        ("query", "probes.inspect"),
+        ("preview", "probes.arm"),
+        ("preview", "probes.run"),
+        ("preview", "probes.disarm"),
+        ("query", "notifications.status"),
+    ] {
+        let req = json!({"type":command,"action":action,"input":{}});
+        assert_eq!(error(pair.rpc(req).await), "forbidden");
+    }
+    pair.delegate(&["probes.arm", "probes.run"])?;
+    let plan = json!({"kind":"lmfpd","model":"test-a","every":60,
+        "max_runs":1,"cost_microusd":1,"daily_microusd":1});
+    for (action, input) in [
+        ("probes.arm", json!({"config":plan,"paid":false})),
+        ("probes.run", json!({"kind":"lmfpd","paid":false})),
+    ] {
+        let mut request = json!({"type":"preview","action":action,"input":input});
+        assert_eq!(error(pair.rpc(request.clone()).await), "forbidden");
+        request["input"]["paid"] = json!(true);
+        request["input"]["executable"] = json!("untrusted");
+        assert_eq!(error(pair.rpc(request).await), "invalid_request");
+    }
+    assert!(pair.leaf.core.store().get::<Value>("probes.v1")?.is_none());
+    Ok(())
+}

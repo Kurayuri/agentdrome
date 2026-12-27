@@ -53,6 +53,7 @@ version = "0.2.1"
 dependencies = [
  "agentdrome-contracts",
  "agentdrome-core",
+ "agentdrome-metrics",
  "agentdrome-native-spec",
  "agentdrome-platform",
  "agentdrome-transport",

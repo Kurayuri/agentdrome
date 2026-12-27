@@ -33,6 +33,7 @@ sha2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+agentdrome-metrics.workspace = true
 ring.workspace = true
 rusqlite.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }

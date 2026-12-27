@@ -121,3 +121,41 @@ fn disabling_or_revising_a_schedule_does_not_reset_the_day_count() {
     assert_eq!(state.epoch(Kicker), 3);
     assert_eq!(state.view(DAY)["jobs"][0]["runs_today"], 1);
 }
+
+#[test]
+fn regrant_and_restart_never_revive_remote_spending_or_erase_usage() {
+    let (_home, store) = store();
+    let mut grant = json!({"revision":7,"destination":"node:fingerprint","scopes":["probes.arm"]});
+    let authority = "management.delegation.v1";
+    store.set(authority, &grant).unwrap();
+    let mut state = State::default();
+    let lease = serde_json::from_value(json!({"revision":1,"grant":grant})).unwrap();
+    state
+        .update_managed(&store, Kicker, Some(plan(Kicker)), DAY, Some(lease))
+        .unwrap();
+    state.update(&store, Lmfpd, Some(plan(Lmfpd)), DAY).unwrap();
+    let receipt = state.reserve(&store, Kicker, DAY).unwrap();
+    state.finish(&store, &receipt, "ok", "").unwrap();
+    assert!(State::load(&store).unwrap().due(Kicker, DAY + 120));
+    grant["revision"] = json!(8);
+    grant["scopes"] = json!([]);
+    store.set(authority, &grant).unwrap();
+    assert!(!State::load(&store).unwrap().due(Kicker, DAY + 120));
+    grant["revision"] = json!(9);
+    grant["scopes"] = json!(["probes.arm"]);
+    store.set(authority, &grant).unwrap();
+    State::recover(&store).unwrap();
+    let mut current = State::load(&store).unwrap();
+    assert!(!current.due(Kicker, DAY + 120));
+    assert!(current.due(Lmfpd, DAY + 120));
+    assert_eq!(current.view(DAY)["jobs"][0]["reserved_microusd"], 100);
+    // A new, independent local approval is not a continuation of the lease.
+    current
+        .update(&store, Kicker, Some(plan(Kicker)), DAY + 120)
+        .unwrap();
+    grant["revision"] = json!(10);
+    store.set(authority, &grant).unwrap();
+    let state = State::load(&store).unwrap();
+    assert!(state.due(Kicker, DAY + 120));
+    assert_eq!(state.view(DAY)["jobs"][0]["runs_today"], 1);
+}

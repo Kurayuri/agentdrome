@@ -31,15 +31,15 @@ function Reader({ kind }: { kind: ProbeKind }) {
   return <small>{available ? '只读插件可用' : '只读插件不可用'}</small>
 }
 
-function Schedules({ jobs }: { jobs: ProbeJob[] }) {
+export function Schedules({ jobs, managed = false }: { jobs: ProbeJob[]; managed?: boolean }) {
   return (
-    <Table columns={['本机检查', '模型请求计划', '今日预扣 · UTC', '检查与尝试']}>
+    <Table columns={[managed ? '目标检查' : '本机检查', '模型请求计划', '今日预扣 · UTC', '检查与尝试']}>
       {jobs.map(({ kind, plan, runs, reserved, checked, attempted, next }) => (
         <tr key={kind}>
           <td className="wrap">
             <div className="stack">
               <strong>{checks[kind].name} · {checks[kind].title}</strong>
-              <Reader kind={kind} />
+              {!managed && <Reader kind={kind} />}
             </div>
           </td>
           <td className="wrap">
@@ -73,7 +73,7 @@ function Schedules({ jobs }: { jobs: ProbeJob[] }) {
   )
 }
 
-function ProbeLog({ events }: { events: ProbeEvent[] }) {
+export function ProbeLog({ events }: { events: ProbeEvent[] }) {
   const [show, setShow] = useState(false)
   const [offset, setOffset] = useState(0)
   const start = offset < events.length ? offset : 0

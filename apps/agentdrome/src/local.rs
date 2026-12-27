@@ -5,6 +5,8 @@ mod devices;
 mod schedule;
 
 pub use devices::token;
+#[cfg(target_os = "linux")]
+pub use schedule::approved as collection_approved;
 pub use schedule::{Schedule, apply_schedule};
 
 use crate::host::invalid;
@@ -192,7 +194,7 @@ impl Controls {
         &self,
         store: &Store,
         input: Value,
-        expected: Option<&Value>,
+        expected: Option<(&Value, Option<crate::management::schedule::Lease>)>,
     ) -> Outcome<Value> {
         let mut state = self.state.lock().map_err(storage)?;
         let command = serde_json::from_value(input).map_err(|_| invalid())?;
@@ -204,11 +206,12 @@ impl Controls {
             _ => return Err(invalid()),
         };
         let diff = json!({"before":state.settings.managed_view(), "after":next.managed_view()});
-        if let Some(expected) = expected {
-            if &diff != expected {
+        if let Some((expected, lease)) = expected {
+            if &diff != expected || lease.as_ref().is_some_and(|l| l.revision != next.revision) {
                 return Err(Fault::new("conflict", "Review the updated collection plan"));
             }
-            self.publish_schedule(&mut state, store, next)?;
+            next.save_managed(store, lease)?;
+            self.notify_schedule(&mut state, next);
             let actual = Settings::load(store)?.managed_view();
             if actual != diff["after"] {
                 return Err(Fault::new("outcome_unknown", "Review the current schedule"));
@@ -220,6 +223,18 @@ impl Controls {
 
     fn publish_schedule(&self, state: &mut State, store: &Store, next: Settings) -> Outcome<()> {
         next.save(store)?;
+        self.notify_schedule(state, next);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn recheck_schedule(&self, store: &Store) -> Outcome<()> {
+        let mut state = self.state.lock().map_err(storage)?;
+        self.notify_schedule(&mut state, Settings::load(store)?);
+        Ok(())
+    }
+
+    fn notify_schedule(&self, state: &mut State, next: Settings) {
         state.settings = next;
         // A redundant save must not trigger another network query.
         self.schedule.send_if_modified(|value| {
@@ -227,7 +242,6 @@ impl Controls {
             *value = next.effective();
             previous != *value
         });
-        Ok(())
     }
 
     fn execute(&self, store: &Store, principal: Principal, command: Command) -> Outcome<Response> {

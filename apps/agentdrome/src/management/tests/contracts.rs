@@ -140,7 +140,7 @@ async fn an_enrolled_console_rejects_old_schedule_previews_and_retains_cli_autom
     let mut altered = controls.managed_schedule(store, change.clone(), None)?;
     altered["after"]["effective"]["quota"] = json!(true);
     assert_eq!(
-        error(controls.managed_schedule(store, change.clone(), Some(&altered))),
+        error(controls.managed_schedule(store, change.clone(), Some((&altered, None)))),
         "conflict"
     );
     assert_eq!(controls.collection(store)?["settings"]["revision"], 0);

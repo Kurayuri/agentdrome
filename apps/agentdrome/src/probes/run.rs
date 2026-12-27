@@ -87,6 +87,17 @@ impl Jobs {
         apply: bool,
         automatic: bool,
     ) -> Outcome<Value> {
+        self.tick_checked(app, kind, apply, automatic, None).await
+    }
+
+    pub(super) async fn tick_checked(
+        &self,
+        app: &App,
+        kind: Kind,
+        apply: bool,
+        automatic: bool,
+        managed: Option<web::Manual<'_>>,
+    ) -> Outcome<Value> {
         let hold = self.0.lock().await;
         let store = app.core.store();
         let mut state = State::load(store)?;
@@ -120,6 +131,26 @@ impl Jobs {
             }
             _ => None,
         });
+        if let Some(manual) = &managed {
+            let preview = web::run_view(
+                kind,
+                &state,
+                &plan,
+                stop,
+                decision
+                    .as_ref()
+                    .and_then(|d| d.as_ref().ok())
+                    .and_then(|d| d.windows.as_ref())
+                    .map(|w| w.observed_at()),
+            )?;
+            if !apply {
+                return Ok(preview);
+            }
+            if manual.guard != Some(&preview) {
+                return Err(web::stale());
+            }
+            (manual.check)()?;
+        }
         if !apply {
             return Ok(reply(
                 false,
@@ -177,6 +208,12 @@ impl Jobs {
                 }
                 state.observe(&plan.pool, w.windows, started)?;
             }
+            if !crate::management::schedule::Lease::valid(store, kind.lease(), state.epoch(kind))? {
+                return Err(web::stale());
+            }
+            if let Some(manual) = &managed {
+                (manual.check)()?;
+            }
             let id = state.reserve(store, kind, started)?;
             let child = plan.native.spawn(&plan.config.model);
             Ok((id, child))
@@ -189,7 +226,8 @@ impl Jobs {
         drop(hold);
         // The invoking CLI can disconnect while its child is still running.
         // Own the result and receipt in an independent task until completion.
-        tokio::spawn(async move {
+        let receipt = id.clone();
+        let task = tokio::spawn(async move {
             let (status, reason) = match child {
                 Err(_) => ("unknown", "launch_failed".to_owned()),
                 Ok(child) => {
@@ -212,8 +250,12 @@ impl Jobs {
                 true,
                 json!({"status":status,"reason":reason,"operation_id":id,"kind":kind}),
             ))
-        })
-        .await
-        .map_err(|_| unavailable("interrupted"))?
+        });
+        if managed.is_some() {
+            // Release the console admission gate. A paid model may take
+            // minutes; cancellation must be able to disarm future checks.
+            return Ok(json!({"operation_id":receipt,"kind":kind,"status":"running"}));
+        }
+        task.await.map_err(|_| unavailable("interrupted"))?
     }
 }

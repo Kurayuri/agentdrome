@@ -83,13 +83,13 @@ async function digest(key: string) {
 function body(source: Source, count: number, threshold: number) {
   switch (source) {
     case 'quota':
-      return count + ' 项本机额度在采样时剩余不超过 ' + threshold + '%。请在用量与配额中核对账号。'
+      return count + ' 项额度在采样时剩余不超过 ' + threshold + '%。请在用量与配额中核对账号。'
     case 'auth':
-      return count + ' 项配额查询报告授权失效。请在本机核实登录。'
+      return count + ' 项配额查询报告授权失效。请核实目标登录。'
     case 'grants':
       return count + ' 项中心授权已到期。请查看账号与供应商。'
     case 'jobs':
-      return count + ' 项本机采集失败或部分完成。请查看定时采集记录。'
+      return count + ' 项采集失败或部分完成。请查看定时采集记录。'
     case 'nodes':
       return count + ' 个配对节点已离线。请查看节点管理。'
   }

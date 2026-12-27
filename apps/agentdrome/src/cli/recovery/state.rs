@@ -91,6 +91,33 @@ fn disarm_probes(db: &Connection) -> Result<usize> {
     Ok(disabled)
 }
 
+// Removing the old delegation must not turn a remotely approved schedule
+// into an unrestricted local one. A later local edit owns its own revision.
+fn pause_delegated_collection(db: &Connection) -> Result<()> {
+    const KEY: &str = "collection.schedule.v1";
+    let Some(Some(lease)) = get::<Option<Value>>(db, crate::management::schedule::COLLECTION)?
+    else {
+        return Ok(());
+    };
+    let revision = lease["revision"]
+        .as_u64()
+        .context("invalid schedule lease")?;
+    if let Some(mut state) = get::<Value>(db, KEY)?
+        && state["revision"]
+            .as_u64()
+            .context("invalid schedule revision")?
+            == revision
+    {
+        state["paused"] = Value::Bool(true);
+        let count = db.execute(
+            "UPDATE kv SET v=?1 WHERE k=?2",
+            (serde_json::to_string(&state)?, KEY),
+        )?;
+        ensure!(count == 1, "ambiguous collection state");
+    }
+    Ok(())
+}
+
 fn validate(root: &File) -> Result<Report> {
     let path = files::fd_path(root);
     let db = Connection::open_with_flags(
@@ -118,10 +145,11 @@ fn validate(root: &File) -> Result<Report> {
         );
     }
     let disabled_probe_plans = disarm_probes(&db)?;
+    pause_delegated_collection(&db)?;
     // Restoring an archive must not revive revoked browser credentials.
     // The recovered owner performs a new one-time trust bootstrap.
     db.execute(
-        "DELETE FROM kv WHERE k IN ('console.devices.v1','console.identity.v1','console.bootstrap.v1','management.delegation.v1','management.instances.v1') OR k GLOB 'management.login.v1.*'",
+        "DELETE FROM kv WHERE k IN ('console.devices.v1','console.identity.v1','console.bootstrap.v1','management.delegation.v1','management.instances.v1') OR k GLOB 'management.login.v1.*' OR k GLOB 'management.schedule.v1.*'",
         [],
     )?;
     let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;

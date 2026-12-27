@@ -26,8 +26,12 @@ const Instances = lazy(() => import('./instances/Instances').then(({ Instances }
 const Providers = lazy(() => import('./providers/Providers').then(({ Providers }) => ({ default: Providers })))
 const Services = lazy(() => import('./services/Services').then(({ Services }) => ({ default: Services })))
 const Sessions = lazy(() => import('./sessions/Sessions').then(({ Sessions }) => ({ default: Sessions })))
+const Refresh = lazy(() => import('./refresh/Refresh').then(({ Refresh }) => ({ default: Refresh })))
+const Automation = lazy(() => import('./automation/Automation').then(({ Automation }) => ({ default: Automation })))
 const panels = {
   collection: ['采集计划', Collection],
+  refresh: ['用量与配额', Refresh],
+  automation: ['检测与通知', Automation],
   pairing: ['配对与委托', Pairing],
   login: ['官方登录', Login],
   instances: ['受管实例', Instances],

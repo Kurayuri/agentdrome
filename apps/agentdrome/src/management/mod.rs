@@ -7,9 +7,13 @@ mod delegation;
 mod instances;
 mod journal;
 mod login;
+mod notifications;
 mod pairing;
 mod plugins;
+mod probes;
 mod providers;
+mod refresh;
+pub(crate) mod schedule;
 mod services;
 mod sessions;
 
@@ -40,6 +44,9 @@ fn modules() -> &'static [&'static dyn Module] {
         &login::Login,
         &instances::Instances,
         &providers::Providers,
+        &probes::Probes,
+        &refresh::Refresh,
+        &notifications::Notifications,
         &services::Services,
         &sessions::Sessions,
         &plugins::Plugins,

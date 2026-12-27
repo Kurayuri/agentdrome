@@ -71,7 +71,7 @@ impl Module for Delegates {
         let (before, after) = proposal(ctx, input)?;
         Ok(Plan::new(
             json!({"before":before,"after":after,
-            "impact":"中心仅能执行勾选的动作。变更会使该中心的旧预演失效。",
+            "impact":"中心仅能执行勾选的动作。变更会使旧预演失效，并暂停该中心原委托下的采集和付费探测计划。",
             "recovery":"从节点本机再次修改委托，清空全部权限可撤回委托。"}),
             json!(after),
         ))
@@ -102,6 +102,11 @@ impl Module for Delegates {
                 },
             )
             .map_err(storage)?;
+        ctx.app
+            .management
+            .console()?
+            .controls
+            .recheck_schedule(ctx.app.core.store())?;
         let actual = Delegation::load(ctx.app)?;
         if actual != after {
             return Err(changed());

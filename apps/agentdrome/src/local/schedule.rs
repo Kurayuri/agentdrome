@@ -68,7 +68,7 @@ impl Schedule {
 #[derive(Serialize, Deserialize, Default, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
-    revision: u64,
+    pub(super) revision: u64,
     saved: Schedule,
     #[serde(default)]
     paused: bool,
@@ -82,7 +82,34 @@ impl Settings {
     pub fn load(store: &Store) -> Outcome<Self> {
         let value: Self = store.get(KEY).map_err(storage)?.unwrap_or_default();
         value.saved.valid()?;
+        #[cfg(target_os = "linux")]
+        if !value.authorized(store)? {
+            return Ok(Self {
+                paused: true,
+                ..value
+            });
+        }
         Ok(value)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn authorized(self, store: &Store) -> Outcome<bool> {
+        use crate::management::schedule::{COLLECTION, Lease};
+        Lease::valid(store, COLLECTION, self.revision)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn save_managed(
+        self,
+        store: &Store,
+        lease: Option<crate::management::schedule::Lease>,
+    ) -> Outcome<()> {
+        store
+            .set_many(&[
+                (KEY, json!(self)),
+                (crate::management::schedule::COLLECTION, json!(lease)),
+            ])
+            .map_err(storage)
     }
 
     pub fn effective(self) -> Schedule {
@@ -147,6 +174,11 @@ impl Settings {
     pub fn save(self, store: &Store) -> Outcome<()> {
         store.set(KEY, &self).map_err(storage)
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn approved(store: &Store) -> bool {
+    Settings::load(store).is_ok_and(|settings| !settings.paused)
 }
 
 /// The sync plugin owns the progress counters. Only the host knows the live

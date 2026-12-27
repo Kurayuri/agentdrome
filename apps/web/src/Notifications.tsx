@@ -5,18 +5,18 @@ import { discover, findAction, record, type Action, type Snapshot } from './cont
 import { topologyKey, useDashboard } from './dashboard'
 import type { QuotaReport, Sample } from './quota'
 import {
-  category,
   grantConditions,
   jobConditions,
   peerConditions,
   quotaConditions,
   topics,
-  type Conditions,
-  type Source,
   type Topic,
 } from './notificationEvents'
-import { deliver, permission, save, thresholds, usePreferences } from './notificationStore'
+import { permission, save, thresholds, usePreferences } from './notificationStore'
 import { Notice, Panel } from './ui'
+import { useIdentity } from './identity/Identity'
+import { useAlerts } from './useAlerts'
+import { TargetAlerts, preferenceKey } from './management/automation/TargetAlerts'
 
 const labels = {
   unsupported: '当前浏览器或页面环境不支持桌面通知。请使用支持此功能的桌面浏览器和本机安全地址。',
@@ -36,22 +36,39 @@ function readable(actions: Action[], id: string) {
   return action?.capability.effect === 'read' ? action : undefined
 }
 
-export function NotificationSettings() {
+function useCredential() {
+  return useIdentity().profile?.devices.find(device => device.current)?.id
+}
+
+export function NotificationSettings({ remoteGranted }: { remoteGranted?: boolean } = {}) {
   const { local, snapshot, actions } = useDashboard()
-  const { prefs, access, error, blocked } = usePreferences(local.id)
+  const credential = useCredential()
+  const remote = local.id !== snapshot.node.id
+  if (remote && (!credential || remoteGranted === undefined)) return null
+  const id = preferenceKey(local.id, credential, snapshot.node.id)
+  const quota = remote ? remoteGranted : readable(actions, 'telemetry.quota_status')
+  const grants = !remote && local.role === 'hub' && readable(actions, 'account.topology')
+  const unavailable = {
+    low: !quota, expired: !quota && !grants, collection: remote && !remoteGranted, offline: false,
+  }
+  return <OptionsPanel key={id} id={id} unavailable={unavailable} remote={remote} />
+}
+
+function OptionsPanel({ id, unavailable, remote }: {
+  id: string; unavailable: Record<Topic, boolean>; remote: boolean
+}) {
+  const { prefs, access, error, blocked } = usePreferences(id)
   const [busy, setBusy] = useState(false)
   const [issue, setIssue] = useState('')
   const lifetime = useRef(0)
-  useEffect(
-    () => () => {
-      lifetime.current++
-    },
-    [local.id],
-  )
-  if (local.id !== snapshot.node.id) return null
-  const quota = readable(actions, 'telemetry.quota_status')
-  const grants = local.role === 'hub' && readable(actions, 'account.topology')
-  const unavailable = { low: !quota, expired: !quota && !grants, collection: false, offline: false }
+  useEffect(() => () => { lifetime.current++ }, [id])
+
+  const descriptions = remote ? {
+    low: '所选节点最近一小时内的有效额度池观测低于或等于阈值。',
+    expired: '所选节点最近一小时内报告配额查询授权失效。',
+    collection: '所选节点报告采集失败或部分完成。',
+    offline: '按中心的连接状态判断此节点是否离线，不访问离线节点。',
+  } : hints
 
   async function update(patch: Parameters<typeof save>[1], enable = false) {
     const attempt = lifetime.current
@@ -65,7 +82,7 @@ export function NotificationSettings() {
         setIssue('没有获得通知权限，未开启新的提醒。')
         return
       }
-      save(local.id, patch)
+      save(id, patch)
     } catch {
       if (attempt === lifetime.current) setIssue('无法保存提醒设置，请检查浏览器通知权限和站点存储。')
     } finally {
@@ -74,10 +91,10 @@ export function NotificationSettings() {
   }
 
   return (
-    <Panel title="桌面提醒" extra={<small>当前浏览器 · 本机</small>}>
+    <Panel title="桌面提醒" extra={<small>当前浏览器 · {remote ? '所选节点' : '本机'}</small>}>
       <div className="local-form">
         <p className="helper">
-          逐项开启后，提醒仅在本机控制台页面打开且已登录时随数据刷新。浏览器暂停页面时可能延迟。
+          逐项开启后，提醒仅在控制台页面打开且已登录时随数据刷新。浏览器暂停页面时可能延迟。
           配额提醒依据采样时的账号，切换登录后请核对最新观测。
           同一问题恢复前只提醒一次。不会触发配额查询、模型请求或向外部发送消息。
         </p>
@@ -101,7 +118,7 @@ export function NotificationSettings() {
               />
               <span className="stack">
                 {topics[topic]}
-                <small>{unavailable[topic] ? '当前节点未提供对应的本机只读能力。' : hints[topic]}</small>
+                <small>{unavailable[topic] ? (remote ? '目标未委托读取提醒状态。' : '当前节点未提供对应的本机只读能力。') : descriptions[topic]}</small>
               </span>
             </label>
           ))}
@@ -172,18 +189,7 @@ async function quotaSamples(api: Api, node: string, action: Action, signal: Abor
 
 type Options = ReturnType<typeof usePreferences>['prefs']
 
-function useAlerts(node: string, source: Source, checks: Conditions | undefined, at: number, prefs: Options) {
-  useEffect(() => {
-    if (!checks || !prefs[category[source]]) return
-    let cancelled = false
-    void deliver(node, source, checks, at, prefs.threshold, () => cancelled)
-    return () => {
-      cancelled = true
-    }
-  }, [node, source, checks, at, prefs])
-}
-
-function Monitor({ api, snapshot, at, prefs }: { api: Api; snapshot: Snapshot; at: number; prefs: Options }) {
+function Monitor({ api, snapshot, at, prefs, storage }: { storage: string; api: Api; snapshot: Snapshot; at: number; prefs: Options }) {
   const { id, role } = snapshot.node
   const actions = useMemo(() => discover(snapshot, true).actions, [snapshot])
   const quota = readable(actions, 'telemetry.quota_status')
@@ -231,41 +237,51 @@ function Monitor({ api, snapshot, at, prefs }: { api: Api; snapshot: Snapshot; a
   const jobState = useMemo(() => jobConditions(jobs.data), [jobs.data])
   const peers = useMemo(() => peerConditions(snapshot.nodes, id), [snapshot.nodes, id])
   const valid = !!quota && readings.isSuccess && readings.fetchStatus === 'idle'
-  useAlerts(id, 'quota', valid ? quotaState?.low : undefined, readings.dataUpdatedAt, prefs)
-  useAlerts(id, 'auth', valid ? quotaState?.expired : undefined, readings.dataUpdatedAt, prefs)
+  useAlerts(storage, 'quota', valid ? quotaState?.low : undefined, readings.dataUpdatedAt, prefs)
+  useAlerts(storage, 'auth', valid ? quotaState?.expired : undefined, readings.dataUpdatedAt, prefs)
   useAlerts(
-    id,
+    storage,
     'grants',
     grants && topology.isSuccess && topology.fetchStatus === 'idle' ? grantState : undefined,
     topology.dataUpdatedAt,
     prefs,
   )
   useAlerts(
-    id,
+    storage,
     'jobs',
     jobs.isSuccess && jobs.fetchStatus === 'idle' ? jobState : undefined,
     jobs.dataUpdatedAt,
     prefs,
   )
-  useAlerts(id, 'nodes', peers, at, prefs)
+  useAlerts(storage, 'nodes', peers, at, prefs)
   return null
 }
 
 function OptIn({ api, snapshot, at }: { api: Api; snapshot: Snapshot; at: number }) {
-  const { prefs, access, blocked, error } = usePreferences(snapshot.node.id)
+  const credential = useCredential()
+  const storage = preferenceKey(snapshot.node.id, credential, snapshot.node.id)
+  const { prefs, access, blocked, error } = usePreferences(storage)
   if (blocked || error || access !== 'granted' || !(Object.keys(topics) as Topic[]).some((key) => prefs[key]))
     return null
-  return <Monitor api={api} snapshot={snapshot} at={at} prefs={prefs} />
+  return <Monitor api={api} snapshot={snapshot} at={at} prefs={prefs} storage={storage} />
 }
 
 export function NotificationListener({ api }: { api: Api }) {
-  // Observe only the authenticated session's local snapshot cache. The
-  // selected peer, including one that just disconnected, is never queried.
+  const credential = useCredential()
+  // The hub's authenticated snapshot supplies current peers. Only a target
+  // explicitly selected by this credential will receive a status query.
   const local = useQuery<Snapshot>({
     queryKey: ['snapshot'],
     queryFn: ({ signal }) => api.snapshot(undefined, signal),
     enabled: false,
   })
   if (!local.isSuccess || !local.data.node.online) return null
-  return <OptIn key={local.data.node.id} api={api} snapshot={local.data} at={local.dataUpdatedAt} />
+  const host = local.data.node
+  return <>
+    <OptIn key={host.id} api={api} snapshot={local.data} at={local.dataUpdatedAt} />
+    {credential && host.role === 'hub' && local.data.nodes.filter(node => node.id !== host.id).map(node => {
+      const id = preferenceKey(host.id, credential, node.id)
+      return <TargetAlerts key={id} id={id} node={node} api={api} at={local.dataUpdatedAt} />
+    })}
+  </>
 }

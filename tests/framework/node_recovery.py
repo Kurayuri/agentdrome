@@ -240,6 +240,30 @@ class NodeRecovery(unittest.TestCase):
         })
         self.assertNotIn(self.host.id, json.dumps(result))
 
+    def test_restore_pauses_only_delegated_collection_and_forgets_its_authority(self):
+        for version, paused in [(4, True), (5, False)]:
+            original = {"revision": version, "paused": False,
+                        "saved": {"usage": True, "quota": True, "seconds": 900}}
+            with closing(sqlite3.connect(self.home / "host.sqlite3")) as db:
+                db.executemany("INSERT OR REPLACE INTO kv VALUES(?,?)", [
+                    ("collection.schedule.v1", json.dumps(original)),
+                    ("management.schedule.v1.collection", '{"revision":4,"grant":{}}'),
+                    ("management.schedule.v1.kicker", '{"revision":3,"grant":{}}'),
+                ])
+                db.commit()
+            archive = self.root / f"snapshot-{version}"
+            target = self.root / f"recovered-{version}"
+            backup = ("recovery", "backup", archive, "--key-file", self.key)
+            if not self.key.exists():
+                backup += ("--create-key",)
+            restore = ("recovery", "restore", archive, "--key-file", self.key, "--to", target)
+            self.apply(backup, self.preview(backup))
+            self.apply(restore, self.preview(restore))
+            with closing(sqlite3.connect(target / "host.sqlite3")) as db:
+                values = dict(db.execute("SELECT k,v FROM kv"))
+                self.assertEqual(json.loads(values["collection.schedule.v1"]), dict(original, paused=paused))
+                self.assertFalse(any(k.startswith("management.schedule.v1.") for k in values))
+
     def test_restore_disarms_paid_probes_without_losing_reservations(self):
         lane = {"epoch": 9, "checked": 1800, "attempted": 1700, "day": 0,
                 "runs": 2, "reserved": 2000,

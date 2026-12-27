@@ -31,6 +31,10 @@ async fn run(
     let reply = match app
         .core
         .scheduled_checked(&req, "sync", |current| {
+            #[cfg(target_os = "linux")]
+            if !crate::local::collection_approved(app.core.store()) {
+                return false;
+            }
             current == generation && !policy.has_changed().unwrap_or(true)
         })
         .await

@@ -3,6 +3,7 @@
 mod evidence;
 mod run;
 mod state;
+pub(crate) mod web;
 use crate::host::{App, invalid};
 use agentdrome_contracts::{Fault, Invoke, Outcome, now};
 use agentdrome_core::{Core, Store};
@@ -34,6 +35,12 @@ pub enum Kind {
 
 impl Kind {
     const ALL: [Self; 2] = [Self::Kicker, Self::Lmfpd];
+    fn lease(self) -> &'static str {
+        match self {
+            Self::Kicker => "management.schedule.v1.kicker",
+            Self::Lmfpd => "management.schedule.v1.lmfpd",
+        }
+    }
     fn plugin(self) -> &'static str {
         match self {
             Self::Kicker => "kicker",

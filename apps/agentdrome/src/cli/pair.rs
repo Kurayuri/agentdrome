@@ -153,9 +153,16 @@ fn change(app: &App, change: Change, apply: bool, expected: Option<&str>) -> Res
     #[cfg(target_os = "linux")]
     if role == Role::Node {
         // Offline pairing never revives Web management permissions.
+        let key = "management.delegation.v1";
+        let current: Value = store.get(key)?.unwrap_or_default();
+        let revision = current["revision"]
+            .as_u64()
+            .unwrap_or_default()
+            .checked_add(1)
+            .context("invalid grant revision")?;
         updates.push((
-            "management.delegation.v1",
-            json!({"revision":0,"destination":null,"scopes":[]}),
+            key,
+            json!({"revision":revision,"destination":null,"scopes":[]}),
         ));
     }
     if role == Role::Hub {
