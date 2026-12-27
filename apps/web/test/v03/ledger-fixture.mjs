@@ -15,6 +15,7 @@ export const retryTime = '2025-02-28T09:00:00.000Z'
 export const retryId = 'codex_session:thread-v1:w16-retry:1'
 export const retryModel = 'w16-retry-test'
 export const knownId = 'codex_session:thread-v1:w16-known:1'
+export const freeModel = 'w16-recorded-zero'
 
 const path = (host, name) => join(host.state, 'data', 'telemetry', 'backups', name + '.jsonl')
 const digest = text => createHash('sha256').update(text).digest('hex')
@@ -66,6 +67,7 @@ export function media(host, node) {
 export function knownMedia(host, node) {
   return write(host, 'w16-known', [
     entry(node, knownId, { at: Date.parse(retryTime) / 1000, model: retryModel, input: 77 }),
+    entry(node, 'w16-free', { at: Math.floor(Date.now() / 1000), model: freeModel, cost_kind: 'recorded', cost_usd: '0' }),
   ])
 }
 

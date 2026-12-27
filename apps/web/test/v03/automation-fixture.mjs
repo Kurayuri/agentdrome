@@ -10,9 +10,25 @@ import { button, createHost } from './identity-fixture.mjs'
 import { attachConsole, management, review } from './pairing-fixture.mjs'
 
 export async function subscription(context, role = 'standalone') {
-  const env = { PROBE_PRIVATE: 'private-marker' }
+  const env = {}
   const name = 'Test allowance'
   const host = await createHost({ role, name, env, startImmediately: false })
+  let stop
+  try {
+    stop = await prepareSubscription(host, env)
+    await host.start()
+    const node = await attachConsole(context, { host, name })
+    return { ...node, async close() {
+      try { await host.stop(); await stop() } finally { await node.close() }
+    } }
+  } catch (error) {
+    try { await stop?.() } finally { await host.close() }
+    throw error
+  }
+}
+
+export async function prepareSubscription(host, env) {
+  env.PROBE_PRIVATE = 'private-marker'
   env.AGENTDROME_CODEX_BIN = join(host.home, 'mock-codex')
   env.AGENTDROME_LMFPD_BIN = join(host.home, 'mock-lmfpd')
   env.CODEX_HOME = join(host.home, '.codex')
@@ -29,13 +45,9 @@ export async function subscription(context, role = 'standalone') {
   try {
     const [marker] = await Promise.race([once(server.stdout, 'data'), exit])
     assert.equal(String(marker).trim(), 'ready')
-    await host.start()
-    const node = await attachConsole(context, { host, name })
-    return { ...node, async close() {
-      try { await host.stop(); await stop() } finally { await node.close() }
-    } }
+    return stop
   } catch (error) {
-    try { await stop() } finally { await host.close() }
+    await stop()
     throw error
   }
 }
@@ -65,14 +77,36 @@ export async function automation(page) {
 
 export const consent = pane => pane.getByRole('checkbox', { name: /我允许该节点/ })
 
-export async function arm(page, pane, cancel = false) {
+export async function arm(page, pane, cancel = false, maxRuns = 1) {
   await pane.getByLabel('探测模型', { exact: true }).fill('test-a')
   await pane.getByLabel('最短间隔（秒）', { exact: true }).fill('60')
-  await pane.getByLabel('每日最多次数', { exact: true }).fill('1')
+  await pane.getByLabel('每日最多次数', { exact: true }).fill(String(maxRuns))
   const submit = button(pane, '预演定时探测')
   assert(await submit.isDisabled())
   await consent(pane).check()
   await submit.click()
   await review(page, { cancel, expected: ['test-a', 'UTC', '10000', '预扣'], privateText: 'private-marker' })
   if (!cancel) await pane.getByText(/已授权 test-a/).waitFor()
+}
+
+// Intercept only the browser's desktop notification adapter. No grant
+// exists until the administrator opts in with a real user gesture.
+export async function desktop(context) {
+  const alerts = []
+  context.on('console', msg => {
+    if (msg.text().startsWith('desktop:')) alerts.push(msg.text())
+  })
+  await context.addInitScript(() => {
+    window.Notification = class {
+      static permission = 'default'
+      static requestPermission() {
+        if (!navigator.userActivation.isActive) throw new Error('No user gesture')
+        this.permission = 'granted'
+        console.log('desktop:granted')
+        return Promise.resolve(this.permission)
+      }
+      constructor(title) { console.log('desktop:' + title) }
+    }
+  })
+  return alerts
 }

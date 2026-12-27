@@ -6,31 +6,16 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { button } from './identity-fixture.mjs'
-import { arm, automation, read, subscription } from './automation-fixture.mjs'
+import { arm, automation, desktop, read, subscription } from './automation-fixture.mjs'
 import { management, openPairing, pairConsoles, prepareConsole, review, selectPermission, switchTarget } from './pairing-fixture.mjs'
 import { selectTarget } from './refresh-fixture.mjs'
 
 const step = label => console.log('[automation remote]', label)
 const browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
 const context = await browser.newContext({ serviceWorkers: 'block', locale: 'zh-CN' })
-const alerts = []
 const running = []
 const observations = []
-context.on('console', msg => {
-  if (msg.text().startsWith('desktop:')) alerts.push(msg.text())
-})
-await context.addInitScript(() => {
-  window.Notification = class {
-    static permission = 'default'
-    static requestPermission() {
-      if (!navigator.userActivation.isActive) throw new Error('No user gesture')
-      this.permission = 'granted'
-      console.log('desktop:granted')
-      return Promise.resolve(this.permission)
-    }
-    constructor(title) { console.log('desktop:' + title) }
-  }
-})
+const alerts = await desktop(context)
 try {
   const hub = await prepareConsole(context, { name: 'Hub', role: 'hub' })
   running.push(hub)

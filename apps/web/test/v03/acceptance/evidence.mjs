@@ -2,7 +2,7 @@
 // reports the missing rows, without copying raw HTTP traffic or test secrets.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -25,6 +25,27 @@ export function state(machine, key) {
 }
 
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex')
+
+// Keep source hashes independent from mutable workspace line numbers.
+export function sources() {
+  const files = readdirSync(import.meta.dirname).filter(file => file.endsWith('.mjs'))
+  const fixtures = readdirSync(join(import.meta.dirname, '..')).filter(file =>
+    file.endsWith('-fixture.mjs') && file !== 'native-hub-fixture.mjs')
+  const python = ['checks', 'local_alignment', 'native', 'probe_identity', 'probes', 'provider_tools',
+    'quota_targets', 'session_migration', 'support', 'v03/probe_fixture']
+  return [
+    ...files, ...fixtures.map(file => '../' + file), '../updates-build.mjs', '../updates-wave.mjs',
+    '../../navigation-browser.mjs', '../../../../../examples/alternate-telemetry/plugin.py',
+    '../../../../../examples/topology-view/plugin.py', '../../../../../scripts/v03/acceptance',
+    ...python.map(name => '../../../../../tests/framework/' + name + '.py'),
+  ].map(file => relative(root, join(import.meta.dirname, file))).sort()
+}
+
+export function sourceDigest(read = file => readFileSync(join(root, file))) {
+  const hash = createHash('sha256')
+  for (const file of sources()) hash.update(file).update('\0').update(read(file)).update('\0')
+  return hash.digest('hex')
+}
 
 export function inventory() {
   const rows = new Map()
@@ -65,6 +86,7 @@ export function report(selection) {
     revision: safe(process.env.AGENTDROME_TEST_REVISION || 'development'),
     command: command + (selection ? ' --only=' + selection.join(',') : ''),
     matrix_sha256: digest(join(root, matrix)),
+    checks_sha256: sourceDigest(),
     input: 'Disposable hub, two fresh nodes and one standalone control. Synthetic clients and loopback upstream.',
     started: new Date().toISOString(), path: relative(root, output), steps: [], rows: [...rows.values()],
   }
@@ -79,9 +101,10 @@ export function report(selection) {
       console.log('W16 · ' + name)
       save()
     },
-    build(machine) {
+    build(machine, releases) {
       log.host_sha256 = digest(machine.binary)
       log.web_index_sha256 = digest(join(machine.web, 'index.html'))
+      if (releases) log.releases = releases.map(({ id, version, sha256 }) => ({ id, version, sha256 }))
     },
     evidence(id, expected, observed, machine) {
       const row = rows.get(id)

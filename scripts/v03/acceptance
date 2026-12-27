@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Run the Linux W16 journey from a single committed tree, including test inputs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+REPORTS = Path("target/v03-w16")
+JOURNEY = Path("apps/web/test/v03/acceptance")
+
+
+def export(source, revision):
+    with tempfile.TemporaryFile() as handle:
+        subprocess.run(["git", "archive", "--format=tar", revision], cwd=ROOT, stdout=handle, check=True)
+        handle.seek(0)
+        with tarfile.open(fileobj=handle) as archive:
+            archive.extractall(source, filter="data")
+
+
+def collect(source, revision, partial, success):
+    reports = list((source / REPORTS).glob("*.json"))
+    if not reports and not success:
+        return  # Build or fixture startup failed before the first observation.
+    if len(reports) != 1 or reports[0].is_symlink():
+        raise SystemExit("Expected exactly one W16 report from the fresh checkout")
+    path = reports[0]
+    data = path.read_bytes()
+    log = json.loads(data)
+    expected = "partial" if partial else "complete"
+    if log["revision"] != revision or log["path"] != str(path.relative_to(source)):
+        raise SystemExit("W16 report is from a different build")
+    whole = path.name == "acceptance.json"
+    if success and (log["result"] != expected or whole != (not partial)):
+        raise SystemExit("Unexpected W16 result")
+    # Never replace previously verified evidence with a failed run.
+    output = ROOT / REPORTS / (path.name if success else "failed-" + path.name)
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as handle:
+        handle.write(data)
+    os.replace(handle.name, output)
+    print(f"W16 {revision[:12]} · {log['result']} · {output.relative_to(ROOT)}", flush=True)
+
+
+def run(only):
+    if sys.platform != "linux" or platform.machine() != "x86_64" or not hasattr(tarfile, "data_filter"):
+        raise SystemExit("W16 requires Linux x86_64 and Python with tarfile.data_filter support")
+    revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+    print(f"W16 · exporting committed sources at {revision}", flush=True)
+    (ROOT / REPORTS).mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="build-", dir=ROOT / REPORTS) as directory:
+        source = Path(directory)
+        export(source, revision)
+        # Ignore manual development overrides, including a previously built
+        # candidate or another checkout's Web assets and external plugins.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTDROME_")}
+        env.update(CARGO_TARGET_DIR=str(source / "target"), CARGO_NET_OFFLINE="true", CARGO_PROFILE_DEV_DEBUG="0",
+                   npm_config_offline="true", AGENTDROME_TEST_REVISION=revision)
+
+        def execute(*args):
+            subprocess.run(args, cwd=source, env=env, check=True)
+
+        execute(sys.executable, "-B", "scripts/framework", "build", "--offline")
+        try:
+            execute("node", JOURNEY / "index.mjs", *([f"--only={only}"] if only else []))
+            if not only:
+                execute("node", JOURNEY / "publish.mjs", "--check")
+        except subprocess.CalledProcessError:
+            collect(source, revision, bool(only), False)
+            raise
+        collect(source, revision, bool(only), True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", help="Comma-separated subset for diagnosis. Not accepted as a full run.")
+    try:
+        run(parser.parse_args().only)
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

@@ -139,11 +139,12 @@ async function retry(ctx, node) {
   await ctx.go(ctx.hub)
   const center = await ledger(page)
   await button(center.getByRole('row').filter({ hasText: 'w16-known.jsonl' }), '预演恢复').click()
-  await review(page, { expected: [hash, '新增 1', '冲突 0'] })
+  await review(page, { expected: [hash, '新增 2', '冲突 0'] })
   await center.getByRole('region', { name: '备份与恢复回执' }).getByText('已通过').waitFor()
   const known = host => samples(host, 'usage', 'codex').filter(row => row.node === node && row.metric.usage.id === knownId)
   const originalRow = known(ctx.hub.host)
   assert.equal(originalRow.length, 1)
+  ctx.restoredZero = true
   await ctx.go()
   upstream(17)
   usageFile(host, 'w16-companion', retryTime, 99, retryModel)

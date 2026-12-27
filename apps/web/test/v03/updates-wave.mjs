@@ -87,7 +87,7 @@ async function grantGate(ctx) {
   await edit(true)
 }
 
-export async function runWave(ctx, { disconnect = false } = {}) {
+export async function runWave(ctx, { disconnect = false, changeGrant = disconnect } = {}) {
   const { page, hub, target, other, go, evidence } = ctx
   const catalog = JSON.parse(readFileSync(join(dirname(dirname(hub.binary)), 'catalog-v1.json')))
   const [base, next] = catalog.releases
@@ -139,9 +139,11 @@ export async function runWave(ctx, { disconnect = false } = {}) {
   await first.getByText(/试点 · 已回读，健康检查通过/).waitFor({ timeout: 45_000 })
   assert.equal(journal(target).installation, pilot.id)
   assert.equal(journal(other), null)
-  if (disconnect) {
+  if (changeGrant) {
     await grantGate(ctx)
     await first.getByText(/试点 · 已回读，健康检查通过/).waitFor({ timeout: 45_000 })
+  }
+  if (disconnect) {
     await offlineGate(ctx)
     await first.getByText(/试点 · 已回读，健康检查通过/).waitFor({ timeout: 45_000 })
   }

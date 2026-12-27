@@ -65,13 +65,24 @@ export async function snapshot(page, family, to, { overwrite, blocked = false } 
 
 export async function switchStore(page, family, from, to, options = {}) {
   const submit = await snapshot(page, family, to, options)
+  const table = management(page).getByRole('table', { name: '快照差异' })
+  const counts = await table.getByRole('row').filter({ hasText: '记录总数' }).getByRole('cell').allTextContents()
+  const [count, displaced] = counts.map(s => Number(s.replaceAll(',', '')))
+  assert(counts.length === 2 && [count, displaced].every(n => Number.isSafeInteger(n) && n >= 0))
+  if (options.count !== undefined) assert.equal(count, options.count, family + ' source rows')
+  if (options.displaced !== undefined) assert.equal(displaced, options.displaced, family + ' previous destination rows')
+  const plan = await management(page).locator('details').filter({ hasText: '查看计划摘要及整组能力' }).locator('code').textContent()
+  assert.match(plan, /^[0-9a-f]{64}$/)
   await submit.click()
-  await review(page, { expected: [from, to, '交接计划 SHA-256'], privateText: options.privateText, cancel: options.cancel })
+  await review(page, { expected: [from, to, '交接计划 SHA-256', plan], privateText: options.privateText, cancel: options.cancel })
   if (options.cancel) return
   const result = management(page).getByRole('article', { name: '交接回读结果' })
   await result.getByText('当前绑定 ' + to, { exact: false }).waitFor()
-  assert((await result.innerText()).includes(from + ' → ' + to))
-  if (options.count !== undefined) assert((await result.innerText()).includes('已回读 ' + options.count + ' 条记录'))
+  const receipt = await result.innerText()
+  assert(receipt.includes(from + ' → ' + to + ' · 逐页内容和摘要一致'))
+  assert(receipt.includes('已回读 ' + count + ' 条记录'))
+  assert(receipt.includes(plan))
+  return count
 }
 
 export async function pending(page, title) {
@@ -130,9 +141,10 @@ export async function transferDefinition(page, host, label, count) {
   const definition = panel.getByRole('article', { name: '启动定义 移交样本' })
   const previous = await definition.innerText()
   await install(page, 'codex-managed')
-  await switchStore(page, 'managed/codex', 'codex', 'codex-managed', { count, privateText: host.home })
+  const records = await switchStore(page, 'managed/codex', 'codex', 'codex-managed', { count, privateText: host.home })
+  assert(records >= 1)
   assert(!registry(host).disabled.includes('codex'))
-  await switchStore(page, 'managed/codex', 'codex-managed', 'codex', { overwrite: true })
+  await switchStore(page, 'managed/codex', 'codex-managed', 'codex', { count: records, displaced: records, overwrite: true })
   await button(panel, 'v1 启动定义').click()
   await button(panel, '核对启动定义').click()
   assert.equal(await definition.innerText(), previous)
@@ -140,4 +152,5 @@ export async function transferDefinition(page, host, label, count) {
   await review(page, { expected: ['移交样本'], privateText: host.home })
   await button(panel, '核对启动定义').click()
   await panel.getByText('尚无 v1 启动定义。').waitFor()
+  return records
 }

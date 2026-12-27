@@ -9,6 +9,7 @@ import { mutate, open, publish } from '../plugins-fixture.mjs'
 import { calls } from '../operations-fixture.mjs'
 import { measureWithFixture, panel, prepareOptional, selectTarget } from '../refresh-fixture.mjs'
 import { until } from '../services-fixture.mjs'
+import { state } from './evidence.mjs'
 
 export const grants = ['refresh.read', 'refresh.network', 'refresh.record', 'refresh.usage',
   'plugins.read', 'plugins.execute', 'plugins.install', 'plugins.lifecycle']
@@ -85,7 +86,8 @@ async function recordUsage(ctx) {
 async function quota(ctx, ui) {
   const { host, page, evidence } = ctx
   const observed = () => samples(host, 'quota', 'agy')
-  const baseline = observed().length
+  const previous = observed()
+  const baseline = previous.length
   const hits = calls(host)
   const assertCount = (network, rows) => {
     assert.equal(calls(host), hits + network)
@@ -116,8 +118,15 @@ async function quota(ctx, ui) {
   await review(page, { expected: ['联网并记录', revision] })
   await row.getByText('已用 25%').waitFor()
   assertCount(2, 1)
-  const sample = observed().find(q => q.metric.quota.target_v2?.revision === revision && q.metric.quota.status === 'ok')
-  assert(sample)
+  // A previous scheduled observation may have the same revision and status.
+  const known = new Set(previous.map(row => row.metric.quota.id))
+  const added = observed().filter(row => !known.has(row.metric.quota.id))
+  assert.equal(added.length, 1)
+  const [sample] = added
+  const node = state(ctx.target, 'identity').id
+  assert.equal(sample.node, node)
+  assert.equal(sample.metric.quota.target_v2.revision, revision)
+  assert.equal(sample.metric.quota.status, 'ok')
   evidence('E04', '单次查询不入账，预演后身份变化使旧选择失效，重新核准后只记录一次',
     '目标实际请求两次，旧预演未联网，同修订新增一条成功观测')
 
@@ -142,18 +151,21 @@ async function quota(ctx, ui) {
   assertCount(4, 3)
   evidence('E05', '手动查询当前原生登录并独立记录', '新增一条无稳定绑定的原生观测，不归给账号')
 
-  await until(() => samples(ctx.hub.host, 'quota', 'agy').some(q => q.metric.quota.id === sample.metric.quota.id),
-    'No observation from the target in the hub ledger')
+  const delivered = () => samples(ctx.hub.host, 'quota', 'agy')
+    .filter(q => q.node === node && q.metric.quota.id === sample.metric.quota.id)
+  await until(() => delivered().length > 0, 'No observation from the target in the hub ledger')
   await ctx.go(ctx.hub)
   await panel(page)
   await app.selectOption('agy')
   const source = ui.getByRole('combobox', { name: '账本来源' })
   const option = source.getByRole('option').filter({ hasText: ctx.target.name })
   await source.selectOption({ label: await option.innerText() })
+  assert.equal(await source.inputValue(), node)
   await row.getByText('已用 25%').waitFor()
+  assert.deepEqual(delivered().map(q => q.metric.quota), [sample.metric.quota])
   assertCount(4, 3)
   evidence('E03', '在中心本地账本选择目标的来源并核对已投递的唯一观测',
-    '目标观测 ID 在中心可核对，来源切换未追加请求', ctx.hub)
+    '按甲的节点 ID 和本次新增的观测 ID 精确匹配一条，中心与甲的观测内容一致，来源切换未追加请求', ctx.hub)
 }
 
 export async function run(ctx) {

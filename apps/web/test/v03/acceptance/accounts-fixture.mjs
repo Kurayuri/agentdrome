@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { button } from '../identity-fixture.mjs'
 import { management, review } from '../pairing-fixture.mjs'
-import { inspect } from './evidence.mjs'
+import { inspect, state } from './evidence.mjs'
 
 export async function openCatalog(page, name = '账号与分配') {
   if (!await management(page).isVisible()) await button(page, '管理中心').click()
@@ -37,6 +37,14 @@ export function accounts(host) {
   return inspect(host, 'data/accounts/accounts.sqlite3', 'SELECT public FROM accounts').map(row => JSON.parse(row.public))
 }
 
+// Read only each binding's selection and revision. The verification proof
+// and the rest of the per-operator login state need not leave SQLite.
+export function loginSelections(host) {
+  return inspect(host, 'host.sqlite3', `
+    SELECT k, json_extract(v, '$.selected') AS selected, json_extract(v, '$.revision') AS revision
+    FROM kv WHERE k GLOB 'management.login.v1.*' ORDER BY k`)
+}
+
 export async function upload(ctx, panel, file, source) {
   const { page, target } = ctx
   await button(panel, '迁入目录').click()
@@ -66,11 +74,13 @@ export async function verifyReceived(ctx, name, enabled) {
     const item = assigned(ctx.host).find(row => row.name === name)
     if (!!item === enabled) {
       if (item) {
-        assert(item.assigned && item.custody === 'hub' && item.assigned_by)
+        assert(item.assigned && item.custody === 'hub')
+        // The trust step pinned the hub's identity and certificate together.
+        assert.equal(item.assigned_by, state(ctx.target, 'management.delegation.v1').destination)
         assert.equal(new URL(item.base_url).hostname, '127.0.0.1')
       }
       assert(!assigned(ctx.other.host).some(row => row.name === name))
-      return
+      return item
     }
     await delay(200)
   }

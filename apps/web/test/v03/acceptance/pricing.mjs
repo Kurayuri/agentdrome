@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import { closeManagement, review } from '../pairing-fixture.mjs'
+import { approved, click, directory, ledger, lifecycle, merge, model, panel, quote, reprice, save, snapshot, stage } from '../pricing-fixture.mjs'
+
+export const grants = approved
+
+export async function run({ page, host, cleanup, evidence }) {
+  console.log('D08 · 核对生效费率、目录、未知金额与联网边界')
+  const source = snapshot(cleanup)
+  await save(page, '2', true)
+  assert.equal(await panel(page).getByRole('row').filter({ hasText: model }).count(), 0)
+  await save(page)
+  const pair = await quote(page)
+  assert(pair.every(text => text.includes('估算 2 美元') && text.includes(model)))
+  assert((await quote(page, { cache: '1' })).every(text => text.includes('金额未知')))
+  await directory(page)
+  await panel(page).getByText(/手工覆盖/).first().waitFor()
+  await click(page, '预演联网刷新')
+  await review(page, { expected: ['pricing.network', 'https://raw.githubusercontent.com/BerriAI/litellm/', '另行预演'], cancel: true })
+  evidence('D08', '试算显示报价依据，未填缓存价为未知。联网下载必须单独确认。', '每百万输入 2 美元。两种试算均为 2 美元，加一个缓存读取后均未知。已核对固定来源并取消联网。')
+
+  console.log('D08 · 通过文件选择器暂存 SQLite 副本，复核合并与重复计数')
+  await stage(page, source)
+  await merge(page, source, { cancel: true })
+  assert.equal(ledger(host).length, 0)
+  await merge(page, source)
+  const initial = ledger(host)
+  assert.equal(initial.length, 3)
+  assert.equal(initial[0].cost_usd, '7.25')
+  assert(initial.slice(1).every(row => row.cost_kind === 'unknown'))
+  await stage(page, source)
+  await merge(page, source, { duplicate: true })
+  assert.deepEqual(ledger(host), initial)
+  evidence('D08', '取消导入不写账本，重复导入保留原数据。', '第一次插入 3 条，第二次跳过 3 条。独立回读记录完全一致。')
+
+  console.log('D08 · 仅为同一模型已测量且未定价的明细补价')
+  await reprice(page)
+  await review(page, { expected: ['pricing.reprice', model, '估算金额'], cancel: true })
+  assert.deepEqual(ledger(host), initial)
+  await reprice(page)
+  await review(page, { expected: [model, '已计价'] })
+  await panel(page).getByText(/本页扫描 2 条 · 补齐 1 条/).waitFor()
+  const after = ledger(host)
+  assert.deepEqual(after[0], initial[0])
+  assert.equal(after[1].cost_kind, 'estimate')
+  assert.equal(after[1].cost_usd, '2')
+  assert.equal(after[1].quote_v2.model, model)
+  assert.deepEqual(after[2], initial[2])
+  await reprice(page, model + '-absent')
+  await review(page)
+  await panel(page).getByText(/本页扫描 1 条 · 补齐 0 条 .*仍未知 1 条/).waitFor()
+  assert.deepEqual(ledger(host), after)
+  evidence('D08', '保留记录金额和缺价历史，只补本页未知明细。', '1 条补齐 2 美元并保存报价依据。已有 7.25 美元未改变，另一个无价模型仍未知。')
+  await lifecycle(page, 'litellm')
+  assert.deepEqual(ledger(host), after)
+  evidence('D08', '覆盖与规则独立，目录变更不重写账本。', '已核对合并、别名、规则移除、离线导入与取消覆盖。2 美元叠加档位 1.5 倍与供应商 2 倍得到 6 美元。目录报价 3 美元，回退内置后仍为未知。三条历史记录保持不变。')
+  await closeManagement(page)
+}
