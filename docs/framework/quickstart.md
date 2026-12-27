@@ -1,88 +1,91 @@
-# Agentdrome 0.2 · Linux 快速开始
+# Agentdrome 0.3.0 · Linux x86_64 快速开始
 
-Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。本文以 Linux x86_64 为例。Windows x64 和 Apple Silicon 用户请从[原生节点包](native-builds.md)和[平台差异](platforms.md)开始。旧版用户先阅读[升级与恢复](upgrade-0.2.md)，尤其是中心与节点混用不同版本时的投递限制。
+只用一台机器时，选择单机角色即可在本机管理 Codex 和 Antigravity。多机用户可以直接从[第 4 节](#4-个人多机)建立中心与节点。各设备首次登记后，在中心浏览器切换目标，按委托范围操作。客户端仍需在运行它的机器上安装，官方要求的授权由用户完成。
 
-若只需查看 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 的会话用量，请先核对[各应用采集器和数据去向](../../plugins/usage/README.md)。发行包附带按应用独立启停的程序，也提供五种来源共用的组合版，默认均不安装。启用后定时同步和获授权的配对中心均可触发扫描。这些来源仅提供用量，Grok Build 按每轮每模型计数。
+已有节点请保留原数据目录，先看[分批升级与恢复](upgrade-0.3.md)和[新旧节点兼容矩阵](migration-rehearsal.md)。本文的初始化命令只用于新装。Windows x64 和 Apple Silicon 的 [0.2 系列原生节点](native-builds.md)沿用各自的[平台说明](platforms.md)。
 
 ## 1. 准备可执行程序
 
-使用发行包时，将压缩包及同名 `.sha256` 文件放在自己的私有目录，核对后解压。保留里面的可执行文件和 web 目录。
+**使用 Linux 发行包。** 在自己的私有目录中放入发行归档和同名 `.sha256` 文件。先通过可信渠道核对发布摘要，逐步执行以下命令，校验失败时停止。
 
 ```bash
-bundle=agentdrome-0.2.1-x86_64-unknown-linux-gnu
+umask 077
+bundle=agentdrome-0.3.0-x86_64-unknown-linux-gnu
 sha256sum --check "$bundle.tar.gz.sha256" && tar xzf "$bundle.tar.gz"
 cd "$bundle"
 sha256sum --check --quiet SHA256SUMS
 AD="$PWD/agentdrome"
+WEB="$PWD/web"
 ```
 
-从源码构建时，请在仓库根目录使用 Rust 1.90+、C/C++ 构建工具、CMake、Python 3.10+、Node.js 22.12+ 或 24 及 npm。
+保留完整目录，包括默认和可选程序、`agentdrome-builtins.json`、`web/`、`runtime/cordis/`。`routing-fixed`、`kicker`、`lmfpd` 已链接到宿主，发行目录中没有对应的三个独立程序。无需从旧包补拷。它们仍可按插件 ID 单独启停。
+
+**从源码构建。** 在源码根目录准备 Rust 1.90+、C/C++ 工具链、CMake、Python 3.10+、Node.js 24 和 npm，再执行下列命令。构建脚本把本次默认插件的清单和摘要编入宿主。单独执行 `cargo build --workspace` 可能覆盖配套宿主，遇到清单缺失时请按[构建说明](../v0.3/execution.md)重建。
 
 ```bash
 ./scripts/framework build
 AD="$PWD/target/debug/agentdrome"
+WEB="$PWD/apps/web/dist"
 ```
 
-以下示例中的 AD 仅为当前终端设置。在另一个终端也设置同一可执行路径和相同的数据目录。请先用测试目录熟悉流程。
+使用预构建发行包时，网页、纯 Rust 插件、现有 v1 插件和本地账本均可在没有 Node.js 的机器上工作。运行 Cordis 脚本组件需要在**执行节点**安装 Node.js 24。宿主按需启动 Node，无需在发行目录运行 npm。Python 示例需另有 Python 3。
 
 ## 2. 只在本机使用
 
+先在同一终端指定一个全新的数据目录。以下示例使用 `AD` 和 `WEB`，请按上节所选方式设置。另开终端运行 CLI 时也要使用同一份程序和 `AGENTDROME_HOME`。
+
 ```bash
 export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
+"$AD" platform --json
 "$AD" init --role standalone --name Studio
 "$AD" plugin list
 "$AD" status
-"$AD" serve --port 7840
+"$AD" serve --supervise --port 7840 --web-dir "$WEB"
 ```
 
-另开一个终端，进入同一目录。根据上面的构建方式再次设置 `AD`，然后运行以下命令。
+只用 CLI 时可以省去最后一行。使用控制台时保持前台服务运行。`--supervise` 开启[独立管理组件](../v0.3/services.md)，便于从网页停启业务。普通 `serve` 也可打开控制台，但在停止业务后需要在机器上重新启动。
 
-```bash
-export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
-"$AD" ui
-```
+### 首次登记
 
-在本机浏览器打开输出的私有链接。链接含本次服务的访问令牌，请勿转发、保存到共享终端日志或粘贴到问题报告。默认只监听 127.0.0.1。停止服务后仍可执行单机命令。重启会使临时令牌失效。个人浏览器可在「本机设置」预览并确认记住设备，选择 1 至 90 天。该浏览器可行使当前控制台权限，只在可信设备启用。用 `"$AD" session list` 检查设备，`"$AD" session revoke 设备ID --apply` 撤销指定授权。
+1. 在本机支持 WebAuthn 的浏览器打开 `http://localhost:7840/`。默认监听 IPv4 回环。若计划从外部域名访问，请在登记前按[登录与权限](../v0.3/identity.md)配置固定的 HTTPS 来源和反向代理。不要公开 `/internal`。
+2. 在本机私下读取 `$AGENTDROME_HOME/bootstrap.txt`，在网页填写引导码、管理员名称和通行密钥名称，点「登记管理员并登录」，按浏览器提示验证。引导码有效 15 分钟，不要写入链接、共享日志或消息。尚未登记且引导码已过期时，重启服务换新。
+3. 在顶栏「管理员 → 登录与权限」再次验证并添加备用密钥。重启后用通行密钥重新登录。旧的 `"$AD" ui` 临时链接、记住的浏览器和已有配对均不授予管理权限。`"$AD" session list` 与 `"$AD" session revoke 设备ID --apply` 管理原有浏览器授权，管理员密钥在网页中管理。
 
-运行 `"$AD" platform --json` 可以在创建目录前[核对路径](platforms.md)。Linux 优先采用显式 `--home`，其次是 `AGENTDROME_HOME`。两者都未指定时，若 `XDG_STATE_HOME` 是绝对路径则使用 `$XDG_STATE_HOME/agentdrome`，否则使用 `~/.local/state/agentdrome`。
+### 目录和环境
 
-运行 `"$AD" status` 查看节点状态。目录须由当前用户持有且权限为 0700。隔离 Agentdrome 数据目录并不会隔离已经存在的原生客户端。
-
-本机账号登录与供应商激活指引中的 `agentdrome launch` 命令会带上本机的 `--home`。远程管理时，请在目标设备的终端设置对应的 `AGENTDROME_HOME` 后执行提示的命令。如果可执行文件未加入 PATH，请把命令开头的 `agentdrome` 换成 `"$AD"`。
-
-服务运行时，`launch` 从服务环境选择客户端程序和默认配置目录。在启动服务前设置 `AGENTDROME_CODEX_BIN`、`AGENTDROME_CODEX_HOME`、`AGENTDROME_AGY_BIN`、`AGENTDROME_AGY_HOME` 等覆盖项，路径使用绝对路径。更换后请重启服务。没有常驻服务时按当前终端的环境选择。
-
-在交互终端中，`status`、`nodes`、`plugin list`、`pair list`、`capabilities` 和 `audit` 会显示简表。使用管道或重定向可取得完整 JSON。脚本建议显式指定 `--json`，每次以一行输出。写操作的预览始终保留结构化数据。
+- `platform --json` 在打开节点前[核对路径](platforms.md)。Linux 优先使用显式 `--home`，其次是 `AGENTDROME_HOME`。若都未指定且 `XDG_STATE_HOME` 是绝对路径，就用 `$XDG_STATE_HOME/agentdrome`，否则用 `~/.local/state/agentdrome`。目录应由运行服务的用户持有，权限为 `0700`。
+- 独立数据目录不会同时隔离已有客户端的配置与日志。常驻服务从启动环境选择客户端程序和默认配置目录。使用自定义路径时，请在启动前设置 `AGENTDROME_CODEX_BIN`、`AGENTDROME_CODEX_HOME`、`AGENTDROME_AGY_BIN`、`AGENTDROME_AGY_HOME`，使用绝对路径。更改环境后重启服务。
+- `status`、`nodes`、`plugin list`、`plugin doctor` 等在交互终端显示简表。管道或重定向保留 JSON。脚本建议显式传入 `--json`。
 
 ## 3. 第一次使用
 
-- 打开「Agent 实例」查看 Codex daemon、Antigravity SSH Hub 和各自的桌面进程。状态读取不会提交模型请求。停止、重启会中断任务，请核对节点、实例、PID 和预览。
-- 在「账号与供应商」新增本机原生账号或 API Key 账号。原生账号按本机登录指引操作，账号名称不能证明已经登录。保存供应商后单独确认激活范围。
-- 登录失效时，在对应节点按「用量与配额」中的指引重新登录。在本机默认 Codex 上可单独「核实默认工作区」。核实只检查当时的登录文件、守护进程与路由是否一致，不查询上游有效期。
-- 在「本机设置」查看 [Kicker 和 lmfpd](probes.md)。插件可以独立启停。模型请求默认关闭，需在本机 CLI 核对身份、频率及预扣额后单独授权。
-- Codex Responses 通过运行中的 app-server 修改用户层默认模型和路由，对新线程生效。现有会话保留原路由。切换前请备份原配置。受管原生账号和 AGY 供应商通过 `agentdrome launch codex` 或 `agentdrome launch agy` 启动。AGY 的系统钥匙串仍可能共享。
-- [本机模型代理](local-proxy.md)默认关闭。需要时先确认本机 API 供应商，再用 `agentdrome launch codex --proxy` 或 `agentdrome launch agy --proxy` 启动。普通启动继续使用原配置。
-- 在「用量与配额」先同步用量，确认数据后再按需查询配额。刷新配额可能访问官方服务。会话与网关两类数据单独统计，切勿直接相加。未配置费率的金额保持未知。
-- 用 Ctrl+K 搜索操作、插件或能力 ID。导入、激活和插件绑定均先显示预览。导入账号目录不会迁移账号凭据、自动登录或启用新路由。
-- 在本机「分析看板」选择[离线路由比较](../../plugins/routing/SIMULATION.md)，用合成请求查看固定、有序和自适应策略的费用、切换与选择依据。缺价请求单列，不计入已知小计。比较不会修改正在使用的策略。
-- 要恢复默认 CLI，搜索「清除受管 CLI 选择」或预览 `agentdrome invoke provider.deactivate --app agy`。此操作仅删除受管选择，保留账号、会话和供应商。Codex app-server 既有的模型路由不会因此回滚。
+先核对顶栏所选设备，再打开「管理中心」。[控制台手册](../v0.3/console.md)列出了常用流程。管理操作预演有效两分钟。敏感操作可能要求再次验证，验证后仍需确认。切换目标、授权或实现后重新预演。结果未知时先核对[操作回执](../v0.3/management.md)和目标实际状态，避免重复执行。
 
-等价的 CLI 命令示例仅预览启动和采集。最后一条只读取现有账本。
+| 目标 | 在管理中心操作 |
+| --- | --- |
+| 登录并启动实例 | 到[官方登录](../v0.3/login.md)登记并核实账号。名称不能证明已登录。进入[受管实例](../v0.3/instances.md)，选择账号和工作目录，保存后单独启动。停止、重启前核对 PID 和未结束的任务。 |
+| 选择供应商 | 通过[供应商与代理](../v0.3/providers.md)添加 API 账号，单独核准路由。中心托管与本机凭据的去向不同，先核对执行节点和分配范围。 |
+| 查看用量与费用 | 先扫描会话用量，再在[账本与投递](../v0.3/ledger.md)核对来源与批次。联网配额查询和历史补价分别确认。 |
+| 管理插件 | 打开[插件与套件](../v0.3/plugins.md)，核对来源、运行方式、启用意图、所需服务与实际绑定。启停、撤权或替换前检查影响到的目标和能力。 |
+| 配置模型探测 | 在[检测与通知](../v0.3/automation.md)检查已有证据。启用检查器不会自动授权模型消费。核准付费计划前单独检查身份、频率、预扣和每日预算。 |
+
+偏好交互式终端时，可用 `"$AD" launch codex` 或 `"$AD" launch agy` 启动已配置的受管客户端。若需[本机模型代理](local-proxy.md)，先核准本机 API 供应商，再按次添加 `--proxy`。普通启动继续使用原配置。Codex app-server 修改的默认路由对新线程生效，现有会话保留原路由。AGY 的系统钥匙串可能共享。清除受管选择前可用 `"$AD" invoke provider.deactivate --app agy` 预览，此操作保留账号、会话和供应商。
+
+以下命令读取状态、预演一次用量采集并查看现有账本。没有安装或配置原生客户端时，状态查询可能提示缺少登录或实例。
 
 ```bash
-"$AD" invoke runtime.start --app codex --instance default
 "$AD" invoke account.status --app agy
 "$AD" invoke telemetry.sync --app codex --input '{"quota":false}'
 "$AD" invoke telemetry.summary
 ```
 
-明确要执行时在原命令末尾加 `--apply`。服务运行时也可以用同一 CLI 的 `confirm 操作ID` 确认尚未过期的预览。独立 CLI 退出后预览随之释放。遇到结果未知时先看 `agentdrome audit` 和实际状态再决定下一步。
+CLI 的 `invoke` 写入默认预演。确认要执行时在原命令末尾加 `--apply`。服务运行中也可用 `"$AD" confirm 操作ID` 确认该服务尚未过期的 CLI 预演。独立 CLI 退出后预演随之释放。可用 `"$AD" audit` 查看近期操作。
 
 ### 第一次查看本地用量
 
-“刷新”只读取当前账本。首次打开“用量与配额”，分别选择“同步 Codex”和“同步 Antigravity”。保留“采集用量”，不勾选“采集配额”，预览并确认。单机模式下只在本地入账，无需启动旧工具、配置供应商或请求模型。配对的节点会将计量批次发给中心，确认前请核对目标。
+打开「管理中心 → 用量与配额」，分别选择 Codex 和 Antigravity，点「扫描用量并入账」，预览并确认。页面回读只查询已有数据。扫描会话用量无需启动旧工具、配置供应商或请求模型。单机模式只在本地入账。已配对节点按现有规则把批次投递给中心，确认前请核对目标。
 
-也可以直接执行以下命令。服务运行时，CLI 与控制台要使用同一个数据目录。升级旧版时先停止旧服务，再用新目录中的程序启动，保留原 `--home`。旧服务仍运行时，新版 CLI 会把操作交给旧服务。
+也可以直接在终端执行。常驻服务运行时，CLI 会将操作交给同一数据目录的服务。升级前先停止旧服务，再用新版启动。
 
 ```bash
 "$AD" invoke telemetry.sync --app codex --input '{"quota":false}' --apply
@@ -90,11 +93,13 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 "$AD" invoke telemetry.summary
 ```
 
-新建索引时优先处理最近的记录。同步后若还有待入账的记录，再次同步会从上次确认的位置继续。“等待上报”指尚未送到中心的批次。若已完成采集但近 7 天没有记录，可选“查看全部时间”。仍为空时，请检查运行服务的用户和[会话日志目录](../../plugins/telemetry/README.md#单机采集)。费率只影响费用估算。
+新建索引时优先处理最近的记录。还有待入账记录时，再次同步会从上次确认的位置继续。「等待上报」指尚未送到中心的批次。若同步后仍为空，请核对查询时间范围、服务用户和[会话日志目录](../../plugins/telemetry/README.md#单机采集)。费率只影响费用估算。
+
+Claude Code、Gemini CLI、OpenCode、Pi 和 Grok Build 的[独立采集器及组合版](../../plugins/usage/README.md)随包提供，默认不安装。它们只提供用量，Grok Build 按每轮每模型计数。启用后，定时同步和获授权的配对中心均可触发扫描。
 
 ### 定时采集与恢复
 
-默认只在明确请求时采集。常驻服务运行时，在「本机设置」选择「配置本机索引」，也可在同一数据目录预览并启用每分钟一次的会话扫描。
+新装默认按需采集。在「管理中心 → 采集计划」分别设置会话用量、联网配额和执行间隔，核对目标保存值及生效值。以下 CLI 示例依次查看、预演、启用每分钟扫描、查询任务、暂停和恢复。只有运行中的服务会执行定时任务。
 
 ```sh
 "$AD" collection status
@@ -109,13 +114,15 @@ export AGENTDROME_HOME="$HOME/.local/state/agentdrome-lab"
 
 部署中如已指定 `AGENTDROME_SYNC_SECONDS`，正整数会启用用量并覆盖保存的周期，最短 10 秒。只有同时指定 `AGENTDROME_SYNC_QUOTA=1` 才会查询配额。无效或零周期会禁用两者。单独设置 `AGENTDROME_SYNC_QUOTA` 可覆盖已启用策略的配额开关。暂停优先于环境变量。请在常驻服务的环境里设置这些值。
 
-「本机设置」还可为当前浏览器开启低额度、授权到期、采集失败和节点离线提示。默认关闭，需浏览器允许，控制台页面关闭后不会在后台推送。读取的是已有状态。
+在「检测与通知」为当前浏览器开启低额度、授权到期、采集失败和节点离线提醒。需要浏览器或操作系统同意。登录且页面打开时生效，关闭控制台后不会在后台推送。详见[采集、探测和提醒](../v0.3/automation.md)。
 
 Linux 用户可选用[桌面摘要](desktop.md)。在发行包根目录运行 `./apps/desktop/agentdrome-desktop --once` 核对今天的本机用量和任务状态。有 GTK 3 和托盘宿主时可使用 `--tray` 打开轻量窗口，通知需另行开启。退出窗口不会停止后台采集。
 
-若需检索本机 Codex 会话，请先阅读[会话阅读器](../../plugins/reader/README.md)的范围说明。控制台会话还需要单独的访问码。在运行控制台的节点使用 `"$AD" reader allow --minutes 15 --apply` 签发，使用结束后执行 `"$AD" reader revoke --apply`。导出的 JSON 含明文对话，请单独保护。
+### 会话阅读与续跑
 
-需要保留分支关系和原始日志时，先关闭写入客户端，再按[本机离线会话迁移](../../plugins/session-migration/README.md)备份、核实和恢复。新目录中的原生客户端需要独立登录。只有在本机交互终端预演并确认 `session-resume` 才会启动选定会话。归档可能含敏感的工具输出，应按原始日志保管。
+打开「管理中心 → [会话与迁移](../v0.3/sessions.md)」，确认目标并申请限时阅读。检索、导出和编辑权限分开。离页前可撤销本页阅读权。备份时先关闭写入客户端，逐步确认工作区映射、恢复和续跑。恢复不会迁移登录凭据或自动发送上次请求。续跑需单独授权并选择目标交互式实例，发送新一轮消息还需再次确认。
+
+保留原有[本机阅读器](../../plugins/reader/README.md)和[离线迁移](../../plugins/session-migration/README.md)入口。使用旧阅读器时，在本机用 `"$AD" reader allow --minutes 15 --apply` 签发临时阅读码，用 `"$AD" reader revoke --apply` 撤销。阅读码不授予管理中心权限。可用 `"$AD" session-resume --help` 查看本地终端续跑选项。导出 JSON 含明文对话，原生备份还可能含敏感工具输出，请单独保护。
 
 ### 额度与分析
 
@@ -126,9 +133,9 @@ Linux 用户可选用[桌面摘要](desktop.md)。在发行包根目录运行 `.
 "$AD" invoke telemetry.summary --input '{"channel":"gateway"}'
 ```
 
-在「用量与配额」选择目录中显示的账号和供应商，预览后确认刷新。CLI 用 `quota refresh --app codex --target ID@REVISION`，多个目标重复 `--target`，加 `--apply` 才查询和保存。`--node` 选择执行节点，`quota status --source` 只筛选账本来源。登录失效或目标已换绑时，重新查看目录，避免把失败当作额度为零。详见[定向配额](../../plugins/quota/README.md)。
+在「管理中心 → [用量与配额](../v0.3/refresh.md)」先核对配额目标，再选「仅查询不入账」或「刷新所选并入账」。查询可能访问官方服务。CLI 用 `"$AD" quota refresh --app codex --target ID@REVISION` 预演，多个目标重复 `--target`，加 `--apply` 才查询和保存。`--node` 选择执行节点，`quota status --source` 只筛选账本来源。登录失效或目标已换绑时，请重新查看目录。查询失败时应保留未知状态。详见[定向配额](../../plugins/quota/README.md)。
 
-「分析看板」复用账本查询。先统一节点、时区、时间范围和通道，再比较汇总。会话与网关可能记录同一请求，不能相加。展开明细查看归属依据、计价模型、版本和未知原因。参见[计价与补价](../../plugins/pricing/README.md)。
+「分析看板」复用账本查询。先统一节点、时区、时间范围和通道，再比较汇总。会话与网关可能记录同一请求，不能相加。展开明细查看归属依据、计价模型、版本和未知原因。需要重算历史时，按[价格与重计价](../v0.3/pricing.md)单独确认。可用[离线路由比较](../../plugins/routing/SIMULATION.md)对照固定、有序和自适应策略，不会修改绑定或发送模型请求。
 
 ### 在本机应用配置
 
@@ -144,69 +151,110 @@ Linux 用户可选用[桌面摘要](desktop.md)。在发行包根目录运行 `.
 2. 在[工作区组合](../../plugins/projects/README.md)选用全局条目和项目覆盖项。保存组合只记录选择。逐项核对后再应用，供应商、登录和受管实例单独确认。默认客户端配置和用户级指令会影响同机其他项目。
 3. 跨机时只带走勾选的公开引用。目标机先补齐本机模板、服务及授权，再导入引用、选择对应项并预演。核对不通过时不会部分写入。操作结果未知时，先查看本机配置与回执，避免重复执行。
 
-### Linux 用户服务
+### 安装与排查插件
 
-手动启动和用户服务应使用同一份数据目录，避免同时运行。保留发行目录及其相邻的插件和网页。先停止手动启动的 `serve`，再执行下列操作。中心要在 `install` 时补充原有的 `--peer-listen` 地址，使用自定义端口和网页目录时同样保留 `--port`、`--web-dir`。
+在「管理中心 → [插件与套件](../v0.3/plugins.md)」选择外部 v1 程序或目录包。用可信记录核对来源、组件摘要、权限和依赖。查询单文件 v1 程序的声明会执行该程序。目录包先静态核对文件，安装后再分别授权、启用和绑定。脚本和其他第三方程序都以服务用户身份运行，仅安装已审查的代码。[插件页面](package-pages.md)随组件就绪和授权显示，写操作由宿主预演和确认。
+
+在执行节点本机检查清单、诊断和具体能力。`plugin resolve` 展示实际绑定、候选和等待原因。`plugin doctor` 可核对缺失文件、运行时和失败情况。两项诊断都不会拉起被检查的插件。
 
 ```sh
-"$AD" service install
-"$AD" service install --apply
+"$AD" plugin list
+"$AD" plugin package list
+"$AD" plugin doctor
+"$AD" --json plugin resolve telemetry.summary
+```
+
+只有需要运行脚本时，才需在本机执行 `"$AD" --json plugin runtime` 探测 [Node.js 24 和 Cordis](cordis-runtime.md)。缺失 Node 或版本不符时，相关组件等待运行时并保留启用意图。检查服务用户的 `PATH`，也可在服务启动前设置 `AGENTDROME_NODE_BIN` 为绝对路径。改变服务环境需重启。运行中修复后，在管理中心检查该组件，或用 `"$AD" plugin retry 插件ID` 预演，核对后加 `--apply`。明确停用的组件仍保持停用。
+
+### Linux 用户服务
+
+使用 `serve --supervise` 的机器，可在「管理中心 → [用户服务](../v0.3/services.md)」核对管理和业务 PID。系统支持 systemd 用户管理器时，可分别安装用户单元、启用自启和转到后台。普通停服后，独立管理组件仍可从网页启动业务。需要从网页换版时，初装还要按[签名目录要求](../v0.3/updates.md)配置可信来源。
+
+原有 CLI 的 `service install` 使用普通 `serve`，不启动独立管理组件。若选择这条路径，先停止手动启动的服务，使用同一数据目录，避免与管理组件同时接管。下列为单机示例，中心在两条 `install` 命令都要加原有 `--peer-listen`，自定义端口时保留 `--port`。
+
+```sh
+"$AD" service install --web-dir "$WEB"
+"$AD" service install --web-dir "$WEB" --apply
 "$AD" service start --apply
 "$AD" service status
 "$AD" service enable --apply
 ```
 
-生成的单元只保存启动路径、数据目录和监听等选项，不复制终端环境。若使用外置密钥文件、自定义客户端路径或代理，请确保用户服务环境也包含相应设置。`enable` 管理用户单元的自动启动。需要在登录前运行时，先检查系统的用户管理策略。`--linger` 影响此用户的全部服务，需另行明确选择。停用时用 `service stop --apply` 和 `service uninstall --apply`，保留节点数据与独立的用户级设置。原生客户端的检查与更新见[Linux 原生诊断](native-diagnostics.md)。
+用户单元不会复制终端环境。请核对外置密钥、自定义客户端、Node 和代理等设置。`enable` 管理自动启动。`--linger` 影响此用户的全部服务，需另行明确选择。停用普通单元用 `service stop --apply` 和 `service uninstall --apply`，保留节点数据与用户级设置。原生客户端的检查与更新见[Linux 原生诊断](native-diagnostics.md)。
 
 ## 4. 个人多机
 
-可先在「节点管理」展开配对向导，下载每台设备的离线操作步骤。配对由本机 CLI 完成，控制台没有建立信任的接口。以下演示使用两个新的私有数据目录。在服务停止时初始化身份和配对。以下命令在相应设备上运行，假设可执行程序已经在 PATH。通过你信任的渠道交换两个公共身份文件，另外核对导出打印的证书指纹。将两次 `pair export` 返回的 `fingerprint` 分别赋给对端终端里的 `STUDIO_FINGERPRINT` 和 `LAPTOP_FINGERPRINT`。将节点的 `id` 赋给中心终端里的 `LAPTOP_ID`。切换终端时要设置对应的 `AGENTDROME_HOME`。每次 `pair review` 后核对双方 ID、证书指纹、连接方向与配对数量。把本机返回的 `plan_sha256` 分别设为所在终端的 `ACCEPT_PLAN` 和 `DIAL_PLAN`。不要复制私有状态目录。
+### 在浏览器建立连接
+
+每台设备按第 1 节准备程序。以下命令用于两台**新装**机器，各自使用独立目录和密钥。将 `192.168.1.10` 换成中心实际的私网地址。对等端口要允许节点直连，Web 控制台仍只监听回环。外部地址与监听地址不同时，参见[配对与委托](../v0.3/pairing.md)设置 `AGENTDROME_PEER_ENDPOINT`。
+
+```bash
+# 在中心
+export AGENTDROME_HOME="$HOME/.local/state/agentdrome-studio"
+"$AD" serve --supervise --role hub --name Studio --peer-listen 192.168.1.10:7841 --web-dir "$WEB"
+```
+
+```bash
+# 在节点
+export AGENTDROME_HOME="$HOME/.local/state/agentdrome-laptop"
+"$AD" serve --supervise --role node --name Laptop --web-dir "$WEB"
+```
+
+1. 双方分别按[首次登记](#首次登记)登录。在中心本机「管理中心 → 配对与委托」创建邀请，将三分钟有效的单次邀请码私下交给节点管理员。
+2. 节点本机在相同页面填写邀请码，选择委托，核对中心 ID 与完整证书指纹后确认申请。只需同步 Codex 用量时，可限定为 `refresh.read:codex` 与 `refresh.usage:codex`。
+3. 中心核对节点 ID、完整指纹与请求权限后核准。等双方显示在线，在中心顶栏选择该节点。再接入一台设备需另发邀请。
+
+已有配对和新建空委托都不会自动授予管理权限。在节点本机调整或撤回委托。旧版设备不支持某项管理操作时，先备份并升级该机。
+
+### 保留离线 CLI 配对
+
+无法使用在线邀请时，也可停服后交换**公开身份文件**。首次使用离线方式时先分别执行 `"$AD" init --role hub --name Studio` 和 `"$AD" init --role node --name Laptop`。以下命令在标明的机器上运行，切换终端时保留各自的 `AD`、`WEB` 和 `AGENTDROME_HOME`。
 
 ```bash
 # 中心
-export AGENTDROME_HOME="$HOME/.local/state/agentdrome-studio"
-agentdrome init --role hub --name Studio
-agentdrome pair export studio.public.json
-
+"$AD" pair export studio.public.json
 # 节点
-export AGENTDROME_HOME="$HOME/.local/state/agentdrome-laptop"
-agentdrome init --role node --name Laptop
-agentdrome pair export laptop.public.json
-
-# 中心收到节点的公开文件后
-agentdrome pair review laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT"
-agentdrome pair add laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT" --expect "$ACCEPT_PLAN"
-agentdrome serve --peer-listen 127.0.0.1:7841 --port 7840
-
-# 节点收到中心的公开文件后
-agentdrome pair review studio.public.json --fingerprint "$STUDIO_FINGERPRINT" \
-  --endpoint wss://127.0.0.1:7841
-agentdrome pair add studio.public.json --fingerprint "$STUDIO_FINGERPRINT" \
-  --endpoint wss://127.0.0.1:7841 --expect "$DIAL_PLAN"
-agentdrome serve --port 7842
+"$AD" pair export laptop.public.json
 ```
 
-以上地址适合同机双目录演示。跨设备请把中心的 peer 监听地址改成中心的私网接口 IP，把节点的 wss 地址改成同一个可达 IP 或域名。Web 控制台仍仅在各自的回环地址。由节点主动连接中心，配对成功后可从中心运行以下命令。
+通过可信渠道交换上述两个文件，另行核对指纹。不要复制私有状态目录。将双方导出的 `fingerprint` 分别设为对方终端的 `STUDIO_FINGERPRINT` 和 `LAPTOP_FINGERPRINT`。每次 `pair review` 后核对双方 ID、证书指纹、连接方向与已有配对，再把本机返回的 `plan_sha256` 设为该机的 `ACCEPT_PLAN` 或 `DIAL_PLAN`。示例 IP 仍需替换。
 
 ```bash
-agentdrome nodes
-agentdrome fleet
-agentdrome --node "$LAPTOP_ID" status
-agentdrome --node "$LAPTOP_ID" invoke runtime.restart --app agy
+# 中心
+"$AD" pair review laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT"
+"$AD" pair add laptop.public.json --fingerprint "$LAPTOP_FINGERPRINT" --expect "$ACCEPT_PLAN"
+"$AD" serve --supervise --peer-listen 192.168.1.10:7841 --web-dir "$WEB"
 ```
 
-`pair review` 不会联网，也不改变配对和证书记录。带 `--expect` 确认时，公开身份、地址或本机信任状态变化都会中止。重做预演后再确认。中心和节点的配对关系、中心保留的节点证书绑定及本机审计在各自的本机事务中写入。单端操作成功不表示另一端已完成。
+```bash
+# 节点
+"$AD" pair review studio.public.json --fingerprint "$STUDIO_FINGERPRINT" --endpoint wss://192.168.1.10:7841
+"$AD" pair add studio.public.json --fingerprint "$STUDIO_FINGERPRINT" --endpoint wss://192.168.1.10:7841 --expect "$DIAL_PLAN"
+"$AD" serve --supervise --web-dir "$WEB"
+```
+
+`pair review` 不联网，也不改变证书记录。带 `--expect` 确认时，公开身份、地址或本机信任状态变化都会中止。双方必须分别完成配对。完成后仍需本机登记和显式委托，才能从中心浏览器管理。
+
+### 从中心检查状态
+
+在中心另开终端，用 `nodes` 返回的节点 ID 设置 `LAPTOP_ID`。
+
+```bash
+"$AD" nodes
+"$AD" fleet
+"$AD" --node "$LAPTOP_ID" status
+```
 
 `fleet` 和「概览」显示真实宿主版本、运行状态、登录观测及公开能力差异。旧端未提供版本时保留未知，离线显示最近的历史观测。差异只比较声明和能力版本，禁用与缺失分列。明细最多列出 48 项，公开声明超过 1024 条时会提示信息不完整。此结果不能替代目标主机的 `plugin doctor`。
 
 在中心建立托管 API Key 账号时选择已配对节点，再创建供应商。节点收到授权目录后可激活路由。真实密钥保留在中心，请求内容会经过中心。保持两端服务运行和节点端口稳定。改端口后重新激活，重连后使用旧转发凭据的客户端可能需要重新启动。断网时可继续使用节点本机账号和本机账本。离线控制命令不会排队，计量批次重连后只发给原中心。
 
-若要撤权，先在中心编辑账号分配。若要取消配对，停服后在两端运行 `agentdrome pair remove 对端ID`。更换节点证书时请使用新的节点身份并重新授权，避免旧授权被继承。
+账号分配和设备委托各自生效。撤回账号访问权时，在中心编辑[账号与分配](../v0.3/catalog.md)。解除配对时在两端分别移除，或停服后在各自终端执行 `"$AD" pair remove 对端ID`。单侧移除不会替另一端清理。换证请使用新的节点身份并重新授权，旧中心的待传批次不会改投新中心。
 
 ## 5. 保管数据
 
-开发插件可从 [Rust 与 Python 示例](../../examples/minimal/README.md)开始。在本机用 `"$AD" plugin catalog list INDEX` 读取[自建索引](plugins.md#从自建本机索引安装)，此时不会执行候选。安装前请独立核实来源、程序摘要和预演中的授权差异。安装后另行授权、启用和绑定。
+开发者可从 [Rust 和 TypeScript 插件指南](developing-plugins.md)或[原有 Rust 与 Python v1 示例](../../examples/minimal/README.md)开始。在本机用 `"$AD" plugin catalog list INDEX` 读取[自建索引](plugins.md#从自建本机索引安装)，此时不会执行候选。更换有状态实现时按[状态交接](../v0.3/handoff.md)逐组核对记录、回读和切换结果。
 
 状态目录含本机身份、插件数据、独立原生配置、令牌和密钥文件。API Key 在账号库中加密保存，默认解密密钥位于同一私有目录。能读取整份目录的进程可以获得密钥。如果需要单独保管密钥，首次保存前请按[账号托管与转发](custody.md)配置 `AGENTDROME_VAULT_KEY_FILE`。只安装你信任的插件，进程边界不能限制同一系统用户的文件权限。备份请停止服务和写入者，整体保护数据库、相关 WAL 文件与密钥，恢复时避免让两台机器共用同一身份。
 
-更换受管实现请按[整组迁移](managed-transfer.md)操作，保留原生目录。需要[压缩或清理本机账本](ledger-retention.md)时，先做一致备份并核对范围。维护不可撤销。回退旧程序前请阅读[升级与恢复](upgrade-0.2.md)。
+更换受管实现请按[整组迁移](managed-transfer.md)操作，保留原生目录。需要[压缩或清理本机账本](ledger-retention.md)时，先做一致备份并核对范围。维护不可撤销。回退旧程序前请阅读[升级与恢复](upgrade-0.3.md)。

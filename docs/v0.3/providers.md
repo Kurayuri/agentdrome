@@ -23,6 +23,14 @@
 - **更换正文处理器**。需要在[插件与套件](plugins.md)逐阶段核准。已有正文授权的路由需先撤回该授权或停用路由，再重新配置，更新路由不会自动沿用正文授权。
 - **丢失回执**。在「操作记录」按操作 ID 查询，再刷新目标目录、路由或实例。写入后读回不一致会标为结果未知，页面不自动重试。
 
+## 升级后重新核准网关
+
+旧版路由已核准正文处理器时，网关升级不会静默继承正文权限。升级后路由仍可查看，但可能显示未就绪。打开「路由与启动」，核对目标机器和应用，选择「预演重新核准」。支持的原版本从 0.2.0 开始，必须低于现在的版本。远程操作需要同一应用的 `providers.read`、`providers.configure` 和 `plugins.content`。
+
+预演逐项显示旧版和新版协议实现、原路由代际、所有候选的模型、地址、账号与供应商修订、权重、重试许可和处理器摘要。请重新判断是否允许这些程序读写请求与响应正文。只有随附 `gateway` 和与它同版的随附 `routing-fixed` 可以改为当前版本。独立选择器与处理器必须仍与原绑定、版本和文件摘要一致。出现额外变化时，取消操作并核对账号、供应商和插件，需要调整时另行撤销正文授权或停用代理。
+
+确认需要再次验证仍在有效期内。目标生成新的路由代际并使原代理凭据失效。其他会话的旧预演无法再次更新这条路由。本次操作不会启动实例或向上游发送请求。保留的有限重试许可不会扩大 Web 按次启动范围，允许重试的路由仍无法从该入口启动。
+
 ## 委托与凭据
 
 中心将新输入的敏感值通过已配对连接转交目标。预演提交后清空输入框，取消后需重新输入。仅确认后由目标的账号库加密保存。管理审计、历史和中心的持久设置不记录明文密钥。来自中心的账号编辑需匹配原登记者、应用、账号修订、协议和上游地址。已有的其他本机凭据无法由中心重新指向新上游。更换上游时请重新登记账号。切换目标不会自动复制凭据。
@@ -49,6 +57,9 @@ npm --prefix apps/web run build
 cargo test --locked -p agentdrome --bin agentdrome -- management::providers proxy::managed_tests
 node apps/web/test/v03/providers.mjs
 node apps/web/test/v03/providers-remote.mjs
+AGENTDROME_BASELINE_DIR="$PWD/test-releases/agentdrome-0.2.1-x86_64-unknown-linux-gnu" \
+  AGENTDROME_TEST_BIN="$PWD/target/debug/agentdrome" AGENTDROME_TEST_WEB="$PWD/apps/web/dist" \
+  node apps/web/test/v03/gateway-upgrade.mjs
 node apps/web/test/v03/caller-verification.mjs
 node apps/web/test/v03/caller-verification.mjs --expiry
 ```

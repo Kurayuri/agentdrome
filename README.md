@@ -4,29 +4,35 @@
 
 English | [简体中文](README.zh-CN.md)
 
-## Linux Web administration · 0.3 in development
+## Linux Web administration · 0.3
 
-For Linux x86_64 builds from this checkout, see the [console guide in Chinese](docs/v0.3/console.md).
+On Linux x86_64, follow the [console guide in Chinese](docs/v0.3/console.md).
 Register a passkey on each device and approve the hub's permissions at each node. From the hub,
 select an online node to manage accounts, workspaces, instances, plugins, usage and user services.
-Existing pairings require an explicit grant. These workflows are still under development.
+Existing pairings require an explicit grant. Review the [handoff procedure](docs/v0.3/handoff.md)
+before switching a stateful service.
 
-## Plugin framework · 0.2
+The Linux bundle links three Rust implementations into the host. It also loads v1 executables
+and directory packages. Native services and the ledger work without Node.js. To enable Cordis
+components, install Node.js 24 on the target machine. The package includes the locked Cordis
+runtime. See the [Rust, TypeScript and mixed examples](docs/framework/developing-plugins.md).
+
+## Plugin framework
 
 Track Codex and Antigravity on Linux, Windows and macOS from a single node or a fleet of paired personal devices. Each node has its own ledger, offline prices and retry queue. The Rust host discovers independent plugins for collection, quota queries, pricing and reports. You can replace a collector and check the new results against existing history before switching.
 
-For Windows x64 and Apple Silicon, see [native builds](docs/framework/native-builds.md) and [platform support](docs/framework/platforms.md). Windows nodes and standalone summary windows run without WSL. Managed profiles, project configuration and session tools still require Linux. To build from source on Linux, run the following commands.
+The 0.3 release checks cover Linux x86_64. See [native builds](docs/framework/native-builds.md)
+and [platform support](docs/framework/platforms.md) for earlier Windows and macOS packages.
+To build from source and start a new standalone installation on Linux, run the following commands.
 
 ```bash
 ./scripts/framework build
-./target/debug/agentdrome status
-./target/debug/agentdrome serve
-# In another terminal
-./target/debug/agentdrome ui
+./target/debug/agentdrome serve --role standalone --web-dir "$PWD/apps/web/dist"
 ```
 
-Build with Rust 1.90+, a native C/C++ toolchain, CMake, Python 3.10+, Node.js
-22.12+ or 24 and npm. Keep the console link private. Use `--home` to choose
+Build with Rust 1.90+, a native C/C++ toolchain, CMake, Python 3.10+, Node.js 24 and npm.
+Open `http://localhost:7840/` and register with the one-time code from `bootstrap.txt` in your
+private state directory. Keep the code private. Use `--home` to choose
 a private state directory. Otherwise Linux uses `AGENTDROME_HOME`, then
 `$XDG_STATE_HOME/agentdrome` if the base path is absolute, then
 `~/.local/state/agentdrome`. Run `agentdrome platform --json` to check
@@ -49,7 +55,8 @@ and confirm the preview. For scheduled collection, open **本机设置**. Local 
 | Review a new native client | [Native adapters and isolated example](docs/framework/native-adapters.md) |
 | Develop an independent plugin | [Rust and Python examples](examples/minimal/README.md) and [local catalog](docs/framework/plugins.md) |
 
-Upgrading from 0.1.1? Read the [upgrade and recovery guide](docs/framework/upgrade-0.2.md) first. See the
+For existing Linux installations, follow the [0.2.1 to 0.3.0 upgrade guide](docs/framework/upgrade-0.3.md).
+If still on 0.1.1, start with the [0.2 migration](docs/framework/upgrade-0.2.md). See the
 [local usage guide](docs/framework/quickstart.md#第一次查看本地用量) for CLI and scheduled collection.
 See [staged upgrades](docs/framework/node-rollout.md) and [offline backups](docs/framework/node-recovery.md)
 for Linux nodes. [Local model probes](docs/framework/probes.md) require separate approval and are off by default.

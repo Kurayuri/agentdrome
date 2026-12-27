@@ -1,31 +1,110 @@
-# 工程验收
+# Agentdrome 0.3.0 工程验收
 
-以下命令在源码仓库根目录运行。发行包提供可直接执行的宿主和插件，使用时无需编译 Rust 或运行 Node.js。Python 示例需要 Python 3。
+本页列出 Linux x86_64 的复现方法和应核对的结果。每次发行应另存构建摘要、版本、命令、日志和跳过原因。旧版功能的逐项测试入口见 [Linux 回归索引](../v0.3/linux-regressions.md)。日常使用请从[快速开始](quickstart.md)进入。
 
 ## 本地复现
 
-准备 Rust 1.90+ 和 rustfmt、Clippy，C/C++ 工具链、CMake，Python 3.10+，Node.js 22.12+ 或 24 和 npm。打包还需 GNU sha256sum 以及支持 `tarfile.data_filter` 的 Python，例如 Python 3.12。Chromium 测试需要与锁文件中 Playwright 匹配的浏览器及其系统依赖。
+准备 Rust 1.90+、rustfmt、Clippy、C/C++ 工具链、CMake、GNU binutils、`sha256sum`、Python 3.10+ 和 npm。打包需要支持 `tarfile.data_filter` 的 Python，例如 3.12。完整验收使用 **Node.js 24**，包括浏览器测试驱动、SDK 编译和真实 Cordis 进程。发行包的 Rust 与 v1 路径另在缺少 Node 的环境验证。浏览器需与 Web 锁文件中 Playwright 匹配的 Chromium 及系统依赖。
+
+使用普通用户、可执行的临时文件系统和独立测试目录。测试会创建子进程、回环 TCP 监听和 Unix 套接字。使用合成客户端、临时授权和模拟上游，勿指定真实数据目录或登录凭据。离线构建需要已缓存的依赖，首次联网准备可在可信源码根目录运行以下命令。
 
 ```bash
+node --version
 ./scripts/framework architecture
 cargo fetch --locked
-./scripts/framework portable
 ./scripts/framework build
 (cd apps/web && npx playwright install chromium)
-./scripts/framework test --browser
-./scripts/framework package --browser
-./scripts/framework source
 ```
 
-- `architecture` 用 Cargo 元数据检查工作区依赖方向，检查协议、核心、SDK、传输源文件中的固定产品名和已知业务能力前缀。检查范围见[架构分层](architecture.md)，不能替代语义审查。
-- `build` 使用 Cargo.lock 和 package-lock.json 生成工作区所有可执行程序、完成 TypeScript 检查和生产网页构建。npm ci 会重建前端 node_modules。
-- `test` 依次执行架构检查、格式、Clippy（警告视为失败）、Rust 测试、构建、Vitest 与 Python 集成测试。加 `--browser` 后再用 Chromium 运行界面工作流。截图位于 `target/verification/web-*.png`。
-- `package` 重新构建 release 和网页，按 Cargo 元数据收录工作区所有二进制目标（含可选实现），另带网页、手册和指定示例。构建脚本核对链接和校验值，再从临时目录解压，使用其中的程序与网页重跑集成测试。通过后才在 `dist/` 生成 tar.gz 和外部 SHA-256 校验文件。打包前仍应执行 `test`。
-- `source` 单独打包 Rust 工作区、前端、依赖锁文件、构建脚本、示例、测试与文档。源码包去掉旧脚本和仓库历史，解压后可直接在新目录执行同一组命令。离线构建仍需 Cargo 和 npm 缓存。
-- `portable` 在当前平台运行 `cargo check --locked --workspace --all-targets`，再调用 `scripts/check-platforms graph` 离线核对 Windows MSVC x64 和 macOS ARM64 的宿主、平台库及插件依赖。仅有 Linux 依赖缓存时，请先联网执行上面的 `cargo fetch --locked` 预取各目标依赖。缓存完整时可省略。此步骤不编译或运行其他平台的程序。目标构建与实机验收请按[平台指南](platforms.md)分开执行。
-- 依赖已缓存后，所有命令均可附加 `--offline` 限制 Cargo 和 npm 使用本机缓存。浏览器须事先安装。网络集成测试仍需创建回环 TCP 与 Unix 套接字。
+- `architecture` 检查工作区依赖方向、允许静态链接的实现与依赖、协议和核心中的业务标识。还需按[分层约定](architecture.md)审查实际调用路径。
+- `build` 先构建默认和可选程序，核对 v1 声明与摘要，生成配套宿主和离线 Cordis 资源。前端执行 `npm ci --ignore-scripts`、类型检查和生产构建。`npm ci` 会重建 `apps/web/node_modules`。
+- `test` 依次运行发行脚本单测、格式检查、严格 Clippy、工作区 Rust 测试、完整构建、Vitest 和集成用例。加 `--require-node` 强制运行 Node.js 24、核心中默认忽略的测试、目录包与宿主示例。加 `--browser` 开启 Chromium。
+- `package` 重新构建 release 和网页。Linux 包保留可选实现和示例，`routing-fixed`、`kicker`、`lmfpd` 使用静态处理器，不分发这三个对照程序。包中保留 `agentdrome-builtins.json`、`runtime/cordis/` 和根清单，构建用的 `agentdrome-distribution.json` 留在构建目录。脚本解包核对清单并重跑集成用例，强制完整 Node 检查。**发行验收须加 `--browser`**，以执行解包浏览器和四机流程。成功后才将归档和外部校验文件写到 `dist/`。
+- `source` 按文件清单打包源码、文档、依赖锁、离线运行时输入、示例和测试，排除旧工具、Git 历史与开发缓存。脚本从实际归档核对不依赖 Node 或 npm 的 Cordis 资源重建。二进制包和源码包均校验随附手册的相对链接。
+- `--offline` 限制 Cargo 和 npm 使用本机缓存，不会替用户下载 Chromium，也不会关闭本机测试所需的网络。`./scripts/framework portable --offline` 可额外检查本平台和其他平台的依赖图。0.2 系列 Windows x64、macOS ARM64 的[原生验收](native-builds.md)另行记录，不计入本轮 Linux 结果。
 
-`test` 和 `package` 自动运行 `tests/framework/` 顶层除 `support.py` 外的所有 Python 脚本，以及同步隔离和替代账本用例。`source` 与 `package` 都收录 `CONTEXT.md`、`docs/framework/*.md`、`docs/adr/*.md`、`plugins/*/README.md` 和网页说明，并检查包内相对链接。二进制包不含完整源码与测试，手册中指向源码的路径用作定位。
+## 从干净源码构建和解包
+
+选用与记录提交一致的干净 Git 检出，清除开发环境中指向其他宿主、插件和网页的覆盖变量。`source` 读取当前目录，`scripts/v03/acceptance` 则导出启动时的 Git HEAD。提交号必须对应实际输入。已有可信源码归档时，先将归档和校验文件放在 `dist/`，从构建记录取得完整的 `AGENTDROME_TEST_REVISION`，保留其他环境设置，跳过 `git rev-parse` 和 `source` 命令。发布报告仍需同一提交的 Git 检出复核。
+
+在仓库根目录准备已核验的历史发行目录。以下假设它们放在 `test-releases/`。0.1.1 要保留相邻插件，0.2.1 必须匹配[冻结基线](../v0.3/baseline.md)。如缺少旧版本，依赖该程序的跳过项应单独列出。没有完整的跨版本演练时，不能据此判定兼容性已通过。
+
+```bash
+set -eu
+repo="$PWD"
+export AGENTDROME_TEST_REVISION="$(git rev-parse HEAD)"
+export AGENTDROME_NODE_BIN="$(command -v node)"
+export AGENTDROME_OLD_HOST="$repo/test-releases/agentdrome-0.1.1-x86_64-unknown-linux-gnu/agentdrome"
+export AGENTDROME_BASELINE_DIR="$repo/test-releases/agentdrome-0.2.1-x86_64-unknown-linux-gnu"
+test -x "$AGENTDROME_OLD_HOST"
+test -x "$AGENTDROME_BASELINE_DIR/agentdrome"
+./scripts/framework source --offline
+```
+
+在同一终端解包，使用新的 Cargo 输出目录和源码内的 Web 依赖。保留 `run` 目录及日志，后续使用生成的发行包做故障和迁移检查。
+
+```bash
+run=$(mktemp -d)
+src=agentdrome-0.3.0-source
+pkg=agentdrome-0.3.0-x86_64-unknown-linux-gnu
+(cd dist && sha256sum --check "$src.tar.gz.sha256")
+tar xzf "dist/$src.tar.gz" -C "$run"
+(
+  cd "$run/$src"
+  export CARGO_TARGET_DIR="$PWD/target"
+  ./scripts/framework test --offline --require-node --browser
+  ./scripts/framework package --offline --browser
+  ./scripts/check-native-example --offline
+  npm --prefix apps/web run test:browser:native-example
+)
+(cd "$run/$src/dist" && sha256sum --check "$pkg.tar.gz.sha256")
+tar xzf "$run/$src/dist/$pkg.tar.gz" -C "$run"
+(cd "$run/$pkg" && sha256sum --check --quiet SHA256SUMS)
+(cd "$run/$pkg/runtime/cordis" && sha256sum --check --quiet SHA256SUMS)
+candidate="$run/$pkg/agentdrome"
+"$candidate" --version
+```
+
+记录 `rustc -vV`、`node --version`、`npm --version`、`python3 --version`、源码与二进制归档的 SHA-256。独立复现时另选空目录，通过相同输入、工具链和构建档位重新生成归档，比对文件摘要。默认发行版不启用第三种原生客户端，所以上例用独立目标目录构建并另跑该示例的浏览器回归。
+
+### 浏览器报告
+
+从同一份 Git 检出运行 `./scripts/v03/acceptance`，它会离线构建开发版并检查 `target/v03-w16/acceptance.json`。另一次 `package --browser` 使用解包的宿主、随附程序、运行时和网页。升级夹具先核对宿主与同次编译的参考表，再构造下一补丁版本。发行报告位于解压源码下的 `target/v03-w16/release/acceptance.json`。若当前检出已有同名报告，先将它独立保存，再执行以下复核。
+
+```bash
+report=target/v03-w16/release/acceptance.json
+mkdir -p target/v03-w16/release
+test ! -e "$report"
+cp "$run/$src/$report" "$report"
+node apps/web/test/v03/acceptance/publish.mjs --release --check
+```
+
+以[操作矩阵](../v0.3/operations.md)逐行核对。使用一个中心、两个未配对节点和一台单机。首次引导后日常操作在同一中心浏览器完成。检查报告中的提交号、宿主与网页摘要、目标、预期与观察，要求 `result=complete` 且 `missing` 为空。只运行 `--only` 子集的记录用于定位问题，不能拼接成完整报告。浏览器使用虚拟通行密钥、临时签名目录和模拟上游。实际客户端登录、生产发布密钥、系统服务安装与公网链路需分开验证。
+
+### 运行时与兼容性
+
+`test` 和 `package` 运行 `tests/framework/` 顶层除 `support.py` 外的 Python 脚本、同步隔离与替代账本用例，并选择 `tests/framework/v03/` 下的专项脚本。下表区分自动入口和仍需手动执行的检查。
+
+| 入口 | 核对内容 |
+| --- | --- |
+| `test --require-node`、`package` | [Cordis 运行时](cordis-runtime.md)的锁定资源、版本探测、桥接、取消、作用域、依赖注入与订阅。检查 Rust → TS → Rust 回调、撤权、进程崩溃、退避和手动重试。 |
+| `cordis_distribution.py`、`rust_sdk.py`、`package_release.py` | 先在无 Node 的搜索路径下检查 v1、纯 Rust 及账本。验证脚本保留意图并等待，先停用其中一个，再补齐 Node 并只恢复仍启用的组件。重启后核对启动记录、合成导入与重复投递、四类 Token、金额及配额。 |
+| `package_examples.py --host-integration` | [两套 SDK 与目录包](developing-plugins.md)覆盖 Rust 离线试算、TS 最小服务、混合简报、反向调用、依赖降级与恢复，不使用真实账号。 |
+| `test --require-node --browser`、`package --browser` | 原浏览器套件、匿名拓扑和独立页面。另跑 `packages`、`services-plugins`、`diagnostics`、`impact`、`handoff-m03`、`package-frame-host`，检查组件来源、诊断、影响预演、[状态交接](../v0.3/handoff.md)和[插件页面](package-pages.md)。提供已核验的 0.2.1 目录时，两者都运行 `gateway-upgrade`，否则明确跳过。发行包另跑上面的四机流程。 |
+| 独立执行 | [迁移演练](migration-rehearsal.md)、下文压力测试与[同机性能实验](performance-method.md)。结果单独留档。开发版单侧测量不能充当正式基线对照。 |
+
+在解包源码中以刚核对的发行程序执行以下专项。迁移报告输出必须为新文件。故障套件包括六个并发写入进程连续 100 次首次建账与重投、262 块正常流、第 4097 块上限、撤权和进程中断。
+
+```bash
+(
+  cd "$run/$src"
+  python3 -B tests/framework/v03/migration_in_place.py --bin "$candidate" --output "$run/m01.json"
+  python3 -B tests/framework/v03/migration_mixed.py --bin "$candidate" --output "$run/m02.json"
+  python3 -B tests/framework/v03/stress.py --bin "$candidate" --rounds 100 -v
+)
+```
+
+逐项核对新旧授权、绑定、原中心待传批次、回执、游标及增量数据。出现越权、重复发送或扣费风险、错误入账或不可恢复的数据差异时，停止发行并保留现场与冷备份。
 
 ## 审查和回归范围
 
@@ -58,7 +137,9 @@ cargo fetch --locked
 
 ### 0.2 新增验收
 
-多数场景同时使用 CLI 与多个真实插件进程。`tests/framework/` 下的 Python 脚本用 `--bin` 指定本次构建的宿主，工作区一次构建全部插件。对照结果时区分临时服务、旧版宿主、客户端替身和真实上游。
+以下保留 0.2 系列的回归索引。Linux 适用项沿用现有用例。Windows 与 macOS 系统接口、原生包和登录项属于相应历史平台的验收范围。Linux 上的合成样本、依赖图或模拟传输不能代表这些平台的实机结果。
+
+多数场景同时使用 CLI 与多个真实插件进程。`tests/framework/` 下的 Python 脚本用 `--bin` 指定本次构建的宿主。对照结果时区分临时服务、旧版宿主、客户端替身和真实上游。
 
 | 要核对的行为 | 主要用例 |
 | --- | --- |
@@ -96,10 +177,10 @@ cargo fetch --locked
 
 ### 长流与大批量回归
 
-以下脚本收录进源码包，需要单独执行。网关长流测试可直接使用本机完整构建的宿主及同目录的示例处理器，无需旧版程序或真实凭据。测试使用临时 HOME、独立账本和回环上游。
+完整故障套件 `tests/framework/v03/stress.py` 已包括下列长流与上限用例。单独定位时可传入同一发行包中的 `candidate`。每个脚本使用独立临时 HOME、账本和回环上游。
 
 ```sh
-python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/debug/agentdrome"
+python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$candidate"
 ```
 
 `gateway_filter_stream.py` 分别在不启用过滤、只处理请求和隐私、再加事件处理时发送相同的 262 块 SSE。它逐字节核对内容、顺序和边界，报告首块延迟与整条流的处理速度，并核对本机路由记录和计费。第 4 次请求在完整终态后附加无效事件，客户端应断流。四次合成请求各计量一次，每次 12 个输入和 260 个输出 Token。按每百万输入 Token 1 美元、输出 Token 3 美元计算，每次费用为 0.000792 美元。
@@ -107,23 +188,21 @@ python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/de
 要验证事件次数上限，建议用同一份 release 构建加 `--check-limit`。这还会发送第 5 次请求。前 4096 个心跳块全部通过，第 4097 块包含终态用量，网关保留该次计量并中断传输，客户端不能收到该块。每块都要核对外装程序摘要和启动进程，调试程序的大小及机器负载会显著影响结果。上游请求限时 570 秒，宿主整次流式调用限时 600 秒，可能在达到次数上限前超时。请用与部署一致的构建评估吞吐量。
 
 ```sh
-CARGO_BUILD_JOBS=5 python3 -B scripts/distribution.py build --release --offline
-python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/release/agentdrome" --check-limit
+python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$candidate" --check-limit
 ```
 
-另有采集、维护和升级回归。旧版兼容用例需要完整的 0.1.1 发行目录。将 `AGENTDROME_OLD_HOST` 设为其中宿主的绝对路径，保留相邻插件。未提供时依赖该程序的用例会跳过。
+另需单独运行以下采集、维护、升级与恢复回归。沿用前面的 `candidate` 和 `AGENTDROME_OLD_HOST`（0.1.1）。在同一 `test-releases/` 下另备 0.1.0 和 0.2.0 完整发行目录，分别核对摘要及版本。
 
 ```sh
-export AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.1.1-x86_64-unknown-linux-gnu/agentdrome"
-./scripts/framework test --offline --browser
-python3 -B tests/framework/stress/collector.py --bin "$PWD/target/debug/agentdrome"
-python3 -B tests/framework/stress/retention.py --bin "$PWD/target/debug/agentdrome"
-python3 -B tests/framework/stress/upgrade.py --bin "$PWD/target/debug/agentdrome"
-AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.2.0-x86_64-unknown-linux-gnu/agentdrome" \
-  python3 -B tests/framework/stress/upgrade.py --v2-source --bin "$PWD/target/debug/agentdrome"
-python3 -B tests/framework/stress/recovery.py --bin "$PWD/target/debug/agentdrome" \
-  --old-bin "$PWD/dist/agentdrome-0.1.0-x86_64-unknown-linux-gnu/agentdrome" \
-  --old-bin "$PWD/dist/agentdrome-0.2.0-x86_64-unknown-linux-gnu/agentdrome"
+old010="$repo/test-releases/agentdrome-0.1.0-x86_64-unknown-linux-gnu/agentdrome"
+old020="$repo/test-releases/agentdrome-0.2.0-x86_64-unknown-linux-gnu/agentdrome"
+python3 -B tests/framework/stress/collector.py --bin "$candidate"
+python3 -B tests/framework/stress/retention.py --bin "$candidate"
+python3 -B tests/framework/stress/upgrade.py --bin "$candidate"
+AGENTDROME_OLD_HOST="$old020" \
+  python3 -B tests/framework/stress/upgrade.py --v2-source --bin "$candidate"
+python3 -B tests/framework/stress/recovery.py --bin "$candidate" \
+  --old-bin "$old010" --old-bin "$old020"
 ```
 
 - `collector.py` 对 40,001 条记录分段预演、重启、独立复核，再做两次重扫，确认请求数和费用不变。

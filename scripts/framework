@@ -224,7 +224,7 @@ def bundle_guides(folder, *, source_tree=False):
         "按[控制台操作手册](docs/v0.3/console.md)选择设备角色并启动服务。"
         "在本机浏览器打开 `http://localhost:7840/`，使用私有目录中的一次性引导码登记管理员。\n\n"
         "- [配对与委托](docs/v0.3/pairing.md) · [用户服务](docs/v0.3/services.md) · [分批升级](docs/v0.3/updates.md)\n"
-        "- [升级与恢复](docs/framework/upgrade-0.2.md) · [采集器切换与补传](plugins/sync/README.md)\n"
+        "- [从 0.2.1 升级到 0.3](docs/framework/upgrade-0.3.md) · [采集器切换与补传](plugins/sync/README.md)\n"
         "- [账号托管与转发](docs/framework/custody.md) · [控制台](apps/web/README.md)\n"
         "- [桌面与托盘](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
         "- [导航分组与插件入口](docs/framework/navigation.md) · [隔离拓扑图](examples/topology-view/README.md)\n"

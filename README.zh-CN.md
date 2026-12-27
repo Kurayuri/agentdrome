@@ -4,33 +4,32 @@
 
 [English](README.md) | 简体中文
 
-## Linux Web 管理 · 0.3 开发中
+## Linux Web 管理 · 0.3
 
 从源码在 Linux x86_64 部署，请看[控制台操作手册](docs/v0.3/console.md)。每台设备首次登记通行密钥，在节点核对中心身份并选择委托范围。之后用中心网页选择在线目标，管理登录、工作区与实例、插件、用量和用户服务。原有配对需要单独委托。已发布的 0.2 安装包不包含这些新功能。
 
-## 插件框架 · 0.2
+Linux 包将三个 Rust 实现静态链接到宿主，保留 v1 进程插件并支持目录包。无 Node.js 时可使用原生程序和账本。启用 Cordis 组件需在目标机器安装 Node.js 24，发行包已附带锁定的 Cordis 运行时。参见 [Rust、TypeScript 与混合包示例](docs/framework/developing-plugins.md)。切换有持久数据的服务前请先核对[状态交接流程](docs/v0.3/handoff.md)。
+
+## 插件框架
 
 Rust 宿主与独立进程插件在 Linux、Windows 和 macOS 上采集 Codex 与 Antigravity 用量。各节点可离线记账和估价，重连后向原中心补传。
 一台机器可以独立使用，也可以作为中心查看和操作多台在线节点。控制台使用回环地址，
 设备间通过独立的双向 TLS 连接通信。
 
-Windows x64 和 Apple Silicon 请看[原生包](docs/framework/native-builds.md)与[各平台能力](docs/framework/platforms.md)。可以直接运行本机节点，也可以只连接授权的摘要。Windows 无需 WSL。受管实例、项目配置和会话操作仍需 Linux。以下为 Linux 源码启动示例。
+0.3 的发行验收范围是 Linux x86_64。较早版本的 Windows x64 和 Apple Silicon 安装说明见[原生包](docs/framework/native-builds.md)与[各平台能力](docs/framework/platforms.md)。以下为 Linux 源码构建及新装单机示例。
 
 ```bash
 ./scripts/framework build
-./target/debug/agentdrome status
-./target/debug/agentdrome serve
-# 另开终端
-./target/debug/agentdrome ui
+./target/debug/agentdrome serve --role standalone --web-dir "$PWD/apps/web/dist"
 ```
 
-构建需要 Rust 1.90+、C/C++ 工具链、CMake、Python 3.10+、Node.js 22.12+ 或 24 及 npm。
+建议用 Rust 1.90+、C/C++ 工具链、CMake、Python 3.10+、Node.js 24 及 npm 构建。
 Linux 数据目录依次采用 `--home`、`AGENTDROME_HOME`、绝对路径 `$XDG_STATE_HOME` 下的 `agentdrome`，
 最后回退到 `~/.local/state/agentdrome`。运行 `agentdrome platform --json` 可在初始化前[核对目录](docs/framework/platforms.md)。首次体验请先看
-[快速开始与设备配对](docs/framework/quickstart.md)。控制台链接含私有访问令牌。
+[快速开始与设备配对](docs/framework/quickstart.md)。在本机打开 `http://localhost:7840/`，用私有数据目录中 `bootstrap.txt` 的一次性引导码登记通行密钥。请勿分享引导码。
 
 首次查看本地统计，在「用量与配额」分别同步 Codex 和 Antigravity，预览后确认。
-刷新只重读账本。在「本机设置」可分别启用会话索引和联网配额查询。升级旧节点请先看[升级与恢复](docs/framework/upgrade-0.2.md)。参见[本机采集和定时更新](docs/framework/quickstart.md#第一次查看本地用量)。
+刷新只重读账本。在「本机设置」可分别启用会话索引和联网配额查询。升级旧节点请先看[升级与恢复](docs/framework/upgrade-0.3.md)。参见[本机采集和定时更新](docs/framework/quickstart.md#第一次查看本地用量)。
 
 | 用途 | 入口 |
 | --- | --- |

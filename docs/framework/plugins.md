@@ -2,6 +2,8 @@
 
 插件可以在清单中[推荐导航分组和入口](navigation.md)。用户可在侧栏的「整理导航」中调整分组、顺序和可见性。
 
+Linux 0.3 管理员可以从[插件与套件](../v0.3/plugins.md)安装 v1 程序或目录包，核对实际绑定、依赖和待恢复的组件。静态内置可以停用和换绑，随宿主一起升级。编写插件请从 [Rust、TypeScript 和混合包示例](developing-plugins.md)开始。下文的本地索引与单文件命令继续适用于进程插件。
+
 ## 从自建本机索引安装
 
 Linux 本机 CLI 提供 `plugin catalog`。可先用[独立的 Rust 和 Python 示例](../../examples/minimal/README.md)生成索引并执行同一套契约检查。索引只引用所在目录中的单个本地程序，不使用网络源、自动更新、包管理器或隐式最新版本。
@@ -200,7 +202,7 @@ agentdrome plugin authorize my-reporter --allow pricing.list --apply
 agentdrome plugin authorize my-reporter --apply
 ```
 
-`--allow` 可以重复。每次授权替换全部清单，最后一条撤回全部。也可安装时一并授予。安装、授权和账本搬迁只接受目标机器上的本机 CLI。私有授权如 `account.resolve` 会接触真实凭据，请只交给经过审查的插件。
+`--allow` 可以重复。每次授权替换全部清单，最后一条撤回全部。也可安装时一并授予。CLI 管理在目标机器本机执行。Linux 0.3 也可从有相应委托的中心网页安装、授权或[交接状态库](../v0.3/handoff.md)。私有授权如 `account.resolve` 会接触真实凭据，请只交给经过审查的插件。
 
 ### 宿主提供的依赖信息
 
