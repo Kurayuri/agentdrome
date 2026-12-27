@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { appName, type Action, type Request } from '../contracts'
+import { appName, type Action, type QuotaFailure, type Request } from '../contracts'
 import { useDashboard } from '../dashboard'
 import { DefaultLoginLink } from '../DefaultLogin'
 import { Badge, Modal, Notice, time } from '../ui'
 import { identifier } from './commands'
+import { useQuotaReview } from './quotaReview'
 import {
   localLogin, loginVerdict, refreshLogin, supportsAccount, validRevision, type ManagedLogin,
 } from './login'
@@ -13,9 +14,10 @@ type Target = { verify: Action; account?: ManagedLogin }
 
 // Shared by direct local checks and the final step of a login guide. The
 // receipt stays in this component and is discarded on closing or changing scope.
-export function LoginReview({ verify, account, direct, onGuide }: Target & {
+export function LoginReview({ verify, account, direct, onGuide, failure }: Target & {
   direct?: boolean
   onGuide?: () => void
+  failure?: QuotaFailure
 }) {
   const { api, local, snapshot } = useDashboard()
   const client = useQueryClient()
@@ -26,11 +28,16 @@ export function LoginReview({ verify, account, direct, onGuide }: Target & {
   useEffect(() => () => request.current?.abort(), [])
 
   const needsLogin = check?.status === 'auth_expired' || check?.status === 'signed_out'
-  const enabled = local.id === snapshot.node.id && snapshot.node.online && !check?.stale
   const { app } = verify
+  const scope = useQuotaReview(app, account, failure)
+  const enabled = local.id === snapshot.node.id && snapshot.node.online && !check?.stale && scope.allowed
 
   async function confirm() {
     if (!enabled || request.current) return
+    if (!scope.current()) {
+      setError('额度目标或观测时效已变化，请重新打开复核。')
+      return
+    }
     const controller = new AbortController()
     request.current = controller
     setCheck(undefined)
@@ -42,6 +49,10 @@ export function LoginReview({ verify, account, direct, onGuide }: Target & {
         ? await api.read<unknown>(local.id, verify, input, controller.signal, local.id)
         : await api.read<unknown>(local.id, verify, input, controller.signal)
       if (controller.signal.aborted) return
+      if (!scope.current()) {
+        setError('核实期间额度目标或观测时效已变化，未采纳本次结果。')
+        return
+      }
       const verdict = loginVerdict(data, verify, account)
       if (!verdict) {
         setError('核实结果无法对应本次登录。请刷新账号列表并重新打开指引。')
@@ -65,12 +76,20 @@ export function LoginReview({ verify, account, direct, onGuide }: Target & {
         <button className="btn small" type="button" onClick={confirm} disabled={busy || !enabled}>
           {busy ? '正在核实…' : check ? again : initial}
         </button>
-        {needsLogin && onGuide && (
-          <button type="button" className="link" onClick={onGuide}>登录指引</button>
+        {needsLogin && onGuide && enabled && (
+          <button type="button" className="link" onClick={() => scope.current() && onGuide()}>登录指引</button>
         )}
         <small>仅检查本机状态，不会发起授权或查询配额。</small>
       </div>
       {error && <Notice>{error}</Notice>}
+      {scope.updating && !error && <small>正在更新额度目录，请稍候。</small>}
+      {!scope.allowed && !scope.updating && !error && (scope.expired ? (
+        <Notice>额度观测已满一小时，无法再从此记录发起复核。</Notice>
+      ) : check ? (
+        <small>额度目录已变化。下方保留本次核实结果，如需再次核实，请重新选择当前目标。</small>
+      ) : (
+        <Notice>额度目标已变化或目录暂不可用，请从最新目录重新选择。</Notice>
+      ))}
       {check && (
         <div role="status" className="grid gap-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -90,7 +109,7 @@ export function LoginReview({ verify, account, direct, onGuide }: Target & {
 type CheckProps = {
   app: string
   account?: ManagedLogin
-  failure?: { at?: number }
+  failure?: QuotaFailure
 }
 
 export function LocalCheck({ app, account, failure }: CheckProps) {
@@ -151,7 +170,7 @@ export function LoginReviewDialog({ request, onClose }: { request: Request; onCl
               </Notice>
             ) : <p>结果只代表本次本机检查，无法确认上游授权是否仍然有效。</p>}
             {app === 'agy' && <p className="helper">AGY 可能共享系统钥匙串。请在客户端核对实际账号。</p>}
-            <LoginReview verify={verify} account={account} direct onGuide={guide} />
+            <LoginReview verify={verify} account={account} direct onGuide={guide} failure={failure} />
           </>
         ) : <Notice>节点、插件或账号范围已变化。请重新打开本机核实。</Notice>}
       </div>
