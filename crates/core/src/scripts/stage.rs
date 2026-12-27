@@ -7,10 +7,11 @@ use crate::{
     registry::{Registry, Verified},
 };
 use agentdrome_contracts::ExecutionKind;
-use tokio::sync::OwnedMutexGuard;
+use tokio::{runtime::Handle, sync::OwnedMutexGuard, task::JoinHandle};
 
 pub(crate) struct Stages<'a> {
     core: &'a Core,
+    runtime: Handle,
     replacements: Vec<(OwnedMutexGuard<Worker>, Worker)>,
 }
 
@@ -21,9 +22,22 @@ impl Stages<'_> {
         }
     }
 
-    async fn cancel(&mut self) {
-        for (_, pending) in self.replacements.iter_mut().rev() {
-            let _ = pending.close().await;
+    // The caller may disappear during mount, sealing, or the final authorization
+    // check. Hold all lanes until disposal has been acknowledged. The refresh
+    // can be queued immediately, but no old timer can start before that point.
+    fn rollback(&mut self) -> JoinHandle<()> {
+        let mut lanes = std::mem::take(&mut self.replacements);
+        self.core.registry.refresh_scripts();
+        self.runtime.spawn(async move {
+            for (_, pending) in lanes.iter_mut().rev() {
+                let _ = pending.close().await;
+            }
+        })
+    }
+
+    pub async fn cancel(mut self) {
+        if !self.replacements.is_empty() {
+            let _ = self.rollback().await;
         }
     }
 }
@@ -31,7 +45,7 @@ impl Stages<'_> {
 impl Drop for Stages<'_> {
     fn drop(&mut self) {
         if !self.replacements.is_empty() {
-            self.core.registry.refresh_scripts();
+            drop(self.rollback());
         }
     }
 }
@@ -46,6 +60,7 @@ impl Core {
     ) -> Outcome<Stages<'a>> {
         let mut stages = Stages {
             core: self,
+            runtime: Handle::current(),
             replacements: vec![],
         };
         let mut ids = ids.iter().collect::<Vec<_>>();
@@ -67,10 +82,10 @@ impl Core {
                 host.current(old.generation)?;
                 admit()?;
                 let targets = next.map(|p| services::targets(&p.info.manifest, &live));
-                let mut previous = std::mem::take(&mut *live);
-                let pending = Worker::default();
+                let pending = std::mem::take(&mut *live);
                 stages.replacements.push((live, pending));
-                previous.close().await?;
+                let (_, pending) = stages.replacements.last_mut().expect("reserved lane");
+                pending.close().await?;
                 let Some(plugin) = next
                     .filter(|p| p.info.enabled && p.info.execution == Some(ExecutionKind::Cordis))
                 else {
@@ -108,7 +123,6 @@ impl Core {
                             .await?;
                         service.unmount().await?;
                     } else {
-                        let (_, pending) = stages.replacements.last_mut().expect("reserved lane");
                         pending.acquire(host, self.store.home(), plan).await?;
                     }
                 }

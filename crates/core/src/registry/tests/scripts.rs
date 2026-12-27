@@ -267,3 +267,38 @@ async fn serving_host_withdraws_the_proxy_without_restarting_an_independent_hand
     assert_eq!(effects.matches("close service").count(), 2, "{effects}");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires Node.js 24 and offline Cordis assets"]
+async fn cancelled_package_trials_dispose_before_the_committed_scope_resumes() -> anyhow::Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let core = host(tmp.path()).await?;
+    let server = core.start_script_services();
+    let mut active = invoke(&core, "brief.help", json!({})).await?;
+    let registry = core.registry.pin().await;
+    let ids = ["brief".to_owned()];
+    for step in 0..4 {
+        let trial = core
+            .stage_scripts(&registry, &registry, &ids, &|| Ok(()))
+            .await?;
+        // Both an explicit refusal at commit and loss of the requesting task
+        // must dispose the candidate before the original scope can resume.
+        if step % 2 == 0 {
+            trial.cancel().await;
+        } else {
+            drop(trial);
+        }
+        let next = timeout(
+            Duration::from_secs(5),
+            invoke(&core, "brief.help", json!({})),
+        )
+        .await??;
+        assert_ne!(active["pid"], next["pid"]);
+        active = next;
+    }
+    server.shutdown().await?;
+    let effects = fs::read_to_string(core.store.home().join("cordis/brief/marks"))?;
+    assert_eq!(effects, "open service\nclose service\n".repeat(9));
+    Ok(())
+}

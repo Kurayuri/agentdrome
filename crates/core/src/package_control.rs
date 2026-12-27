@@ -66,14 +66,23 @@ impl Core {
         let stages = self
             .stage_scripts(&old, prepared.candidate(), &ids, &admit)
             .await?;
-        let sealed = prepared.seal().await?;
-        let _gate = self.mutation.write().await;
-        let mut registry = self.registry.write().await;
-        if registry.generation != old.generation {
-            return Err(changed());
-        }
-        admit()?;
-        let report = registry.publish_package(&self.store, sealed, &admit)?;
+        let publish = async {
+            let sealed = prepared.seal().await?;
+            let _gate = self.mutation.write().await;
+            let mut registry = self.registry.write().await;
+            if registry.generation != old.generation {
+                return Err(changed());
+            }
+            admit()?;
+            registry.publish_package(&self.store, sealed, &admit)
+        };
+        let report = match publish.await {
+            Ok(report) => report,
+            Err(error) => {
+                stages.cancel().await;
+                return Err(error);
+            }
+        };
         stages.publish();
         let action = report["action"].as_str().unwrap_or("publish");
         self.log(
