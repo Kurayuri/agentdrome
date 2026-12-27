@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { apiClient } from '../../src/api'
 import type { Fields, Plugin, Snapshot } from '../../src/contracts'
 import { Workspace, type Dashboard } from '../../src/dashboard'
@@ -13,6 +13,9 @@ import { packagePages } from '../../src/navigation/packages'
 import { Route } from '../../src/navigation/Route'
 
 vi.mock('../../src/identity/Identity', () => ({ useIdentity: () => ({ admin: true, verified: true }) }))
+// Keep the first Vite transform of the lazy route outside the DOM assertion
+// timeout. Route creation and all authorization checks still run per test.
+beforeAll(async () => { await import('../../src/navigation/PackageRoute') })
 afterEach(() => { cleanup(); location.hash = '' })
 
 const actions = ['plugins.pages', 'plugins.page_read', 'plugins.page', 'plugins.page_write'].map((id): Action =>
@@ -116,6 +119,18 @@ it('never starts discovery or opens a deep link under a legacy login', async () 
   expect(commands).toEqual([])
 })
 
+it('uses a successful local directory receipt even on a loopback-only device', async () => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  try {
+    const { commands } = fixture()
+    await screen.findByRole('button', { name: '查询' })
+    expect(commands.filter(c => c.action === 'plugins.pages')).toHaveLength(1)
+    expect(commands.some(c => c.action === 'plugins.page_read')).toBe(false)
+  } finally {
+    online.mockRestore()
+  }
+})
+
 it('does not execute an authorized deep link until clicked, and sends only the exact page read target', async () => {
   const { value, commands } = fixture()
   const read = await screen.findByRole('button', { name: '查询' })
@@ -156,4 +171,47 @@ it.each([true, false])('requires an explicit host confirmation and matching revi
   }
   fireEvent.click(confirm)
   expect(commands.filter(c => c.type === 'confirm')).toHaveLength(stale ? 0 : 1)
+})
+
+it('clears a hidden package and requires a fresh directory before any restored content', async () => {
+  const { value, commands } = fixture()
+  const visibility = vi.spyOn(document, 'hidden', 'get')
+  const setHidden = (hidden: boolean) => {
+    visibility.mockReturnValue(hidden)
+    fireEvent(document, new Event('visibilitychange'))
+  }
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: '查询' }))
+    await screen.findByText('只读结果')
+    const respond = value.api.management
+    let reject!: () => void
+    const directory = new Promise<never>((_, fail) => { reject = () => fail(new Error('offline')) })
+    let requests = 0
+    value.api.management = async <T,>(body: Fields, signal?: AbortSignal) => {
+      if ((body.command as Fields).action === 'plugins.pages') {
+        requests++
+        return directory
+      }
+      return respond<T>(body, signal)
+    }
+
+    setHidden(true)
+    expect(screen.queryByText('只读结果')).toBeNull()
+    expect(screen.queryByRole('button', { name: '查询' })).toBeNull()
+    setHidden(false)
+    await waitFor(() => expect(requests).toBe(1))
+    expect(screen.queryByText('只读结果')).toBeNull()
+    expect(screen.queryByRole('link', { name: entry.title })).toBeNull()
+    reject()
+    await screen.findByText('该入口在当前节点不可用')
+    expect(screen.queryByRole('button', { name: '查询' })).toBeNull()
+    value.api.management = respond
+    setHidden(true)
+    setHidden(false)
+    await screen.findByRole('button', { name: '查询' })
+    expect(screen.queryByText('只读结果')).toBeNull()
+    expect(commands.filter(c => c.action === 'plugins.page_read')).toHaveLength(1)
+  } finally {
+    visibility.mockRestore()
+  }
 })

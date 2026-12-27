@@ -53,6 +53,16 @@ async function brief(hub, commands) {
   await missing(page).waitFor()
   assert.equal(await link(page, '用量简报').count(), 0)
   assert.equal(await panel(page).count(), 0)
+  await button(page, '打开插件与套件').click()
+  await button(management(page), '依赖视图').click()
+  const lookup = management(page).getByRole('region', { name: '能力依赖', exact: true })
+  await lookup.getByLabel('能力标识').fill('brief.show')
+  await lookup.getByLabel('应用标识').fill('')
+  await button(lookup, '查询依赖').click()
+  const blocked = lookup.getByRole('region', { name: '依赖解析结果' })
+  await blocked.getByText(/等待依赖/).first().waitFor()
+  assert((await blocked.innerText()).includes('telemetry.summary'))
+  await closeManagement(page)
   await telemetry(page, true)
   await button(frame(page), '读取简报').waitFor()
   assert.equal(commands.length, before)
@@ -154,6 +164,41 @@ async function write(page, host, commands) {
   for (const context of [page, frame(page)]) assert(!(await context.locator('body').innerText()).includes('PRIVATE-APPLY-RESULT'))
 }
 
+// Chromium stays focused under browser automation. Exercise the same
+// close-and-recheck path using a target-local, real offline event, then fail
+// the new directory receipt without modifying the product's authorization.
+async function disconnect(page, commands) {
+  step('Discard the frame offline and fail closed on an unavailable new directory')
+  const before = commands.length
+  const cdp = await page.context().newCDPSession(page)
+  const endpoint = '**/api/v1/management'
+  const directory = request => new URL(request.url()).pathname === '/api/v1/management' &&
+    request.postDataJSON()?.command?.action === 'plugins.pages'
+  const reject = route => directory(route.request()) ? route.abort('failed') : route.fallback()
+  const network = offline => cdp.send('Network.emulateNetworkConditions', {
+    offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  })
+  try {
+    await cdp.send('Network.enable')
+    await network(true)
+    await page.locator('iframe').waitFor({ state: 'detached' })
+    await page.route(endpoint, reject)
+    const failed = page.waitForEvent('requestfailed', directory)
+    await network(false)
+    await failed
+    await missing(page).waitFor()
+    assert.equal(await panel(page).count(), 0)
+    assert.equal(await link(page, '离线额度试算').count(), 0)
+    await page.unroute(endpoint, reject)
+    // The regular directory poll recovers without retrying the business read.
+    await button(frame(page), '试算').waitFor({ timeout: 25_000 })
+    assert.deepEqual(await frame(page).locator('output').allTextContents(), ['未读取', '未读取'])
+    assert.equal(commands.length, before)
+  } finally {
+    await cdp.detach()
+  }
+}
+
 async function delegation(hub, node, commands) {
   const { page } = hub
   step('Delegate reads without writes and save an independent node layout')
@@ -174,6 +219,7 @@ async function delegation(hub, node, commands) {
   assert.equal(await group(page, '我的简报').count(), 0)
   assert.equal(await link(page, writer).count(), 0)
   assert.deepEqual(await frameQuery(page, '试算'), ['6', '是'])
+  await disconnect(page, commands)
   const dialog = page.getByRole('dialog')
   await button(page, '整理导航').click()
   await dialog.locator('.nav-category-list').getByRole('button', { name: /扩展/ }).click()
@@ -199,15 +245,27 @@ async function delegation(hub, node, commands) {
     await review(node.page, { expected: ['plugins.read'] })
     await closeManagement(node.page)
     await page.bringToFront()
-    await button(page, '刷新').click()
   }
-  step('Revoke an active frame, then reauthorize reads and writes separately')
-  await delegate(false, false)
+  step('Observe passive revocation and reauthorization without manual refresh')
+  // The dashboard polls the directory every 15s and discovery every 30s.
+  // Observe a real denial, not just a temporary absence during a tab switch.
+  await Promise.all([
+    page.waitForResponse(async response => {
+      if (new URL(response.url()).pathname !== '/api/v1/management') return false
+      const { command } = response.request().postDataJSON()
+      if (command.action === 'plugins.pages') return response.status() === 403
+      if (command.type !== 'discover' || !response.ok()) return false
+      return (await response.json()).actions.some(action => action.id === 'plugins.pages' && !action.allowed)
+    }, { timeout: 38_000 }),
+    delegate(false, false),
+  ])
   await missing(page).waitFor()
   assert.equal(await page.locator('iframe').count(), 0)
   assert.equal(await link(page, '已保存请求数').count(), 0)
+  assert.equal(await button(page, '打开插件与套件').count(), 0)
   await delegate(true, true)
-  await button(frame(page), '试算').waitFor()
+  await button(frame(page), '试算').waitFor({ timeout: 38_000 })
+  await link(page, writer).waitFor()
   assert.equal(commands.length, before)
   await write(page, node.host, commands)
   await switchTarget(page, hub.name)

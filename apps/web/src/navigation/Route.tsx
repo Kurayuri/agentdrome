@@ -26,12 +26,16 @@ const components = {
   usage: Usage, analysis: Analysis, reader: Reader, plugins: Plugins, audit: AuditLog, settings: LocalSettings, jobs: Jobs,
 }
 
-export function Route({ page, missing }: { page: Page; missing: boolean }) {
-  const { launch } = useDashboard()
+export function Route({ page, missing }: { page: Page; missing: boolean | 'dependencies' }) {
+  const { launch, openManagement } = useDashboard()
   const entry = page.contribution
   if (missing) return (
     <Empty title="该入口在当前节点不可用">
-      请核对插件状态、权限和能力绑定。<a href="#plugins">查看插件管理</a>
+      {missing === 'dependencies' && openManagement ? (
+        <>在“依赖视图”中查看缺少的服务或绑定。
+          <button className="link" onClick={() => openManagement('plugins')}>打开插件与套件</button>
+        </>
+      ) : <>请核对插件状态、权限和能力绑定。<a href="#plugins">查看插件管理</a></>}
     </Empty>
   )
   if (!entry) {

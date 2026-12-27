@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { useId, useLayoutEffect, useMemo, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError } from '../api'
 import { record, type Fields, type Snapshot } from '../contracts'
@@ -67,10 +68,48 @@ export function packagePages(snapshot: Snapshot, actions: Action[], value: unkno
   return [...links.values()]
 }
 
+function visible() {
+  // A loopback-only machine can reach its own host while the browser
+  // reports navigator.onLine === false. Require an actual directory reply.
+  return !document.hidden
+}
+
+// Hidden documents can be frozen before an ordinary state update commits.
+// Drop the frame, form and review synchronously, then require a fresh directory
+// receipt on return. Never invalidate other pages or replay a user's query.
+function usePageSession(active: boolean) {
+  const id = useId()
+  const [session, update] = useState(() => ({ open: visible(), revision: 0 }))
+  useLayoutEffect(() => {
+    if (!active) return
+    function change(open: boolean) {
+      update(old => open === old.open ? old : { open, revision: old.revision + 1 })
+    }
+    const close = () => flushSync(() => change(false))
+    const check = () => visible() ? change(true) : close()
+    change(visible())
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('offline', close)
+    window.addEventListener('online', check)
+    window.addEventListener('pagehide', close)
+    window.addEventListener('pageshow', check)
+    return () => {
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('offline', close)
+      window.removeEventListener('online', check)
+      window.removeEventListener('pagehide', close)
+      window.removeEventListener('pageshow', check)
+    }
+  }, [active])
+  return active && session.open && visible() ? id + '/' + session.revision : undefined
+}
+
 export function usePackagePages() {
   const { api, snapshot, openManagement } = useDashboard()
   const node = snapshot.node.id
-  const enabled = !!openManagement && snapshot.node.online && snapshot.plugins.some(p => p.enabled && p.package_id)
+  const session = usePageSession(!!openManagement && snapshot.node.online &&
+    snapshot.plugins.some(p => p.enabled && p.package_id))
+  const enabled = !!session
   const discovery = useQuery({ ...discoveryOptions(api, node), enabled })
   const policy = enabled && discovery.isSuccess && !discovery.data.maintenance &&
     allowed(discovery.data.actions, 'plugins.pages') ? discovery.data : undefined
@@ -79,7 +118,7 @@ export function usePackagePages() {
   const services = policy && snapshot.plugins.map(p => [p.manifest.id, p.manifest.version,
     p.package_id, p.enabled, p.status, p.grants, p.missing_grants])
   const pages = useQuery({
-    queryKey: ['management', node, 'pages', policy?.delegation?.revision, services, policy && snapshot.bindings],
+    queryKey: ['management', node, 'pages', session, policy?.delegation?.revision, services, policy && snapshot.bindings],
     enabled: !!policy,
     queryFn: async ({ signal }) => {
       const { result } = await managementRequest<{ result: Fields }>(api, node,
@@ -92,6 +131,9 @@ export function usePackagePages() {
     // Check the directory once more after activation, never the user's action.
     refetchInterval: query => query.state.dataUpdateCount === 1 && !query.state.error ? 1_500 : 15_000,
   })
-  return useMemo(() => policy && pages.isSuccess ? packagePages(snapshot, policy.actions, pages.data) : none,
+  const entries = useMemo(() => policy && pages.isSuccess ? packagePages(snapshot, policy.actions, pages.data) : none,
     [snapshot, policy, pages.isSuccess, pages.data])
+  const diagnose = !!policy && pages.isSuccess && ['plugins.list', 'plugins.resolve'].every(id =>
+    policy.actions.some(a => a.id === id && a.allowed && a.risk === 'read' && a.permission === 'plugins.read'))
+  return { entries, diagnose }
 }

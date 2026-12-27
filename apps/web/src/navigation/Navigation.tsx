@@ -16,7 +16,7 @@ function read(key: string) {
 export function useNavigation() {
   const { snapshot, local, actions, openManagement } = useDashboard()
   const managed = !!openManagement
-  const packages = usePackagePages()
+  const { entries: packages, diagnose } = usePackagePages()
   const key = layoutKey(local.id, snapshot.node.id)
   const menu = useMemo(() => catalog(snapshot, actions, local.id === snapshot.node.id, managed, packages),
     [snapshot, actions, local.id, managed, packages])
@@ -61,7 +61,8 @@ export function useNavigation() {
     .filter(group => group.pages.length)
   const requested = hash.slice(1)
   const current = menu.pages.find(p => p.id === requested)
-  const missing = !current && (requested.startsWith('p/') || requested.startsWith('pkg/') || ['reader', 'projects', 'jobs'].includes(requested))
+  const missing = !current && (requested.startsWith('pkg/') ? (diagnose ? 'dependencies' as const : true)
+    : requested.startsWith('p/') || ['reader', 'projects', 'jobs'].includes(requested))
   return { current: current ?? menu.pages.find(p => p.id === 'overview')!, missing,
     visible: groupTitles(visible), menu, layout,
     collapsed: display.collapsed ?? [], toggleGroup, save }
