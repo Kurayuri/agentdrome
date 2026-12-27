@@ -159,6 +159,7 @@ export interface Diagnostics {
 }
 
 export interface Snapshot {
+  registry_generation?: number
   host_version?: string
   supports_expected_plugin?: boolean
   suites?: Suite[]

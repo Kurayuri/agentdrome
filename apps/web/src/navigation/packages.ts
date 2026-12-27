@@ -113,12 +113,14 @@ export function usePackagePages() {
   const discovery = useQuery({ ...discoveryOptions(api, node), enabled })
   const policy = enabled && discovery.isSuccess && !discovery.data.maintenance &&
     allowed(discovery.data.actions, 'plugins.pages') ? discovery.data : undefined
-  // A linked service can change the readiness of a package that did not
-  // itself change. Retire its old directory and form with the registry view.
+  // Page generations include the registry revision, even when a rollback
+  // keeps the exact public manifests. Older hosts still expose service data.
+  const registry = Number.isSafeInteger(snapshot.registry_generation) ? snapshot.registry_generation : undefined
   const services = policy && snapshot.plugins.map(p => [p.manifest.id, p.manifest.version,
     p.package_id, p.enabled, p.status, p.grants, p.missing_grants])
   const pages = useQuery({
-    queryKey: ['management', node, 'pages', session, policy?.delegation?.revision, services, policy && snapshot.bindings],
+    queryKey: ['management', node, 'pages', session, policy?.delegation?.revision,
+      registry, services, policy && snapshot.bindings],
     enabled: !!policy,
     queryFn: async ({ signal }) => {
       const { result } = await managementRequest<{ result: Fields }>(api, node,
@@ -127,9 +129,13 @@ export function usePackagePages() {
       return result
     },
     retry: false, staleTime: 0, gcTime: 0,
-    // Registry changes often arrive before the worker's ready acknowledgement.
-    // Check the directory once more after activation, never the user's action.
-    refetchInterval: query => query.state.dataUpdateCount === 1 && !query.state.error ? 1_500 : 15_000,
+    // The registry can precede the worker's ready acknowledgement. Only
+    // re-read the directory, without repeating a page action or submission.
+    refetchInterval: ({ state }) => {
+      if (!state.error && state.dataUpdateCount === 1) return 1_500
+      if (!state.error && state.dataUpdateCount === 2) return 3_000
+      return 15_000
+    },
   })
   const entries = useMemo(() => policy && pages.isSuccess ? packagePages(snapshot, policy.actions, pages.data) : none,
     [snapshot, policy, pages.isSuccess, pages.data])

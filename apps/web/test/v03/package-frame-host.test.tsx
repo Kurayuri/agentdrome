@@ -106,9 +106,14 @@ function fixture({ update = false, stale = false, suspend = false, admin = true 
   const value: Dashboard = { local: node, snapshot, api, nodes: [], launch: vi.fn(), switchTo: vi.fn(),
     openManagement: admin ? vi.fn() : undefined, actions: [], conflicts: [], alternatives: [] }
   location.hash = update ? path.replace('brief.help', 'brief.change') : path
-  render(<QueryClientProvider client={client}><Workspace.Provider value={value}><Shell /></Workspace.Provider></QueryClientProvider>)
+  const view = (current: Dashboard) =>
+    <QueryClientProvider client={client}><Workspace.Provider value={current}><Shell /></Workspace.Provider></QueryClientProvider>
+  const { rerender } = render(view(value))
   return {
     value, signal: () => signal, commands,
+    replaceRegistry(revision: number) {
+      rerender(view({ ...value, snapshot: { ...snapshot, registry_generation: revision } }))
+    },
     revoke() { permission = false; return client.invalidateQueries({ queryKey: ['management'] }) },
   }
 }
@@ -171,6 +176,31 @@ it.each([true, false])('requires an explicit host confirmation and matching revi
   }
   fireEvent.click(confirm)
   expect(commands.filter(c => c.type === 'confirm')).toHaveLength(stale ? 0 : 1)
+})
+
+it('retires stale output through a registry change even if every public manifest stays identical', async () => {
+  const { commands, value, replaceRegistry } = fixture()
+  fireEvent.click(await screen.findByRole('button', { name: '查询' }))
+  await screen.findByText('只读结果')
+  const original = value.api.management
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  value.api.management = async <T,>(body: Fields, signal?: AbortSignal) => {
+    if ((body.command as Fields).action === 'plugins.pages') await pending
+    return original<T>(body, signal)
+  }
+  replaceRegistry(2)
+  try {
+    expect(screen.queryByText('只读结果')).toBeNull()
+    expect(screen.queryByRole('link', { name: entry.title })).toBeNull()
+    expect(screen.queryByRole('button', { name: '查询' })).toBeNull()
+  } finally {
+    release()
+  }
+  await screen.findByRole('button', { name: '查询' })
+  expect(commands.filter(c => c.action === 'plugins.pages')).toHaveLength(2)
+  expect(commands.filter(c => c.action === 'plugins.page_read')).toHaveLength(1)
+  expect(screen.queryByText('只读结果')).toBeNull()
 })
 
 it('clears a hidden package and requires a fresh directory before any restored content', async () => {
