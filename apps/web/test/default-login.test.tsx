@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ActionDialog } from '../src/ActionDialog'
@@ -46,10 +46,10 @@ function plugin(id: string, app: string, ids: string[]): Plugin {
 
 function setup({
   node = home, app = 'codex', legacy = false, builtin = true,
-  targets, history = [], input, desktop = false,
+  targets, history = [], input, desktop = false, waitForVerify,
 }: {
   node?: Host; app?: string; legacy?: boolean; builtin?: boolean; targets?: QuotaTarget[]
-  history?: Sample[]; input?: Request['input']; desktop?: boolean
+  history?: Sample[]; input?: Request['input']; desktop?: boolean; waitForVerify?: Promise<void>
 } = {}) {
   const native = plugin(app === 'agy' ? 'antigravity' : app, app, ['account.login', 'account.verify', ...(legacy ? [] : ['account.verify_default'])])
   native.builtin = builtin
@@ -65,6 +65,7 @@ function setup({
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     calls.push(body)
+    if (body.capability === 'account.verify' && waitForVerify) await waitForVerify
     const results: Record<string, unknown> = {
       'account.verify_default': result,
       'account.login': {
@@ -303,6 +304,101 @@ const observed: Sample = {
   node: home.id, app: 'codex', provider: 'native', at: 0, status: 'auth_expired', metrics: [],
   target_v2: { id: current.id, revision: current.revision, pool_ref: pool },
 }
+
+const recent = () => [{ ...observed, at: Math.floor(Date.now() / 1000) - 10 }]
+function refreshDirectory(client: QueryClient, ...targets: QuotaTarget[]) {
+  const key = client.getQueryCache().getAll().find((q) => q.queryKey[3] === 'quota.targets')!.queryKey
+  act(() => { client.setQueryData(key, { targets }) })
+}
+
+it.each([
+  [], [ready, ready], [{ ...ready, node: peer.id }], [{ ...ready, app: 'agy' }],
+  [{ ...ready, pool_ref: 'native:' + 'b'.repeat(64) }], [{ ...ready, revision: 'b'.repeat(64) }],
+  [{ ...ready, kind: 'balance' }], [{ ...ready, status: 'unverified', available: false }],
+] as QuotaTarget[][])('retires an open historical review on a directory change %#', async (...next) => {
+  const { user, calls, client } = setup({ targets: [ready], history: recent() })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  refreshDirectory(client, ...next)
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(button('开始核实'))
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+})
+
+it.each([
+  { account_revision: 8 }, { account_ref: provider }, { provider_ref: undefined }, { custody: 'hub' },
+])('cannot retarget an open local provider check after refresh %#', async (change) => {
+  const target = { ...routed, account_revision: 7 }
+  const { user, calls, client } = setup({ targets: [target] })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  refreshDirectory(client, { ...target, ...change })
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+})
+
+it('discards a response received after the observed workspace changed', async () => {
+  let release!: () => void
+  const waitForVerify = new Promise<void>((resolve) => { release = resolve })
+  const { user, calls, client } = setup({ targets: [ready], history: recent(), waitForVerify })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  await user.click(button('开始核实'))
+  expect(calls.filter((c) => c.capability === 'account.verify')).toHaveLength(1)
+  refreshDirectory(client, { ...ready, pool_ref: 'native:' + 'e'.repeat(64) })
+  release()
+  await screen.findByText(/未采纳本次结果/)
+  expect(screen.queryByText(/本机核实时间/)).toBeNull()
+})
+
+it('keeps the completed receipt when a recovered target disappears from the failure list', async () => {
+  const { user, client } = setup({ targets: [current] })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  await user.click(button('开始核实'))
+  await screen.findByText(/本机核实时间/)
+  refreshDirectory(client, ready)
+  expect(screen.getByText('默认客户端已登录。')).toBeTruthy()
+  expect(screen.getByText(/下方保留本次核实结果/)).toBeTruthy()
+  expect((button('再次核实登录') as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('blocks new checks while a directory refresh could replace the active workspace', async () => {
+  const { user, calls, client } = setup({ targets: [ready], history: recent() })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    await gate
+    return original(...args)
+  })
+  let request!: Promise<void>
+  act(() => { request = client.invalidateQueries({ predicate: (q) => q.queryKey[3] === 'quota.targets' }) })
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => { release(); await request })
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(false)
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+})
+
+it.each(['timer', 'suspended'])('rejects an observation that ages out while open (%s)', async (mode) => {
+  const now = Date.now()
+  const history = [{ ...observed, at: Math.floor(now / 1000) - 3595 }]
+  const { calls } = setup({ targets: [ready], history })
+  const launch = await screen.findByRole('button', { name: '复核本机登录' })
+  vi.useFakeTimers()
+  try {
+    fireEvent.click(launch)
+    if (mode === 'timer') {
+      act(() => vi.advanceTimersByTime(10_000))
+      expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+      expect(screen.getByText(/额度观测已满一小时/)).toBeTruthy()
+    } else {
+      vi.setSystemTime(now + 10_000)
+      fireEvent.click(button('开始核实'))
+    }
+    expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+    expect(screen.queryByText(/本机核实时间/)).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('offers a separate local check for a recent upstream failure without amending that observation', async () => {
   const history = [{ ...observed, at: Math.floor(Date.now() / 1000) - 10 }]
