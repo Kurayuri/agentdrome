@@ -9,6 +9,8 @@ GitHub Actions 的 `Windows and macOS native builds` 在 `ci/agentdrome-native` 
 
 在对应提交的运行详情页下载带目标名称和完整提交 ID 的 Artifact，保留 14 天。先解开 GitHub 的外层归档，再核对内部压缩包的同名 `.sha256`，最后按[平台诊断](platforms.md)核对包内清单。程序未签名。当前仅供诊断，不能接管节点。
 
+同一运行器还会单独检查[桌面摘要](desktop.md)的回环读取、内容约束、过期和撤销，随后产出 `agentdrome-desktop` ZIP 与 SHA-256。无需安装 WSL 或启动节点服务。使用小窗时需要带 Tcl/Tk 的 Python。桌面压缩包在节点编译前单独上传，出现桌面产物不代表后续原生节点阶段通过。
+
 ## 运行范围
 
 1. 选择当前平台的 stable Rust、Python 3.13 和本机系统工具链。使用 `cargo fetch --locked --target <目标>` 取得锁定依赖，之后的 Cargo 命令均离线。
