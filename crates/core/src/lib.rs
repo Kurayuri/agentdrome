@@ -106,12 +106,13 @@ impl Core {
     }
 
     fn assemble(store: Store, node: Node, registry: Registry, grants: Grants) -> Arc<Self> {
+        let lifecycle = lifecycle::Lifecycle::default();
         Arc::new(Self {
             node,
             pairing: SyncMutex::default(),
             store,
-            registry: registry::State::new(registry),
-            lifecycle: lifecycle::Lifecycle::default(),
+            registry: registry::State::new(registry, lifecycle.clone(), grants.clone()),
+            lifecycle,
             pending: Mutex::new(HashMap::new()),
             mutation: RwLock::new(()),
             permits: Semaphore::new(32),

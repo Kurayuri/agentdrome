@@ -78,6 +78,10 @@ impl<'a> Frame<'a> {
 }
 
 impl Service<'_> {
+    pub(super) fn injectable(&self, caller: &Plugin, grants: &Grants, read: bool) -> bool {
+        self.authorized(caller, grants) && (!read || self.capability.effect == Effect::Read)
+    }
+
     /// This grant check is shared by dependency projection and dispatch.
     /// Declaration, host-only operations and the current phase are checked
     /// separately. Preview may inspect a granted dependency but never write.
@@ -155,9 +159,7 @@ impl Registry {
             let id = service.provider.id();
             // Check *each edge* before consulting the completed set. Two
             // consumers in a diamond can have different grants to the leaf.
-            if !service.authorized(caller, grants)
-                || (read && service.capability.effect != Effect::Read)
-            {
+            if !service.injectable(caller, grants, read) {
                 return Err(fail("forbidden", Some(id)));
             }
             let child = Frame::new(service.provider, service.capability);

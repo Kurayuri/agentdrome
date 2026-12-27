@@ -122,7 +122,7 @@ def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=Fa
             run(*PY, test, "--bin", binary, "-v", AGENTDROME_TEST_EXAMPLES=str(examples))
     for name in (
             "process_v1.py", "source.py", "scope.py", "inject.py", "context.py",
-            "lifecycle.py", "rust_sdk.py", "fixed.py", "checks.py"):
+            "lifecycle.py", "dependencies.py", "rust_sdk.py", "fixed.py", "checks.py"):
         run(*PY, ROOT / "tests/framework/v03" / name, "--bin", binary, "-v",
             AGENTDROME_TEST_EXAMPLES=str(examples))
     run(*PY, "plugins/sync/tests/isolated.py", "-v", AGENTDROME_PLUGIN_DIR=str(binary.parent))

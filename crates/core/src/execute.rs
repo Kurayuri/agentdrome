@@ -141,6 +141,8 @@ impl Executor<'_> {
         if !validate(&cap.input_schema, &call.input) {
             return Err(bad("Input does not match the capability schema"));
         }
+        let key = ServiceKey::for_call(call, plugin.id(), cap.version);
+        let generation = self.lifecycle.observe(self.registry, self.grants, &key);
         self.registry
             .check_injected(
                 self.grants,
@@ -156,8 +158,7 @@ impl Executor<'_> {
         let verified = self.registry.verified(plugin)?;
         verified.check(&cap.id)?;
         context.check(self.registry)?;
-        let key = ServiceKey::for_call(call, plugin.id(), cap.version);
-        let _activity = self.lifecycle.enter(key, context.generation);
+        let _activity = self.lifecycle.enter(key, generation);
         let mut session = verified
             .backend()
             .invoke(Launch {

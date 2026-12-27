@@ -2,6 +2,7 @@
 //! take place here. In particular, an explicit owner is a constraint, not
 //! a preference to be discarded if its program is unavailable.
 mod dependencies;
+mod graph;
 pub(crate) use dependencies::Target;
 mod report;
 #[cfg(test)]

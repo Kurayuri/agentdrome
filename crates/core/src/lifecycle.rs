@@ -1,11 +1,15 @@
 //! Execution state belongs to the host, never to the persisted intent or to
 //! a cloned registry. One-shot processes only hold a slot while they run.
+pub(crate) mod graph;
+use crate::{Grants, registry::Registry};
 use agentdrome_contracts::{Call, Invoke};
+use graph::{Change, Graph};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use tokio::sync::broadcast;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ServiceKey {
@@ -70,9 +74,21 @@ pub(crate) struct State {
 
 type Counts = BTreeMap<ServiceKey, BTreeMap<u64, usize>>;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Lifecycle {
     calls: Arc<Mutex<Counts>>,
+    graph: Arc<Mutex<Graph>>,
+    changes: broadcast::Sender<Change>,
+}
+
+impl Default for Lifecycle {
+    fn default() -> Self {
+        Self {
+            calls: Arc::default(),
+            graph: Arc::default(),
+            changes: broadcast::channel(256).0,
+        }
+    }
 }
 
 #[must_use]
@@ -83,6 +99,29 @@ pub(crate) struct Activity<'a> {
 }
 
 impl Lifecycle {
+    pub fn observe(&self, registry: &Registry, grants: &Grants, key: &ServiceKey) -> u64 {
+        let mut graph = self.graph.lock().unwrap();
+        for change in graph.observe(key.address(), registry.generation, |addr| {
+            registry.projection(grants, addr)
+        }) {
+            let _ = self.changes.send(change);
+        }
+        // Zero has no published resources. An older process snapshot can
+        // finish a native call without regaining a live activation.
+        graph
+            .generation(key, registry.generation)
+            .unwrap_or_default()
+    }
+
+    pub fn reconcile(&self, old: &Registry, new: &Registry, grants: &Grants) {
+        let mut graph = self.graph.lock().unwrap();
+        for change in graph.update(new.generation, new.affected(old), |addr| {
+            new.projection(grants, addr)
+        }) {
+            let _ = self.changes.send(change);
+        }
+    }
+
     pub fn enter(&self, key: ServiceKey, generation: u64) -> Activity<'_> {
         let mut calls = self.calls.lock().unwrap();
         *calls

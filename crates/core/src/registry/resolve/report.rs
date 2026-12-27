@@ -95,11 +95,13 @@ impl Registry {
         // Failed discovery can remove the live provider. Explicit intent is
         // still known from the persisted configuration of a pinned owner.
         let state = chosen.or(fixed).map(|plugin| {
+            let key = ServiceKey::for_request(node, req, plugin, version);
+            let generation = lifecycle.observe(self, grants, &key);
             lifecycle.state(
-                ServiceKey::for_request(node, req, plugin, version),
+                key,
                 !self.config.disabled.contains(plugin),
                 availability,
-                self.generation,
+                generation,
             )
         });
         let mut candidates = BTreeMap::new();

@@ -44,11 +44,17 @@ python3 -B tests/framework/v03/scope.py --bin target/debug/agentdrome -v
 | `plugin`、`intent` | 所有者及启用选择。显式停用为 `disabled`，重启保持停用。程序丢失不改写这个选择。 |
 | `availability` | 就绪为 `ready`，缺少必需服务为 `waiting`，固定实现无法使用为 `failed`，已停用则为空。可在 `dependencies.chain` 查看依赖路径。 |
 | `execution`、`active` | 当前目标、应用、实例、能力及契约版本的在途调用数。运行中为 `running`，空闲为 `idle`。停用后尚有旧调用退出时显示 `draining`，全部退出后为 `disposed`。 |
-| `generation` | 宿主进程内的代际编号。重启后重新建立，不能跨进程比较。 |
+| `generation` | 当前服务的运行代际。顶层 `generation` 标识整份配置。两者分别计数，重启后重新建立，不能跨进程比较。 |
 
 例如一个提供帮助和简报的插件缺少汇总服务时，可以继续使用帮助。单次进程完成或业务请求被拒绝后，活动数会回落，能力仍可接收下一次请求。
 
+宿主只跟踪实际遇到的节点、应用、实例和服务版本，不提前展开通配范围。更改绑定、授权或程序时，先在该范围内重新选择实现，再沿必需依赖查找受影响的调用方。发布按提供者到消费者的次序进行。撤回沿用旧图的相反次序。缺少提供者或循环等待不影响独立能力。可选依赖在调用时检查。
+
+进程内的活动图最多记录 512 个请求目标、4096 个顶点和 16384 条依赖边。超出跟踪范围的原生查询仍要经过完整的调用校验。没有当前活动代际时显示 `0`，不能据此建立常驻订阅。
+
 ```sh
+cargo test --locked --offline -p agentdrome-core lifecycle::graph
+python3 -B tests/framework/v03/dependencies.py --bin target/debug/agentdrome -v
 python3 -B tests/framework/v03/lifecycle.py --bin target/debug/agentdrome -v
 ```
 
