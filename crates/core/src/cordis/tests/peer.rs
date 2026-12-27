@@ -91,8 +91,7 @@ for line in sys.stdin:
 pub(super) fn fixture() -> Fixture {
     let mut f = Fixture::new();
     let node = f.root.path().join("peer");
-    fs::write(&node, PEER).unwrap();
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::process::fixture::executable(&node, PEER).unwrap();
     f.host.runtime.node = Some(node);
     f
 }

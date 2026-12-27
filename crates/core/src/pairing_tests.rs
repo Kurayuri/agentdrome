@@ -2,7 +2,7 @@
 //! service request or a preview waited through an entire unpair/re-pair.
 use super::*;
 use serde_json::json;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 
 #[tokio::test]
 async fn pending_writes_and_acknowledgements_cannot_cross_a_pairing_change() -> anyhow::Result<()> {
@@ -15,7 +15,7 @@ async fn pending_writes_and_acknowledgements_cannot_cross_a_pairing_change() -> 
         Effect::Write,
     ));
     let description = json!({"jsonrpc":"2.0","id":1,"result":manifest});
-    fs::write(
+    crate::process::fixture::executable(
         &script,
         format!(
             r#"#!/bin/sh
@@ -28,7 +28,6 @@ esac
 "#
         ),
     )?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
     let store = Store::open(&state)?;
     let node = store.identity(Some(Role::Node), Some("fixture"))?;
     let host = Core::open(

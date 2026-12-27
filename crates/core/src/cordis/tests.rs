@@ -119,8 +119,8 @@ async fn missing_or_invalid_node_does_not_fall_back_or_initialize_state() {
     let mut f = Fixture::new();
     let node = f.root.path().join("node");
     let marker = node.with_extension("started");
-    fs::write(&node, "#!/bin/sh\n: > \"$0.started\"\necho v23.1.0\n").unwrap();
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::process::fixture::executable(&node, "#!/bin/sh\n: > \"$0.started\"\necho v23.1.0\n")
+        .unwrap();
     f.host.runtime.search = f.root.path().as_os_str().to_owned();
     f.host.runtime.node = Some("node".into());
     assert_eq!(
@@ -149,8 +149,7 @@ async fn altered_inventories_links_and_unapproved_entries_never_start_node() {
     let mut f = Fixture::new();
     let node = f.root.path().join("node");
     let marker = node.with_extension("started");
-    fs::write(&node, "#!/bin/sh\n: > \"$0.started\"\n").unwrap();
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::process::fixture::executable(&node, "#!/bin/sh\n: > \"$0.started\"\n").unwrap();
     f.host.runtime.node = Some(node);
     let plugin = f.plugin("sample");
     let mut invalid = scope("one", 1);
@@ -204,12 +203,11 @@ async fn altered_inventories_links_and_unapproved_entries_never_start_node() {
 async fn timed_out_version_check_is_reaped_before_probe_returns() {
     let mut f = Fixture::new();
     let node = f.root.path().join("node");
-    fs::write(
+    crate::process::fixture::executable(
         &node,
         "#!/bin/sh\necho $$ > \"$0.pid\"\nexec /bin/sleep 60\n",
     )
     .unwrap();
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
     f.host.runtime.node = Some(node.clone());
     assert_eq!(f.host.probe().await.unwrap_err().code, "cordis_timeout");
     let pid = fs::read_to_string(node.with_extension("pid")).unwrap();

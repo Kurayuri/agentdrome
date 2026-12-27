@@ -3,17 +3,16 @@
 use crate::{Bundled, Core, Grants, Store, StreamGuard, WebChange};
 use agentdrome_contracts::{Capability, Effect, Invoke, Manifest};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, pin::pin, sync::Arc, time::Duration};
+use std::{fs, path::Path, pin::pin, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 fn program(home: &Path, manifest: Manifest, script: &str) -> Bundled {
     let exe = home.join(&manifest.id);
-    fs::write(
+    crate::process::fixture::executable(
         &exe,
         format!("#!/bin/sh\nset -eu\nread -r request\n{script}\n"),
     )
     .unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     Bundled::fixture(exe, manifest)
 }
 

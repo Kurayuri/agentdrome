@@ -19,6 +19,8 @@ use tokio::{
     time::timeout,
 };
 
+#[cfg(all(test, unix))]
+pub(crate) mod fixture;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 

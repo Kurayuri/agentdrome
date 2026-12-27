@@ -44,7 +44,6 @@ async fn core(home: &Path) -> std::sync::Arc<Core> {
 }
 
 async fn core_with_grants(home: &Path, grants: Grants) -> std::sync::Arc<Core> {
-    use std::os::unix::fs::PermissionsExt;
     let store = Store::open(home).unwrap();
     let node = store.identity(None, Some("fixture")).unwrap();
     let owner = Manifest::new("owner", "Private", "").capability(
@@ -52,12 +51,11 @@ async fn core_with_grants(home: &Path, grants: Grants) -> std::sync::Arc<Core> {
     );
     let executable = home.join("owner");
     let response = json!({"jsonrpc":"2.0","result":owner,"id":1});
-    fs::write(
+    crate::process::fixture::executable(
         &executable,
         format!("#!/bin/sh\nread frame\nprintf '%s\\n' '{response}'\n"),
     )
     .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     Core::open(
         store,
         node,

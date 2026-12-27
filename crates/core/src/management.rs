@@ -123,7 +123,7 @@ mod tests {
     use crate::{Grants, Store};
     use agentdrome_contracts::{Capability, Manifest, Role};
     use serde_json::json;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     #[tokio::test]
     async fn host_preview_cannot_leak_an_inner_ticket_or_cross_binding_and_authority_changes()
@@ -135,7 +135,7 @@ mod tests {
             .capability(Capability::new("sample.read", "Query", Effect::Read))
             .capability(Capability::new("sample.change", "Change", Effect::Write));
         let description = json!({"jsonrpc":"2.0","id":1,"result":manifest});
-        fs::write(
+        crate::process::fixture::executable(
             &script,
             format!(
                 r#"#!/bin/sh
@@ -153,7 +153,6 @@ esac
 "#
             ),
         )?;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
         let store = Store::open(&home)?;
         let node = store.identity(Some(Role::Standalone), Some("fixture"))?;
         let core = Core::open(

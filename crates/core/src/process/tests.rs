@@ -1,14 +1,13 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, pin::pin};
+use std::{fs, path::PathBuf, pin::pin};
 
 fn script(home: &Path, body: &str) -> PathBuf {
     let path = home.join("program");
-    fs::write(
+    fixture::executable(
         &path,
         format!("#!/bin/sh\necho run >> \"$AGENTDROME_HOME/runs\"\nread -r frame\n{body}\n"),
     )
     .unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
 
@@ -158,7 +157,7 @@ async fn reaped(proc: &Path) {
 #[tokio::test]
 async fn cancelling_a_pending_read_terminates_the_process() {
     let dir = tempfile::tempdir().unwrap();
-    let (session, proc) = running(dir.path(), "exec sleep 30").await;
+    let (session, proc) = running(dir.path(), "exec /bin/sleep 30").await;
     assert!(
         timeout(Duration::from_millis(10), session.next())
             .await
@@ -176,7 +175,7 @@ async fn cancellation_after_stdin_eof_still_reaps_the_pending_final_wait() {
         echo '{"jsonrpc":"2.0","id":1,"result":{}}'
         if read -r line; then exit 2; fi
         echo closed > "$AGENTDROME_HOME/eof"
-        exec sleep 30
+        exec /bin/sleep 30
     "#,
     )
     .await;
@@ -202,7 +201,7 @@ async fn cancellation_after_stdin_eof_still_reaps_the_pending_final_wait() {
 #[tokio::test]
 async fn rejecting_a_protocol_error_closes_the_worker_without_replay() {
     let dir = tempfile::tempdir().unwrap();
-    let (session, proc) = running(dir.path(), "echo invalid\nexec sleep 30").await;
+    let (session, proc) = running(dir.path(), "echo invalid\nexec /bin/sleep 30").await;
     let Err(error) = session.next().await else {
         panic!("accepted invalid frame")
     };
@@ -217,7 +216,7 @@ async fn rejecting_a_protocol_error_closes_the_worker_without_replay() {
 #[tokio::test]
 async fn a_session_can_be_dropped_outside_the_runtime_that_launched_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (session, proc) = running(dir.path(), "exec sleep 30").await;
+    let (session, proc) = running(dir.path(), "exec /bin/sleep 30").await;
     std::thread::spawn(move || drop(session)).join().unwrap();
     reaped(&proc).await;
 }
