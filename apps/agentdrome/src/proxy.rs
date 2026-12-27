@@ -396,7 +396,7 @@ pub async fn forward(
         input: json!({"path":path,"method":method.as_str(),"sse":uri.query()==Some("alt=sse"),
                       "body":STANDARD.encode(body)}),
     };
-    let (tx, rx) = mpsc::channel::<Value>(8);
+    let (tx, rx) = mpsc::channel::<agentdrome_transport::Delivery>(8);
     tokio::spawn(request.serve(host, tx));
     relay::respond(rx).await
 }

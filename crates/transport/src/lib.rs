@@ -8,7 +8,7 @@ mod wire;
 
 pub use enrollment::{EnrollmentAction, EnrollmentHandler, EnrollmentRequest, EnrollmentStatus};
 pub use identity::{Identity, Peer, PublicIdentity, check_endpoint, check_peers};
-pub use wire::Events;
+pub use wire::{Delivery, Events};
 
 use agentdrome_contracts::{Fault, Node, Outcome, Role, now};
 use anyhow::{Result, ensure};

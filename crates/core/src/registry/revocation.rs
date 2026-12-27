@@ -56,10 +56,17 @@ impl Lease {
     }
 
     pub(crate) fn check(&self) -> Outcome<()> {
-        if self.invalidated(&self.revocations.borrow()) {
+        self.publish(|| ())
+    }
+
+    /// Order a synchronous queue handoff against a withdrawal. Acquire queue
+    /// capacity before entering this section and never wait inside it.
+    pub(crate) fn publish<T>(&self, deliver: impl FnOnce() -> T) -> Outcome<T> {
+        let withdrawals = self.revocations.borrow();
+        if self.invalidated(&withdrawals) {
             return Err(Fault::new("forbidden", "Plugin authorization was revoked"));
         }
-        Ok(())
+        Ok(deliver())
     }
 
     pub(crate) async fn revoked(&self) {

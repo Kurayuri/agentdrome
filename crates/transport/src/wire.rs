@@ -1,16 +1,19 @@
 //! Bounded, bidirectional request channel. Reconnecting creates fresh pending
 //! and inbound task maps. The transport never replays a command.
 mod channel;
+mod delivery;
 #[cfg(test)]
 mod tests;
 
 use super::{Handler, Request};
 use agentdrome_contracts::{Fault, MAX_FRAME, Outcome};
 pub(crate) use channel::{Channel, offline};
-use futures_util::{SinkExt, StreamExt};
+use delivery::Ticket;
+pub use delivery::{Delivery, Events};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, future::poll_fn, pin::Pin, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Semaphore, mpsc},
@@ -46,10 +49,14 @@ enum Packet {
     Response {
         id: Uuid,
         result: Outcome<Value>,
+        #[serde(skip)]
+        local: Option<Ticket>,
     },
     Event {
         id: Uuid,
         event: Value,
+        #[serde(skip)]
+        local: Option<Ticket>,
     },
     Credit {
         id: Uuid,
@@ -63,8 +70,14 @@ impl Packet {
         let payload = serde_json::to_vec(self).ok()?;
         (payload.len() <= MAX_FRAME).then(|| Message::Binary(payload.into()))
     }
+    fn failure(id: Uuid, fault: Fault) -> Self {
+        Self::Response {
+            id,
+            result: Err(fault),
+            local: None,
+        }
+    }
 }
-pub type Events = mpsc::Sender<Value>;
 
 /// Only a streaming request is individually cancellable. On connection loss
 /// the host owns the lifetime of already confirmed mutations.
@@ -77,6 +90,7 @@ struct Inbound {
 struct Outbound {
     task: AbortHandle,
     window: Arc<Semaphore>,
+    ticket: Ticket,
 }
 
 impl Inbound {
@@ -90,8 +104,21 @@ impl Inbound {
 
     fn cancel(&mut self, id: Uuid) {
         if let Some(stream) = self.streams.remove(&id) {
+            stream.ticket.close();
             stream.task.abort();
         }
+    }
+
+    fn reject(&mut self, id: Uuid, ticket: &Ticket, error: Fault) -> Option<Message> {
+        ticket.close();
+        if self
+            .streams
+            .get(&id)
+            .is_some_and(|stream| stream.ticket.same_call(ticket))
+        {
+            self.cancel(id);
+        }
+        Packet::failure(id, error).message()
     }
 
     fn credit(&self, id: Uuid) {
@@ -115,10 +142,7 @@ impl Inbound {
             self.reap(joined);
         }
         if self.tasks.len() >= MAX_INBOUND || self.streams.contains_key(&id) {
-            return Some(Packet::Response {
-                id,
-                result: Err(channel::busy()),
-            });
+            return Some(Packet::failure(id, channel::busy()));
         }
         let channel = channel.clone();
         let tx = channel.queue.clone();
@@ -126,41 +150,46 @@ impl Inbound {
         let peer = peer.to_owned();
         let window = stream.then(|| Arc::new(Semaphore::new(STREAM_WINDOW)));
         let send_window = window.clone();
+        let ticket = Ticket::default();
+        let mut local = ticket.clone();
         let task = self.tasks.spawn(async move {
-            let (events, mut rx) = mpsc::channel(8);
+            let (events, rx) = mpsc::channel(8);
             let dispatch = handler.handle(&peer, request, events);
-            let pump = async {
-                while let Some(event) = rx.recv().await {
-                    if let Some(window) = &send_window {
-                        // Only this sender waits. The shared socket is free to
-                        // handle cancellation, credit and unrelated commands.
-                        // A batch can take up to eight per-event delivery
-                        // timeouts. The consumer closes the request sooner if stuck.
-                        let Ok(Ok(permit)) =
-                            timeout(Duration::from_secs(90), window.acquire()).await
-                        else {
-                            return Err(channel::slow());
-                        };
-                        permit.forget();
-                    }
-                    if tx.send(Packet::Event { id, event }).await.is_err() {
-                        return Err(offline());
-                    }
-                }
-                Ok(())
-            };
+            let pump = local.forward(id, rx, send_window.as_deref(), &tx);
             // A queued task may not have polled the handler yet when its
             // channel is revoked. Do not dispatch it under a new pairing.
-            let (result, sent) = tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _ = channel.revoked() => return,
-                result = async { tokio::join!(dispatch, pump) } => result,
+                result = async {
+                    if stream {
+                        // A delivery failure cancels a stream immediately. A
+                        // handler error still follows its permitted events.
+                        tokio::try_join!(async { Ok(dispatch.await) }, pump)
+                            .and_then(|(result, ())| result)
+                    } else {
+                        let (result, sent) = tokio::join!(dispatch, pump);
+                        sent.and(result)
+                    }
+                } => result,
             };
-            let result = sent.and(result);
-            let _ = tx.send(Packet::Response { id, result }).await;
+            let _ = tx
+                .send(Packet::Response {
+                    id,
+                    result,
+                    local: Some(local),
+                })
+                .await;
         });
         if let Some(window) = window {
-            self.streams.insert(id, Outbound { task, window });
+            self.streams.insert(
+                id,
+                Outbound {
+                    task,
+                    window,
+                    ticket,
+                },
+            );
         }
         None
     }
@@ -192,8 +221,8 @@ impl Session {
         handler: &Arc<dyn Handler>,
     ) -> Option<Packet> {
         match packet {
-            Packet::Response { id, result } => self.channel.resolve(id, result),
-            Packet::Event { id, event } => self.channel.event(id, event),
+            Packet::Response { id, result, .. } => self.channel.resolve(id, result),
+            Packet::Event { id, event, .. } => self.channel.event(id, event),
             Packet::Credit { id } => inbound.credit(id),
             Packet::Cancel { id } => inbound.cancel(id),
             Packet::Request {
@@ -218,38 +247,49 @@ impl Session {
         {
             return None;
         }
-        if let Some(message) = packet.message() {
-            return Some(message);
-        }
-        // An oversized local payload is a failure for one call, not every
-        // in-flight operation sharing the socket.
-        let fault = Fault::new("size_limit", "Peer message exceeds the size limit");
-        let id = match packet {
+        // Serialization and releasing a large JSON tree can both be slow.
+        // Recheck after doing both, when the socket is ready to write.
+        let encoded = packet.message();
+        let (id, local) = match packet {
             Packet::Request { id, .. } => {
-                self.channel.resolve(id, Err(fault));
+                if encoded.is_none() {
+                    self.channel.resolve(id, Err(oversized()));
+                }
+                return encoded;
+            }
+            Packet::Cancel { .. } | Packet::Credit { .. } => return encoded,
+            Packet::Event { id, event, local } => {
+                drop(event);
+                (id, local)
+            }
+            Packet::Response { id, result, local } => {
+                drop(result);
+                (id, local)
+            }
+        };
+        if !self.channel.is_open() {
+            return None;
+        }
+        if let Some(ticket) = local {
+            if ticket.closed() {
                 return None;
             }
-            Packet::Event { id, .. } => {
-                inbound.cancel(id);
-                id
+            if let Err(error) = ticket.check() {
+                return inbound.reject(id, &ticket, error);
             }
-            Packet::Response { id, .. } => id,
-            Packet::Cancel { .. } | Packet::Credit { .. } => return None,
-        };
-        Packet::Response {
-            id,
-            result: Err(fault),
+            if encoded.is_none() {
+                return inbound.reject(id, &ticket, oversized());
+            }
         }
-        .message()
+        encoded.or_else(|| Packet::failure(id, oversized()).message())
     }
 
     pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
-        socket: WebSocketStream<S>,
+        mut socket: WebSocketStream<S>,
         peer: &str,
         handler: Arc<dyn Handler>,
     ) {
-        let (mut sink, mut source) = socket.split();
         let mut tick = interval(Duration::from_secs(10));
         let mut seen = Instant::now();
         let mut inbound = Inbound::default();
@@ -261,33 +301,41 @@ impl Session {
                 }
                 _ = tick.tick() => {
                     if seen.elapsed() > Duration::from_secs(35) { break; }
-                    Message::Ping(Vec::new().into())
+                    Outgoing::Control(Message::Ping(Vec::new().into()))
                 }
-                Some(packet) = self.rx.recv() => {
-                    let Some(message) = self.encode(packet, &mut inbound) else { continue };
-                    message
-                }
-                frame = source.next() => {
+                Some(packet) = self.rx.recv() => Outgoing::Data(packet),
+                frame = socket.next() => {
                     let Some(Ok(frame)) = frame else { break };
                     self.channel.seen();
                     seen = Instant::now();
                     match frame {
-                        Message::Ping(data) => Message::Pong(data),
+                        Message::Ping(data) => Outgoing::Control(Message::Pong(data)),
                         Message::Pong(_) => continue,
                         Message::Binary(data) => {
                             let Ok(packet) = serde_json::from_slice::<Packet>(&data) else { break };
                             let Some(reply) = self.incoming(packet, &mut inbound, peer, &handler) else { continue };
-                            let Some(message) = self.encode(reply, &mut inbound) else { continue };
-                            message
+                            Outgoing::Data(reply)
                         }
                         _ => break,
                     }
                 }
             };
-            if !matches!(
-                timeout(Duration::from_secs(10), sink.send(outgoing)).await,
-                Ok(Ok(()))
-            ) {
+            let write = async {
+                poll_fn(|cx| Pin::new(&mut socket).poll_ready(cx)).await?;
+                let message = match outgoing {
+                    Outgoing::Control(message) => message,
+                    Outgoing::Data(packet) => {
+                        let Some(message) = self.encode(packet, &mut inbound) else {
+                            return Ok(());
+                        };
+                        message
+                    }
+                };
+                // start_send commits the frame. Never retry accepted bytes.
+                Pin::new(&mut socket).start_send(message)?;
+                socket.flush().await
+            };
+            if !matches!(timeout(Duration::from_secs(10), write).await, Ok(Ok(()))) {
                 break;
             }
         }
@@ -295,4 +343,13 @@ impl Session {
         self.channel.disconnect();
         inbound.tasks.abort_all();
     }
+}
+
+fn oversized() -> Fault {
+    Fault::new("size_limit", "Peer message exceeds the size limit")
+}
+
+enum Outgoing {
+    Control(Message),
+    Data(Packet),
 }

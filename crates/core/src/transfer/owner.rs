@@ -29,7 +29,9 @@ impl Core {
         } else {
             None
         };
-        let registry = self.registry.read().await;
+        // Read and preview may call an external process. Pin routes without
+        // blocking withdrawal. Confirmed writes still own the mutation gate.
+        let registry = self.registry.pin().await;
         let owner = registry.select(request)?;
         let cap = owner.capability(&request.capability)?;
         if registry.generation != generation

@@ -1,6 +1,6 @@
 //! One pending map per connection. Forwarding events to a slow local consumer
 //! belongs to its own call future, never to the shared WebSocket reader.
-use super::{CREDIT_BATCH, Events, Packet, STREAM_WINDOW};
+use super::{CREDIT_BATCH, Delivery, Events, Packet, STREAM_WINDOW};
 use crate::Request;
 use agentdrome_contracts::{Fault, Outcome, now};
 use serde_json::Value;
@@ -93,7 +93,7 @@ async fn deliver(
     channel: &Channel,
     id: Uuid,
     events: Option<Events>,
-    mut buffer: mpsc::Receiver<Value>,
+    mut buffer: mpsc::Receiver<Delivery>,
 ) -> Outcome<()> {
     let Some(events) = events else { return Ok(()) };
     let mut delivered = 0;
@@ -177,7 +177,7 @@ impl Channel {
         let Some(events) = call.events.as_ref() else {
             return;
         };
-        if let Err(error) = events.try_send(event) {
+        if let Err(error) = events.try_send(event.into()) {
             let fault = match error {
                 mpsc::error::TrySendError::Closed(_) => cancelled(),
                 mpsc::error::TrySendError::Full(_) => slow(),

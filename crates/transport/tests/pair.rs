@@ -10,7 +10,7 @@ struct Echo;
 impl Handler for Echo {
     async fn handle(&self, peer: &str, request: Request, events: Events) -> Outcome<Value> {
         if request.method == "stream" {
-            let _ = events.send(json!({"index":1})).await;
+            let _ = events.send(json!({"index":1}).into()).await;
         }
         Ok(json!({"from":peer,"echo":request.params}))
     }
@@ -104,7 +104,7 @@ async fn authorized_pair_can_call_both_ways_with_authenticated_identity() -> Res
         )
         .await?;
     assert_eq!(response["from"], center.id);
-    assert_eq!(rx.recv().await.unwrap()["index"], 1);
+    assert_eq!(rx.recv().await.unwrap().into_value().unwrap()["index"], 1);
     let response = leaf
         .call(&center.id, Request::new("normal", json!({"ok":true})), None)
         .await?;

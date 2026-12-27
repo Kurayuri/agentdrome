@@ -5,7 +5,7 @@ use crate::host::App;
 use crate::host::invalid;
 #[cfg(target_os = "linux")]
 use agentdrome_contracts::{Fault, Outcome};
-use agentdrome_transport::Request;
+use agentdrome_transport::{Delivery, Request};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
@@ -165,21 +165,21 @@ pub async fn forward(
         json!({"app":binding.app,"input":{"provider_id":id,
         "revision":binding.upstream_revision,"path":path,"method":method.as_str(),"sse":sse,"body":STANDARD.encode(body)}}),
     );
-    let (tx, rx) = mpsc::channel::<Value>(8);
+    let (tx, rx) = mpsc::channel::<Delivery>(8);
     let network = app.network.clone();
     tokio::spawn(async move {
         tokio::select! {
             _ = tx.closed() => {},
             result = network.call_session(&hub.id, &hub.session_id, req, Some(tx.clone())) => {
-                if result.is_err() { let _ = tx.send(Value::Null).await; }
+                if result.is_err() { let _ = tx.send(Value::Null.into()).await; }
             }
         }
     });
     respond(rx).await
 }
 
-pub(super) async fn respond(mut rx: mpsc::Receiver<Value>) -> Response {
-    let Some(head) = rx.recv().await else {
+pub(super) async fn respond(mut rx: mpsc::Receiver<Delivery>) -> Response {
+    let Some(head) = rx.recv().await.and_then(|frame| frame.into_value().ok()) else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let Some(status) = head["status"]
@@ -191,9 +191,11 @@ pub(super) async fn respond(mut rx: mpsc::Receiver<Value>) -> Response {
     };
     let stream = futures_util::stream::unfold(rx, |mut rx| async {
         let event = rx.recv().await?;
-        let chunk = event["chunk"]
-            .as_str()
-            .and_then(|c| STANDARD.decode(c).ok())
+        // A slow HTTP client may not have polled the body before withdrawal.
+        let chunk = event
+            .into_value()
+            .ok()
+            .and_then(|event| STANDARD.decode(event["chunk"].as_str()?).ok())
             .map(Bytes::from)
             .ok_or_else(|| std::io::Error::other("gateway stream interrupted"));
         Some((chunk, rx))
@@ -209,4 +211,56 @@ pub(super) async fn respond(mut rx: mpsc::Receiver<Value>) -> Response {
         Body::from_stream(stream),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn queued(value: Value, valid: Arc<AtomicBool>) -> Delivery {
+        Delivery::guarded(
+            value,
+            Arc::new(move || {
+                if valid.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    Err(agentdrome_contracts::Fault::new("forbidden", "revoked"))
+                }
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn reject_headers_still_in_the_http_queue_after_withdrawal() {
+        let valid = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(queued(json!({"status":200}), valid.clone()))
+            .await
+            .unwrap();
+        valid.store(false, Ordering::Release);
+        assert_eq!(respond(rx).await.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn abort_a_queued_body_when_the_http_reader_resumes_after_withdrawal() {
+        use futures_util::StreamExt;
+        let valid = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = mpsc::channel(3);
+        for value in [
+            json!({"status":200,"sse":true}),
+            json!({"chunk":STANDARD.encode(b"public")}),
+            json!({"chunk":STANDARD.encode(b"withheld")}),
+        ] {
+            tx.send(queued(value, valid.clone())).await.unwrap();
+        }
+        drop(tx);
+        let response = respond(rx).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        assert_eq!(body.next().await.unwrap().unwrap(), b"public"[..]);
+        valid.store(false, Ordering::Release);
+        assert!(body.next().await.unwrap().is_err());
+        assert!(body.next().await.is_none());
+    }
 }

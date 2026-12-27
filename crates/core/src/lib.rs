@@ -244,7 +244,7 @@ impl Core {
             .map_err(internal_error)
     }
     pub async fn inspect(&self, exe: &Path) -> Outcome<Value> {
-        self.registry.read().await.inspect(&self.store, exe).await
+        self.registry.pin().await.inspect(&self.store, exe).await
     }
     pub async fn install(&self, exe: &Path, allow: &[String]) -> Outcome<PluginInfo> {
         let _lock = self.mutation.write().await;

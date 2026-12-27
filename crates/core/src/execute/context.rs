@@ -2,7 +2,6 @@
 //! target, deadline or authorizations are accepted from a callback.
 use crate::registry::{Lease, Plugin, Registry, bad};
 use agentdrome_contracts::{Call, Fault, Outcome};
-use serde_json::Value;
 use std::time::Duration;
 use tokio::{sync::mpsc, time::Instant};
 use uuid::Uuid;
@@ -84,14 +83,12 @@ impl StreamGuard {
         self.0.check()
     }
 
-    pub async fn publish(&self, tx: &mpsc::Sender<Value>, frame: Value) -> Outcome<()> {
+    pub async fn publish<T>(&self, tx: &mpsc::Sender<T>, frame: T) -> Outcome<()> {
         let permit = tokio::select! {
             biased;
             _ = self.0.revoked() => return self.check(),
             ready = tx.reserve() => ready.map_err(|_| Fault::new("cancelled", "Peer closed stream"))?,
         };
-        self.check()?;
-        permit.send(frame);
-        Ok(())
+        self.0.publish(|| permit.send(frame))
     }
 }

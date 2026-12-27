@@ -6,6 +6,8 @@ use serde_json::json;
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+mod guarded;
+
 struct Controlled {
     started: Semaphore,
     resume: Semaphore,
@@ -28,7 +30,7 @@ impl Handler for Controlled {
                 self.started.add_permits(1);
                 if request.method == "burst" {
                     for i in 0..128 {
-                        if events.send(json!(i)).await.is_err() {
+                        if events.send(json!(i).into()).await.is_err() {
                             break;
                         }
                     }
@@ -38,7 +40,7 @@ impl Handler for Controlled {
             "ordered" | "bulk" => {
                 let count = if request.method == "bulk" { 1024 } else { 12 };
                 for i in 0..count {
-                    if events.send(json!(i)).await.is_err() {
+                    if events.send(json!(i).into()).await.is_err() {
                         break;
                     }
                 }
@@ -72,6 +74,9 @@ impl Drop for Pair {
 }
 impl Pair {
     async fn open() -> Self {
+        Self::with_server(None).await
+    }
+    async fn with_server(server_handler: Option<Arc<dyn Handler>>) -> Self {
         let (a, b) = tokio::io::duplex(65536);
         let a = WebSocketStream::from_raw_socket(a, Role::Client, Some(config())).await;
         let b = WebSocketStream::from_raw_socket(b, Role::Server, Some(config())).await;
@@ -82,7 +87,8 @@ impl Pair {
         });
         let (mut a_session, mut b_session) = (Session::new(), Session::new());
         let (client, server) = (a_session.channel(), b_session.channel());
-        let (a_handler, b_handler) = (handler.clone(), handler.clone());
+        let a_handler = handler.clone();
+        let b_handler = server_handler.unwrap_or_else(|| handler.clone());
         let tasks = [
             tokio::spawn(async move { a_session.run(a, "server", a_handler).await }),
             tokio::spawn(async move { b_session.run(b, "client", b_handler).await }),
@@ -168,10 +174,13 @@ async fn successful_response_follows_all_events_in_order() {
     let (send, mut consumer) = mpsc::channel(1);
     let waiting = link.submit("ordered", Some(send));
     for i in 0..12 {
-        assert_eq!(bound(consumer.recv()).await, Some(json!(i)));
+        assert_eq!(
+            bound(consumer.recv()).await.unwrap().into_value().unwrap(),
+            json!(i)
+        );
     }
     assert_eq!(bound(waiting).await.unwrap().unwrap(), "ok");
-    assert_eq!(bound(consumer.recv()).await, None);
+    assert!(bound(consumer.recv()).await.is_none());
 }
 
 #[tokio::test]
@@ -187,10 +196,13 @@ async fn a_burst_of_small_frames_survives_temporary_reader_backpressure() {
         panic!("premature response: {:?}", result.await.unwrap());
     }
     for i in 0..1024 {
-        assert_eq!(bound(consumer.recv()).await, Some(json!(i)));
+        assert_eq!(
+            bound(consumer.recv()).await.unwrap().into_value().unwrap(),
+            json!(i)
+        );
     }
     assert_eq!(bound(result).await.unwrap().unwrap(), "ok");
-    assert_eq!(bound(consumer.recv()).await, None);
+    assert!(bound(consumer.recv()).await.is_none());
 }
 
 #[tokio::test]

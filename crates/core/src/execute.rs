@@ -174,7 +174,7 @@ impl Executor<'_> {
                         .await
                         .map_err(|_| Fault::new("cancelled", "Stream closed"))?;
                     context.check(self.registry)?;
-                    permit.send(payload);
+                    context.lease.publish(|| permit.send(payload))?;
                     next
                 }
                 Event::Request {

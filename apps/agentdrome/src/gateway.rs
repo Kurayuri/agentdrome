@@ -4,8 +4,9 @@ mod observation;
 use crate::host::App;
 use agentdrome_contracts::{Effect, Fault, Invoke, Outcome, Visibility};
 use agentdrome_core::PluginSource;
-use agentdrome_transport::Events;
+use agentdrome_transport::{Delivery, Events};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// Match the v1 route against the host's selection. The stored adapter pin
@@ -93,7 +94,7 @@ impl App {
                 .core
                 .stream_guarded(req, peer, tx, |cap, plugin, digest, source, guard| {
                     delivery
-                        .set(guard)
+                        .set(Arc::new(guard))
                         .map_err(|_| Fault::new("conflict", "Duplicate stream admission"))?;
                     if let Some(route) = local {
                         let approved = &route["adapter"];
@@ -167,7 +168,9 @@ impl App {
                     .ok_or_else(|| Fault::new("forbidden", "Missing stream admission"))?;
                 // Withhold queued output on revocation, but keep draining
                 // accounting observations already produced by the adapter.
-                if let Err(error) = guard.publish(&events, public).await
+                let check = guard.clone();
+                let frame = Delivery::guarded(public, Arc::new(move || check.check()));
+                if let Err(error) = guard.publish(&events, frame).await
                     && error.code != "forbidden"
                 {
                     return Err(error);

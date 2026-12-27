@@ -35,6 +35,20 @@ agentdrome --json plugin resolve instance.list --app codex --version 2
 python3 -B tests/framework/v03/scope.py --bin target/debug/agentdrome -v
 ```
 
+## 在途调用与撤权
+
+宿主为每个调用生成独立标识，保留父调用、路由快照、目标、阶段和截止时间。依赖只能在该目标的同一应用与实例内解析。v1 的 `host.call` 只接受 `capability` 和 `input`，`host.call_many` 只接受 `capability`、`inputs` 和 `timeout_s`。输入对象内部的同名键不会改变宿主的目标或授权。读取和预演不能经回调发起写入。
+
+- 读取与预演使用固定的注册表快照。其他插件的变化不影响当前调用，新增授权只对新请求生效。
+- 停用、卸载、更换程序摘要或撤回任一授权会使相关插件的旧调用失效。所有已加入的子服务都在检查范围内，子调用返回后也会检查。立即重新授权不会恢复旧调用。
+- 网关在公开帧入队前检查授权。本机 HTTP 消费响应头和正文时、节点 WebSocket 等到写入窗口并完成序列化后都会复核。慢连接上的撤权只会中断该调用。已经交付的内容和已经产生的外部副作用无法撤回。待处理的计量观测仍由宿主处理。确认写入继续经过原有排他门禁。
+- 依赖进程的错误正文不会转交给调用方。遇到超时、撤权或不明结果时，先检查目标状态与回执。
+
+```sh
+python3 -B tests/framework/v03/context.py --bin target/debug/agentdrome -v
+cargo test --locked --offline -p agentdrome-core --lib execute::stream_tests
+```
+
 ## 如何解释来源与故障
 
 - `plugin list` 中的 `source` 表示本机发行登记或用户安装，`execution` 表示执行方式。旧节点可能省略这两个字段。`builtin` 保留给旧版显示，失败的默认槽位也保留这个标志，不能用它判断是否可以调用。

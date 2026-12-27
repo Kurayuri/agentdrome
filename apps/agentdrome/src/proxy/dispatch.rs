@@ -5,11 +5,11 @@ mod choice;
 use super::{Scope, VerifiedRoute, budget};
 use crate::host::App;
 use agentdrome_contracts::Invoke;
+use agentdrome_transport::Events;
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
-use tokio::sync::mpsc::Sender;
 use uuid::Uuid;
 
 pub(super) struct Request {
@@ -23,7 +23,7 @@ pub(super) struct Request {
 struct Attempt<'a> {
     host: &'a Arc<App>,
     request: &'a Request,
-    tx: &'a Sender<Value>,
+    tx: &'a Events,
     id: Uuid,
 }
 
@@ -113,7 +113,7 @@ impl Attempt<'_> {
             self.finish("unknown", scoped.is_some(), None).await;
             // A null frame terminates an open body with an I/O error, or
             // produces a 502 if headers never arrived.
-            let _ = self.tx.send(Value::Null).await;
+            let _ = self.tx.send(Value::Null.into()).await;
             return Ok(None);
         };
         if let Some(stage) = reply["filter_failure"].as_str() {
@@ -122,7 +122,7 @@ impl Attempt<'_> {
             // refused event interrupts an open stream without appending a
             // forged application event or a normal EOF.
             if reply["interrupt"] == true {
-                let _ = self.tx.send(Value::Null).await;
+                let _ = self.tx.send(Value::Null.into()).await;
             }
             return Ok(None);
         }
@@ -154,7 +154,7 @@ impl Attempt<'_> {
 }
 
 impl Request {
-    async fn run(&self, host: &Arc<App>, tx: &Sender<Value>) -> Result<(), StatusCode> {
+    async fn run(&self, host: &Arc<App>, tx: &Events) -> Result<(), StatusCode> {
         let request_id = Uuid::new_v4();
         let mut seen = BTreeSet::new();
         let mut fallback = StatusCode::SERVICE_UNAVAILABLE;
@@ -218,7 +218,7 @@ impl Request {
         Err(fallback)
     }
 
-    pub(super) async fn serve(self, host: Arc<App>, tx: Sender<Value>) {
+    pub(super) async fn serve(self, host: Arc<App>, tx: Events) {
         if let Err(status) = self.run(&host, &tx).await {
             let message = match status {
                 StatusCode::TOO_MANY_REQUESTS => "Request limit reached",
@@ -227,9 +227,11 @@ impl Request {
                 _ => "No route available",
             };
             let error = json!({"error":{"message":message}});
-            let _ = tx.send(json!({"status":status.as_u16(),"sse":false})).await;
             let _ = tx
-                .send(json!({"chunk":STANDARD.encode(error.to_string())}))
+                .send(json!({"status":status.as_u16(),"sse":false}).into())
+                .await;
+            let _ = tx
+                .send(json!({"chunk":STANDARD.encode(error.to_string())}).into())
                 .await;
         }
     }
