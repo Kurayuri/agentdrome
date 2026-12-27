@@ -1,0 +1,30 @@
+.project-markdown {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  min-width: 0;
+}
+.project-markdown span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-markdown pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: 6px;
+  border-left: 3px solid;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 45vh;
+  font-size: 13px;
+  tab-size: 4;
+}
+.project-markdown pre.removed {
+  color: #8b2d37;
+  background: #fff1f3;
+}
+.project-markdown pre.added {
+  color: #14654d;
+  background: #e9faf1;
+}

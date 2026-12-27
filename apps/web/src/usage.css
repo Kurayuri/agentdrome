@@ -1,0 +1,12 @@
+.modal.usage-tools { width:min(880px, 94vw); }
+.usage-fields { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); }
+.usage-tools .field, .usage-tools select, .usage-tools input { min-width:0; max-width:100%; }
+.usage-map { display:grid; gap:9px; grid-template-columns:1fr .65fr 1.3fr 1fr auto; align-items:end; }
+.usage-map button { min-height:37px; }
+.usage-tools td { max-width:19em; white-space:normal; overflow-wrap:anywhere; }
+.usage-tools .panel-note { padding-inline:0; }
+.usage-tools .pages { padding-bottom:0; }
+@media(max-width:680px){
+  .usage-map { grid-template-columns:1fr 1fr; padding-top:10px; border-top:1px solid var(--line); }
+  .usage-map button { justify-self:start; min-height:24px; }
+}

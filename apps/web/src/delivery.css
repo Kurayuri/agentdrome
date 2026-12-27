@@ -1,0 +1,55 @@
+.delivery {
+  padding: 16px 21px;
+}
+.delivery-open {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  font-weight: 600;
+}
+.delivery-open small {
+  color: var(--accent, #4a54b3);
+}
+.delivery-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  overflow-wrap: anywhere;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line, #e5e7eb);
+}
+.delivery-section > .field {
+  max-width: 16rem;
+}
+.delivery-section .field {
+  min-width: 0;
+}
+.delivery-section .field input,
+.delivery-section .field select {
+  width: 100%;
+  min-width: 0;
+}
+.delivery-refresh {
+  justify-self: start;
+}
+.delivery-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  align-items: end;
+  gap: 12px;
+}
+.delivery-filters button {
+  justify-self: start;
+}
+@media (max-width: 720px) {
+  .delivery {
+    padding: 16px;
+  }
+  .delivery-section > .field {
+    max-width: 100%;
+  }
+}

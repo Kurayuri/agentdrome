@@ -1,0 +1,35 @@
+.local-guide, .local-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.local-guide { padding: 16px 21px; border-color: #dbe1f8; }
+.local-guide .btn, .local-row .btn { margin-left: auto; }
+.local-form { padding: 0 21px 21px; display: grid; gap: 19px; overflow-wrap: anywhere; }
+.local-effective { background: #f3f5ff; color: #363d8c; padding: 12px 14px; border-radius: 8px; gap: 5px; }
+.local-fields { display: grid; gap: 14px; }
+.local-fields legend { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.local-fields label { cursor: pointer; align-items: flex-start; }
+.local-fields input { margin-top: 3px; flex-shrink: 0; }
+.local-row { align-items: flex-end; }
+.local-row .field { max-width: 100%; }
+.local-row small { padding-bottom: 8px; }
+.local-service { padding: 16px 21px; }
+.local-service summary { font-weight: 600; }
+.local-service p, .local-service pre { margin-top: 12px; font-size: 13px; }
+.local-service p { color: var(--muted); }
+.local-service pre { border-radius: 8px; padding: 12px; background: #f6f8fb; white-space: pre-wrap; }
+@media (max-width: 720px) {
+  .local-guide, .local-service { padding: 16px; }
+  .local-form { padding: 0 16px 16px; }
+  .local-row { gap: 8px; }
+  .local-row .field { width: 100%; }
+  .local-row .btn { margin-top: 5px; }
+  .local-service pre { font-size: 12px; }
+}
+.pairing-guide { overflow-wrap: anywhere; }
+.pairing-guide .local-row { margin-top: 16px; justify-content: space-between; }
+.pairing-guide .local-row .btn { margin-left: 0; }
+.pairing-guide .field { max-width: 360px; margin-top: 16px; }
+.pairing-guide summary { cursor: pointer; }

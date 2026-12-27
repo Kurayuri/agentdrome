@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = ["apps/agentdrome", "crates/*", "plugins/*", "examples/minimal/rust"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.90"
+
+[workspace.dependencies]
+agentdrome-contracts = { path = "crates/contracts" }
+agentdrome-plugin-sdk = { path = "crates/plugin-sdk" }
+agentdrome-core = { path = "crates/core" }
+agentdrome-transport = { path = "crates/transport" }
+agentdrome-metrics = { path = "crates/metrics" }
+agentdrome-platform = { path = "crates/platform" }
+agentdrome-native-spec = { path = "crates/native-spec" }
+agentdrome-agent-adapter = { path = "crates/agent-adapter" }
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.7.9"
+base64 = "0.22"
+chrono = "0.4"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+hex = "0.4"
+libc = "0.2"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ring = "0.17"
+rusqlite = { version = "0.31", features = ["bundled"] }
+rust_decimal = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = "0.26"
+toml = "0.8"
+tower-http = { version = "0.6", features = ["fs"] }
+tungstenite = "0.26"
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
+zstd = "0.13"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.dev]
+debug = 1

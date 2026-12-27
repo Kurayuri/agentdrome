@@ -1,0 +1,13 @@
+[package]
+name = "agentdrome-analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentdrome-metrics.workspace = true
+agentdrome-plugin-sdk.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true

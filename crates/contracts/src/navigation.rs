@@ -1,0 +1,112 @@
+//! Optional console hints. These describe routes into already granted capabilities.
+//! They grant no access and contain no executable targets, URLs or action arguments.
+use super::{Capability, Visibility, valid_id};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationEntry {
+    pub version: u16,
+    pub id: String,
+    pub label: String,
+    pub group: String,
+    /// When provided, request a group scoped to this plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_label: Option<String>,
+    pub icon: String,
+    pub order: u16,
+    /// All entries must be visible and selected on the current node.
+    pub capabilities: Vec<String>,
+    /// ID in the first capability's reviewed, declarative view catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+}
+
+fn label(s: &str) -> bool {
+    !s.is_empty()
+        && s.trim() == s
+        && s.chars().count() <= 32
+        && !s.chars().any(|c| c.is_control() ||
+            matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+}
+
+impl NavigationEntry {
+    pub fn new(
+        id: &str,
+        label: &str,
+        group: &str,
+        icon: &str,
+        order: u16,
+        capabilities: &[&str],
+    ) -> Self {
+        Self {
+            version: 1,
+            id: id.into(),
+            label: label.into(),
+            group: group.into(),
+            icon: icon.into(),
+            order,
+            capabilities: capabilities.iter().map(|s| (*s).to_owned()).collect(),
+            group_label: None,
+            view: None,
+        }
+    }
+
+    pub fn valid_for(&self, declared: &[Capability]) -> bool {
+        self.version == 1
+            && valid_id(&self.id)
+            && label(&self.label)
+            && valid_id(&self.group)
+            && self.group_label.as_deref().is_none_or(label)
+            && valid_id(&self.icon)
+            && self.view.as_deref().is_none_or(valid_id)
+            && (1..=16).contains(&self.capabilities.len())
+            && self.capabilities.iter().collect::<BTreeSet<_>>().len() == self.capabilities.len()
+            && self.capabilities.iter().all(|id| {
+                declared
+                    .iter()
+                    .any(|c| &c.id == id && c.visibility != Visibility::Private)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Effect, Manifest};
+
+    #[test]
+    fn old_manifests_keep_their_wire_format() {
+        let value = serde_json::to_value(Manifest::new("demo", "Demo", "")).unwrap();
+        assert!(value.get("navigation").is_none());
+        assert!(
+            serde_json::from_value::<Manifest>(value)
+                .unwrap()
+                .navigation
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn entries_require_matching_visible_capabilities_and_plain_labels() {
+        let mut offered = vec![Capability::new("demo.read", "Read", Effect::Read)];
+        let entry = NavigationEntry::new("info", "摘要", "data", "chart", 10, &["demo.read"]);
+        assert!(entry.valid_for(&offered));
+        assert!(!entry.valid_for(&[]));
+        for invalid in ["", "  ", "name\n", "名\u{202e}字", &"A".repeat(33)] {
+            assert!(
+                !NavigationEntry {
+                    label: invalid.into(),
+                    ..entry.clone()
+                }
+                .valid_for(&offered)
+            );
+        }
+        offered[0].visibility = Visibility::Private;
+        assert!(!entry.valid_for(&offered));
+        let mut encoded = serde_json::to_value(entry).unwrap();
+        encoded["url"] = "https://example.invalid/".into();
+        assert!(serde_json::from_value::<NavigationEntry>(encoded).is_err());
+    }
+}

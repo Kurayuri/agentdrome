@@ -1,0 +1,13 @@
+[package]
+name = "agentdrome-display"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+default-run = "agentdrome-display"
+
+[dependencies]
+agentdrome-metrics.workspace = true
+agentdrome-plugin-sdk.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

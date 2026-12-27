@@ -1,0 +1,48 @@
+.fleet-states { display: grid; gap: 6px; }
+.fleet-states > div { display: flex; gap: 14px; align-items: center; justify-content: space-between; }
+.fleet-states > div > small { max-width: 14em; }
+.fleet-states .badge { font-size: 11px; padding: 3px 7px; }
+.fleet-compare { align-self: flex-start; font-size: 12px; }
+@media (max-width: 620px) {
+  .fleet-states { max-width: 240px; gap: 4px; }
+  .fleet-states > div { gap: 6px; }
+}
+
+/* Keep the overview at its current column count; the per-device log opens on demand. */
+.fleet-local {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 13px 21px;
+}
+.fleet-health { font-variant-numeric: tabular-nums; }
+.fleet-history { align-self: flex-start; }
+.fleet-log { font-size: 13px; font-variant-numeric: tabular-nums; }
+.fleet-log li { border-top: 1px solid var(--line); }
+.fleet-log li:last-child { border-bottom: 1px solid var(--line); }
+.fleet-log summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 9px; align-items: center; padding: 12px 2px; list-style: none;
+}
+.fleet-log summary::-webkit-details-marker { display: none; }
+.fleet-log summary > svg { color: var(--muted); }
+.fleet-log summary:hover strong, .fleet-log details[open] strong { color: var(--indigo); }
+.fleet-log details[open] summary > svg { transform: rotate(90deg); }
+.fleet-log-fields {
+  display: grid; gap: 6px; margin-bottom: 12px; padding: 12px;
+  border-radius: 8px; background: #f6f8fb;
+}
+.fleet-log-fields > div { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 8px; }
+.fleet-log-fields dt { font-size: 12px; color: var(--muted); }
+.fleet-log-fields dd { overflow-wrap: anywhere; }
+.fleet-steps { font-size: 13px; color: #46536a; }
+.fleet-steps summary { color: var(--indigo); font-weight: 500; }
+.fleet-steps p, .fleet-steps li { margin-top: 8px; }
+.fleet-steps ol { list-style: decimal; padding-left: 18px; }
+.fleet-steps code { color: var(--ink); font-size: 12px; }
+@media (min-width: 621px) and (max-width: 1100px) {
+  .fleet-panel td, .fleet-panel th { padding-inline: 12px; }
+}
+@media (max-width: 440px) {
+  .fleet-local { padding-inline: 16px; }
+  .fleet-log-fields > div { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .fleet-log summary { gap: 6px; }
+}

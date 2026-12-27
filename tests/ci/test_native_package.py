@@ -1,0 +1,66 @@
+"""Packaging tests using non-executable file headers. No cross compiler needed."""
+from hashlib import sha256
+from pathlib import Path
+import runpy
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+API = runpy.run_path(str(ROOT / "scripts/check-platforms"))
+package = API["diagnostics"]
+
+
+def sample_windows():
+    pe = bytearray(90)
+    pe[:2] = b"MZ"
+    struct.pack_into("<I4sH", pe, 60, 64, b"PE\0\0", 0x8664)
+    struct.pack_into("<HH", pe, 86, 2, 0x20b)
+    return bytes(pe)
+
+
+class NativePackage(unittest.TestCase):
+    def test_verify_each_packaged_program_before_publish(self):
+        samples = [
+            ("x86_64-pc-windows-msvc", sample_windows(), "agentdrome.exe", ".zip"),
+            ("aarch64-apple-darwin", struct.pack("<IIII", 0xfeedfacf, 0x100000c, 0, 2).ljust(64, b"\0"),
+             "agentdrome", ".tar.gz"),
+        ]
+        for target, body, executable, suffix in samples:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                binary = Path(tmp) / "build"
+                binary.write_bytes(body)
+                output = Path(tmp) / "dist"
+                attempt = Mock(return_value=("1.2.3", binary, {}))
+                archive = output / f"agentdrome-diagnostics-1.2.3-{target}{suffix}"
+                checksum = archive.with_name(archive.name + ".sha256")
+
+                def check(program, *tests):
+                    self.assertNotEqual(program, binary)
+                    self.assertEqual(program.name, executable)
+                    self.assertEqual(program.read_bytes(), body)
+                    self.assertTrue(tests)
+                    self.assertFalse(archive.exists())
+                    self.assertFalse(checksum.exists())
+
+                smoke = Mock(side_effect=check)
+                with patch.dict(package.__globals__, diagnostic_build=attempt, smoke=smoke):
+                    package(target, output, True)
+                    smoke.assert_called_once()
+                    first = archive.read_bytes()
+                    self.assertEqual(checksum.read_text(), f"{sha256(first).hexdigest()}  {archive.name}\n")
+
+                    # A failed check must leave the previously published pair untouched.
+                    binary.write_bytes(body + b"x")
+                    smoke.side_effect = subprocess.CalledProcessError(1, "smoke")
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        package(target, output, True)
+                    self.assertEqual(archive.read_bytes(), first)
+                    self.assertEqual(checksum.read_text(), f"{sha256(first).hexdigest()}  {archive.name}\n")
+                    self.assertEqual(set(output.iterdir()), {archive, checksum})
+
+
+if __name__ == "__main__":
+    unittest.main()

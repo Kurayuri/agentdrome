@@ -1,0 +1,22 @@
+//! Local state diagnostics and child peer checks are separate from the
+//! Linux backends that manage agents, private files and desktop processes.
+pub mod proxy;
+pub mod state;
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod peer;
+#[cfg(windows)]
+mod windows_identity;
+
+#[cfg(target_os = "linux")]
+pub mod command;
+#[cfg(target_os = "linux")]
+pub mod desktop;
+#[cfg(target_os = "linux")]
+pub mod files;
+#[cfg(target_os = "linux")]
+pub mod launch;
+#[cfg(target_os = "linux")]
+pub mod probe;
+#[cfg(target_os = "linux")]
+pub mod process;

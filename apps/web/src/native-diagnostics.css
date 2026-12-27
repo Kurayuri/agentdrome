@@ -1,0 +1,9 @@
+.modal.native-check {
+  width: min(730px, 94vw);
+}
+.native-check .modal-body {
+  overflow-wrap: anywhere;
+}
+.native-check .modal-body .table-scroll {
+  min-height: fit-content;
+}

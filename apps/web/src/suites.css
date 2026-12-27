@@ -1,0 +1,10 @@
+.suites { overflow-wrap: anywhere; }
+.suite { border-top: 1px solid var(--line); }
+.suite summary { padding: 14px 21px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 13px; }
+.suite summary strong { min-width: 120px; }
+.suite summary span { color: var(--muted); }
+.suite summary svg { margin-left: auto; color: var(--indigo); }
+.suite[open] summary svg { transform: rotate(180deg); }
+.suite td { white-space: normal; }
+.suite .badge { width: fit-content; }
+.suite code { font-size: 12px; color: var(--indigo); }
