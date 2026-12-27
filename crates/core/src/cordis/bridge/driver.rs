@@ -41,6 +41,11 @@ fn receive(
                     ));
                 }
             }
+            if let Some(event) = call.event
+                && let Err(error) = event.gate.check()
+            {
+                result = Err(error);
+            }
             let _ = call.reply.send(result);
         }
         frame::Frame::Request(seq, request) => {
@@ -155,6 +160,14 @@ pub(super) async fn drive(
             }
             next = channels.queue.recv(), if outgoing.is_none() => {
                 let Some(item) = next else { return Err(unavailable()) };
+                if id == frame::MAX_ID { return Err(protocol()); }
+                id += 1;
+                outgoing = writer::request(item, id, calls);
+            }
+            // Event work cannot consume the lifecycle lane or the slots
+            // reserved for a pending invocation and its terminal replies.
+            Some(item) = channels.events.recv(), if outgoing.is_none()
+                && channels.queue.is_empty() && channels.answers.is_empty() => {
                 if id == frame::MAX_ID { return Err(protocol()); }
                 id += 1;
                 outgoing = writer::request(item, id, calls);

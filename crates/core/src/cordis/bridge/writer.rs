@@ -2,7 +2,8 @@
 //! mid-frame, finish only the started frame within a bounded grace period.
 //! A withdrawn lease blocks even partial writes and retires the connection.
 use super::{
-    Answer, EXIT, Pending, Request, callback::Lifetime, deadline, frame, protocol, unavailable,
+    Answer, EXIT, EventGate, Pending, Request, callback::Lifetime, deadline, frame, protocol,
+    unavailable,
 };
 use agentdrome_contracts::Outcome;
 use serde_json::json;
@@ -23,11 +24,39 @@ enum Purpose {
     Control,
 }
 
+enum Authority {
+    Call(Arc<Lifetime>),
+    Event(Arc<EventGate>),
+}
+
+impl Authority {
+    fn check(&self) -> Outcome<()> {
+        match self {
+            Self::Call(life) => life.check(),
+            Self::Event(gate) => gate.check(),
+        }
+    }
+
+    fn authorized(&self) -> Outcome<()> {
+        match self {
+            Self::Call(life) => life.authorized(),
+            Self::Event(gate) => gate.check(),
+        }
+    }
+
+    fn publish<T>(&self, send: impl FnOnce() -> T) -> Outcome<T> {
+        match self {
+            Self::Call(life) => life.publish(send),
+            Self::Event(gate) => gate.publish(send),
+        }
+    }
+}
+
 pub(super) struct Packet {
     purpose: Purpose,
     bytes: Vec<u8>,
     offset: usize,
-    life: Option<Arc<Lifetime>>,
+    life: Option<Authority>,
     abort_by: Option<Instant>,
     _quota: Option<OwnedSemaphorePermit>,
 }
@@ -53,7 +82,7 @@ impl Packet {
             life: calls
                 .get(&answer.owner)
                 .and_then(|c| c.parent.as_ref())
-                .map(|p| p.life.clone()),
+                .map(|p| Authority::Call(p.life.clone())),
             _quota: answer._quota,
         }
     }
@@ -63,14 +92,15 @@ impl Packet {
             Purpose::Request(id) | Purpose::Callback(id) => id,
             Purpose::Control => return Ok(true),
         };
-        if calls.contains_key(&owner) && self.life.as_ref().is_none_or(|l| l.check().is_ok()) {
+        let denied = self.life.as_ref().and_then(|l| l.check().err());
+        if calls.contains_key(&owner) && denied.is_none() {
             return Ok(true);
         }
         if self.offset == 0 {
             if let Purpose::Request(_) = self.purpose
                 && let Some(call) = calls.remove(&owner)
             {
-                let _ = call.reply.send(Err(deadline()));
+                let _ = call.reply.send(Err(denied.unwrap_or_else(deadline)));
             }
             return Ok(false);
         }
@@ -108,7 +138,13 @@ pub(super) fn request(mut item: Request, id: u64, calls: &mut Calls) -> Option<P
         .pending
         .parent
         .as_ref()
-        .map(|parent| parent.life.clone());
+        .map(|parent| Authority::Call(parent.life.clone()))
+        .or_else(|| {
+            item.pending
+                .event
+                .as_ref()
+                .map(|e| Authority::Event(e.gate.clone()))
+        });
     if let Some(parent) = &item.pending.parent {
         if let Err(error) = parent.life.check() {
             let _ = item.pending.reply.send(Err(error));
@@ -140,7 +176,7 @@ pub(super) fn request(mut item: Request, id: u64, calls: &mut Calls) -> Option<P
                 offset: 0,
                 life,
                 abort_by: None,
-                _quota: Some(item.quota),
+                _quota: item.quota,
             })
         }
         Err(error) => {

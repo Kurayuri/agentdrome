@@ -101,6 +101,14 @@ pub(super) struct Bindings {
 }
 
 impl Bindings {
+    pub fn current_revision(&self) -> Outcome<u64> {
+        let state = self.current.borrow();
+        if state.changing {
+            return Err(busy());
+        }
+        Ok(state.revision)
+    }
+
     pub fn new(scope: &CordisScope, activation: CordisActivation) -> Outcome<Self> {
         let CordisActivation {
             inject,

@@ -3,11 +3,14 @@
 mod callback;
 mod driver;
 mod frame;
+mod notification;
 mod writer;
 
 use super::{deadline, runtime::Snapshot, unavailable};
 use agentdrome_contracts::{Fault, Outcome};
 use callback::{Answer, Capacity, Parent};
+pub(super) use notification::EventGate;
+use notification::{MAX_NOTIFICATIONS, Notification};
 use serde_json::Value;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -48,12 +51,13 @@ struct Request {
     method: &'static str,
     params: Value,
     pending: Pending,
-    quota: OwnedSemaphorePermit,
+    quota: Option<OwnedSemaphorePermit>,
 }
 
 struct Pending {
     reply: Reply,
     parent: Option<Parent>,
+    event: Option<Notification>,
     sent: bool,
 }
 
@@ -66,6 +70,8 @@ enum Stop {
 
 pub(super) struct Bridge {
     requests: mpsc::Sender<Request>,
+    notifications: mpsc::Sender<Request>,
+    event_slots: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     outbound: Arc<Semaphore>,
     lifecycle: Mutex<()>,
@@ -92,6 +98,7 @@ impl Bridge {
     pub fn start(mut command: Command, snapshot: Snapshot) -> Outcome<Self> {
         let child = command.spawn().map_err(|_| unavailable())?;
         let (requests, queue) = mpsc::channel(MAX_PENDING + 1);
+        let (notifications, events) = mpsc::channel(MAX_NOTIFICATIONS);
         let (replies, answers) = mpsc::channel(callback::CHANNEL);
         let (stop, signal) = watch::channel(Stop::Running);
         let (result, done) = watch::channel(None);
@@ -100,6 +107,7 @@ impl Bridge {
         let wake = Arc::new(Notify::new());
         let channels = Channels {
             queue,
+            events,
             answers,
             signal,
             wake: wake.clone(),
@@ -116,6 +124,8 @@ impl Bridge {
         });
         Ok(Self {
             requests,
+            notifications,
+            event_slots: Arc::new(Semaphore::new(MAX_NOTIFICATIONS)),
             slots: Arc::new(Semaphore::new(MAX_PENDING)),
             outbound,
             lifecycle: Mutex::new(()),
@@ -177,9 +187,10 @@ impl Bridge {
                 pending: Pending {
                     reply,
                     parent,
+                    event: None,
                     sent: false,
                 },
-                quota,
+                quota: Some(quota),
             })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => busy(),
@@ -241,6 +252,7 @@ impl Bridge {
 
 struct Channels {
     queue: mpsc::Receiver<Request>,
+    events: mpsc::Receiver<Request>,
     answers: mpsc::Receiver<Answer>,
     signal: watch::Receiver<Stop>,
     wake: Arc<Notify>,

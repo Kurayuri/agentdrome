@@ -39,6 +39,10 @@ impl CordisService {
                 "This mount has no service declarations",
             )
         })?;
+        let _events = match &activation.events {
+            Some(events) => Some(events.transition.lock().await),
+            None => None,
+        };
         let (original, next) = bindings.prepare(&activation.scope, revision, &services)?;
         let mut params = activation.scope.address();
         params["revision"] = json!(revision.to_string());
@@ -48,6 +52,9 @@ impl CordisService {
         expected["status"] = json!("ready");
         next.receipt(&mut expected);
         let ready = next.ready.clone();
+        if let Some(events) = &activation.events {
+            events.drain().await?;
+        }
         activation
             .bridge
             .change("reconcile", params, START, Some(&expected), || {

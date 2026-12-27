@@ -10,8 +10,8 @@ mod tests;
 use agentdrome_contracts::{Fault, Outcome, valid_id};
 use runtime::Runtime;
 use serde_json::Value;
-pub use service::CordisService;
-use service::Slot;
+pub use service::{CordisService, CordisSubscription, CordisTopic};
+use service::{Mode, Slot};
 use services::Bindings;
 pub use services::CordisActivation;
 use std::{
@@ -112,6 +112,11 @@ pub struct CordisSupervisor {
 impl CordisSupervisor {
     pub const VERSION: &'static str = "4.3.0";
 
+    #[cfg(test)]
+    pub(crate) fn resources_for_test(&mut self, path: PathBuf) {
+        self.runtime.resources = path;
+    }
+
     pub fn for_home(home: &Path) -> Outcome<Self> {
         let path = env::current_exe().map_err(|_| unavailable())?;
         let resources = path
@@ -156,7 +161,7 @@ impl CordisSupervisor {
     pub async fn mount(&self, plugin: &CordisPlugin, scope: CordisScope) -> Outcome<CordisService> {
         validate(plugin, &scope)?;
         self.slot(&plugin.id, false)?
-            .mount(&self.runtime, plugin, scope, "service", None)
+            .mount(&self.runtime, plugin, scope, Mode::Service, None)
             .await
     }
 
@@ -168,7 +173,20 @@ impl CordisSupervisor {
         scope: CordisScope,
         activation: CordisActivation,
     ) -> Outcome<CordisService> {
-        self.mount_bound(plugin, scope, activation, false).await
+        self.mount_bound(plugin, scope, activation, Mode::Service)
+            .await
+    }
+
+    /// Negotiate the optional event extension on a resident worker only.
+    /// Mounting by itself does not grant any subscription.
+    pub async fn mount_with_events(
+        &self,
+        plugin: &CordisPlugin,
+        scope: CordisScope,
+        activation: CordisActivation,
+    ) -> Outcome<CordisService> {
+        self.mount_bound(plugin, scope, activation, Mode::Events)
+            .await
     }
 
     pub(crate) async fn mount_cli_with_services(
@@ -177,7 +195,7 @@ impl CordisSupervisor {
         scope: CordisScope,
         activation: CordisActivation,
     ) -> Outcome<CordisService> {
-        self.mount_bound(plugin, scope, activation, true).await
+        self.mount_bound(plugin, scope, activation, Mode::Cli).await
     }
 
     async fn mount_bound(
@@ -185,12 +203,11 @@ impl CordisSupervisor {
         plugin: &CordisPlugin,
         scope: CordisScope,
         activation: CordisActivation,
-        temporary: bool,
+        mode: Mode,
     ) -> Outcome<CordisService> {
         validate(plugin, &scope)?;
         let bindings = Bindings::new(&scope, activation)?;
-        let mode = if temporary { "cli" } else { "service" };
-        self.slot(&plugin.id, temporary)?
+        self.slot(&plugin.id, mode == Mode::Cli)?
             .mount(&self.runtime, plugin, scope, mode, Some(bindings))
             .await
     }
@@ -207,7 +224,7 @@ impl CordisSupervisor {
         service::check_capability(&scope, capability)?;
         let handle = self
             .slot(&plugin.id, true)?
-            .mount(&self.runtime, plugin, scope, "cli", None)
+            .mount(&self.runtime, plugin, scope, Mode::Cli, None)
             .await?;
         Self::once(handle, capability, input).await
     }

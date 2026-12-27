@@ -1,6 +1,7 @@
 //! Linux process tests use only temporary homes and a synthetic ESM component.
 mod disposal;
 mod duplex;
+mod events;
 mod injection;
 mod partial;
 mod peer;
@@ -56,7 +57,7 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut host = CordisSupervisor::for_home(&root.path().join("state")).unwrap();
-        host.runtime.resources = root.path().join("runtime/cordis");
+        host.resources_for_test(root.path().join("runtime/cordis"));
         let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cordis.py");
         let built = Command::new("python3")
             .arg("-B")
