@@ -8,6 +8,8 @@ mod cordis;
 mod execute;
 mod lifecycle;
 mod management;
+#[cfg(target_os = "linux")]
+pub mod package;
 #[cfg(all(test, unix))]
 mod pairing_tests;
 mod policy;

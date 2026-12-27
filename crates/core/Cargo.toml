@@ -20,3 +20,6 @@ tokio.workspace = true
 uuid.workspace = true
 libc.workspace = true
 jsonschema = { version = "0.37", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
