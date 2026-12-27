@@ -1,10 +1,10 @@
 use crate::{
-    process::Process,
+    backend::{Event, Launch},
     registry::{Plugin, Registry, bad},
     storage::Store,
 };
 use agentdrome_contracts::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{future::Future, pin::Pin, time::Duration};
 use tokio::{sync::mpsc::Sender, time::timeout};
 
@@ -13,6 +13,7 @@ pub type Stream = Sender<Value>;
 use crate::Grants;
 mod batch;
 mod callbacks;
+mod resolved;
 
 pub struct Executor<'a> {
     pub store: &'a Store,
@@ -23,18 +24,6 @@ pub struct Executor<'a> {
 fn validate(schema: &Value, data: &Value) -> bool {
     schema.as_object().is_some_and(|s| s.is_empty())
         || jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(data))
-}
-
-// An optional input can be advertised without disclosing schema examples,
-// nested objects, defaults or values from an invocation.
-fn input_fields(schema: &Value) -> Vec<&str> {
-    schema["properties"]
-        .as_object()
-        .into_iter()
-        .flat_map(|fields| fields.keys())
-        .map(String::as_str)
-        .filter(|name| valid_id(name))
-        .collect()
 }
 
 impl Executor<'_> {
@@ -97,61 +86,20 @@ impl Executor<'_> {
             if !validate(&cap.input_schema, &call.input) {
                 return Err(bad("Input does not match the capability schema"));
             }
+            let resolved = self.resolved(plugin, call);
+            let environment = self.grants.environment(plugin.id());
             self.registry.verify_executable(plugin)?;
-            let mut process = Process::spawn(
-                &plugin.exe,
-                self.store.home(),
-                plugin.id(),
-                &self.grants.environment(plugin.id()),
-            )?;
-            // The same registry snapshot routes the eventual callbacks. Publish
-            // only declared and authorized resolutions, never input or secrets.
-            let mut resolved = json!({});
-            for name in &plugin.info.manifest.requires {
-                if self.registry.host_only(name) {
-                    continue;
-                }
-                let mut req = Invoke::new(name, Value::Null).app(&call.app);
-                req.instance.clone_from(&call.instance);
-                if let Ok(provider) = self.registry.select(&req)
-                    && self.grants.can_automate(provider.id(), name)
-                    && let Ok(dep) = provider.capability(name)
-                    && ((dep.visibility == Visibility::Public && dep.effect == Effect::Read)
-                        || plugin.info.grants.contains(name))
-                {
-                    resolved[name] = json!({"id":provider.id(),"version":provider.info.manifest.version,
-                        "cursor_version":dep.output_schema["x-cursor-version"].as_u64()});
-                    // Trusted controllers need the effective dependency
-                    // surface before they may disclose any private input.
-                    if dep.visibility == Visibility::Private
-                        && (dep.effect == Effect::Write || plugin.info.builtin)
-                    {
-                        resolved[name]["permissions"] = json!(provider.info.manifest.permissions);
-                        resolved[name]["grants"] = json!(provider.info.grants);
-                        if plugin.info.builtin {
-                            resolved[name]["requires"] = json!(provider.info.manifest.requires);
-                            resolved[name]["effect"] = json!(dep.effect);
-                            if dep.effect == Effect::Read {
-                                resolved[name]["input_fields"] =
-                                    json!(input_fields(&dep.input_schema));
-                            }
-                        }
-                    }
-                    if let Some(hash) = self.registry.installed_digest(provider.id()) {
-                        resolved[name]["digest"] = json!(hash);
-                    }
-                    if self.registry.has_binding(&req) {
-                        resolved[name]["bound"] = json!(true);
-                    }
-                    let width = self.grants.parallelism(plugin.id(), name);
-                    if width > 0 && dep.effect == Effect::Refresh {
-                        resolved[name]["parallel"] = json!(width);
-                    }
-                }
-            }
-            // The frame is newline-delimited. No await between completing
-            // the send and recording that the handler can now mutate state.
-            process.invoke(call, resolved).await?;
+            let mut session = plugin
+                .backend()
+                .invoke(Launch {
+                    home: self.store.home(),
+                    plugin: plugin.id(),
+                    extra_env: &environment,
+                    call,
+                    resolved,
+                })
+                .await?;
+            // No await between dispatch and recording the possible mutation.
             if let Some(sent) = dispatched {
                 *sent = true;
             }
@@ -162,48 +110,42 @@ impl Executor<'_> {
                 .copied()
                 .filter(|_| plugin.info.builtin && stream.is_some());
             let mut calls = callbacks::Budget::new(dedicated);
-            loop {
-                let frame = process.recv().await?;
-                match frame["method"].as_str() {
-                    Some("host.emit") => {
+            let value = loop {
+                session = match session.next().await? {
+                    Event::Complete(value) => break value,
+                    Event::Emit(next, payload) => {
                         let tx = stream
                             .as_ref()
                             .ok_or_else(|| bad("No streaming consumer"))?;
-                        tx.send(frame["params"].clone())
+                        tx.send(payload)
                             .await
                             .map_err(|_| Fault::new("cancelled", "Stream closed"))?;
+                        next
                     }
-                    Some(method @ ("host.call" | "host.call_many")) => {
-                        let batch = method == "host.call_many";
-                        calls.charge(&frame["params"], batch)?;
+                    Event::Request {
+                        mut next,
+                        id,
+                        params,
+                        batch,
+                    } => {
+                        calls.charge(&params, batch)?;
                         let result = if batch {
-                            self.batch(plugin, call, &frame["params"], &stack).await
+                            self.batch(plugin, call, &params, &stack).await
                         } else {
-                            self.dependency(plugin, call, &frame["params"], stack.clone())
-                                .await
+                            self.dependency(plugin, call, &params, stack.clone()).await
                         };
-                        let id = &frame["id"];
-                        let reply = match result {
-                            Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
-                            Err(e) => {
-                                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":e.message}})
-                            }
-                        };
-                        process.send(reply).await?;
+                        next.respond(id, result).await?;
+                        next
                     }
-                    Some(_) => return Err(bad("Unsupported host callback")),
-                    None => {
-                        let value = process.finish(frame).await?;
-                        if call.phase != Phase::Preview && !validate(&cap.output_schema, &value) {
-                            return Err(Fault::new(
-                                "plugin_protocol",
-                                "Plugin result does not match the capability schema",
-                            ));
-                        }
-                        return Ok(value);
-                    }
-                }
+                };
+            };
+            if call.phase != Phase::Preview && !validate(&cap.output_schema, &value) {
+                return Err(Fault::new(
+                    "plugin_protocol",
+                    "Plugin result does not match the capability schema",
+                ));
             }
+            Ok(value)
         })
     }
     async fn dependency(
@@ -263,21 +205,5 @@ impl Executor<'_> {
         } else {
             run.await
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn publish_only_valid_top_level_property_names() {
-        let schema = json!({"properties":{
-            "allowed_name":{"properties":{"inner":{}},"default":"example"},
-            "invalid name":{},"/":{},"":{}
-        },"required":["unlisted"]});
-        assert_eq!(input_fields(&schema), ["allowed_name"]);
-        assert!(input_fields(&json!({"properties": ["invalid"]})).is_empty());
-        assert!(input_fields(&Value::Null).is_empty());
     }
 }

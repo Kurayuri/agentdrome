@@ -1,5 +1,5 @@
 //! A ProcessV1 manifest is executable code. Only explicit discovery reaches
-//! process::describe. Registration and rollback use the exact reviewed bytes.
+//! Backend::discover. Registration and rollback use the exact reviewed bytes.
 use super::{Registry, bad, changed};
 use crate::{
     CatalogEntry, Core, check_manifest,

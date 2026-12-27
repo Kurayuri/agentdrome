@@ -12,7 +12,7 @@ pub use web::{WebCandidate, WebChange};
 #[cfg(test)]
 mod tests;
 use crate::policy::{Group, Scope};
-use crate::{Grants, internal_error, process, storage::Store};
+use crate::{Grants, backend::Backend, internal_error, storage::Store};
 use agentdrome_contracts::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -155,6 +155,10 @@ pub struct Plugin {
     pub exe: PathBuf,
 }
 impl Plugin {
+    pub(crate) fn backend(&self) -> Backend<'_> {
+        Backend::ProcessV1(&self.exe)
+    }
+
     pub fn id(&self) -> &str {
         &self.info.manifest.id
     }
@@ -372,7 +376,7 @@ impl Registry {
                 {
                     m.clone()
                 } else {
-                    process::describe(&path, store.home()).await?
+                    Backend::ProcessV1(&path).discover(store.home()).await?
                 };
                 if m.id != id {
                     return Err(bad("Plugin returned the wrong identity"));

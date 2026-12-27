@@ -69,3 +69,91 @@ async fn other_errors_and_program_failures_are_never_replayed() {
     );
     assert_eq!(fs::read_to_string(home.join("runs")).unwrap(), "run\n");
 }
+
+async fn launch(home: &Path, body: &str) -> Session {
+    use crate::backend::{Backend, Launch};
+    let exe = script(home, body);
+    let call = serde_json::from_value(json!({
+        "node":"local", "app":"demo", "instance":"one", "capability":"fixture.read",
+        "phase":"query", "input":{}
+    }))
+    .unwrap();
+    Backend::ProcessV1(&exe)
+        .invoke(Launch {
+            home,
+            plugin: "example",
+            extra_env: &[],
+            call: &call,
+            resolved: json!({}),
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn events_keep_the_session_alive_until_the_final_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = launch(
+        dir.path(),
+        r#"
+        echo '{"jsonrpc":"2.0","method":"host.emit","params":{"chunk":2}}'
+        echo '{"jsonrpc":"2.0","method":"host.call_many","params":{"capability":"fixture.refresh","inputs":[1,2],"timeout_s":2},"id":"b"}'
+        read -r reply
+        printf '{"jsonrpc":"2.0","id":1,"result":%s}\n' "$reply"
+    "#,
+    )
+    .await;
+    let Event::Emit(session, chunk) = session.next().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(chunk, json!({"chunk":2}));
+    let Event::Request {
+        mut next,
+        batch,
+        params,
+        id,
+    } = session.next().await.unwrap()
+    else {
+        panic!()
+    };
+    assert!(batch);
+    assert_eq!(
+        params,
+        json!({"capability":"fixture.refresh","inputs":[1,2],"timeout_s":2})
+    );
+    next.respond(id, Ok(json!([3, 4]))).await.unwrap();
+    let Event::Complete(result) = next.next().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(result, json!({"jsonrpc":"2.0","id":"b","result":[3,4]}));
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_read_terminates_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = launch(
+        dir.path(),
+        r#"
+        printf '{"jsonrpc":"2.0","method":"host.emit","params":%d}\n' "$$"
+        exec sleep 30
+    "#,
+    )
+    .await;
+    let Event::Emit(session, pid) = session.next().await.unwrap() else {
+        panic!()
+    };
+    let proc = Path::new("/proc").join(pid.as_u64().unwrap().to_string());
+    assert!(proc.exists());
+    assert!(
+        timeout(Duration::from_millis(10), session.next())
+            .await
+            .is_err()
+    );
+    timeout(Duration::from_secs(3), async {
+        while proc.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out invocation left a child running");
+}

@@ -2,7 +2,7 @@
 //! whose manifest was reviewed can become an installed executable. Stateful
 //! and checker-backed families use their own migration procedures.
 use super::{Plugin, Registry, bad, digest};
-use crate::{Store, internal_error, private_dir, process};
+use crate::{Store, backend::Backend, internal_error, private_dir};
 use agentdrome_contracts::{Effect, Fault, Invoke, Manifest, Outcome, Visibility};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ impl Candidate {
             ));
         }
         admit()?;
-        let manifest = process::describe(&staged, store.home()).await?;
+        let manifest = Backend::ProcessV1(&staged).discover(store.home()).await?;
         if digest(&staged)? != hash {
             return Err(bad("Executable changed during discovery"));
         }

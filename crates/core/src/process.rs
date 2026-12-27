@@ -1,5 +1,10 @@
 //! One invocation per process. Stderr is never forwarded to the public API.
-use crate::{internal_error, storage::private_dir};
+use crate::{
+    backend::{Event, Session},
+    internal_error,
+    registry::bad,
+    storage::private_dir,
+};
 use agentdrome_contracts::{Call, Fault, MAX_FRAME, Manifest, Outcome};
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -149,7 +154,33 @@ impl Process {
         )
         .await
     }
-    pub async fn finish(mut self, frame: Value) -> Outcome<Value> {
+    pub async fn next(mut self: Box<Self>) -> Outcome<Event> {
+        let mut frame = self.recv().await?;
+        match frame["method"].as_str() {
+            Some("host.emit") => Ok(Event::Emit(
+                Session::ProcessV1(self),
+                frame["params"].take(),
+            )),
+            Some(method @ ("host.call" | "host.call_many")) => Ok(Event::Request {
+                next: Session::ProcessV1(self),
+                batch: method == "host.call_many",
+                id: frame["id"].take(),
+                params: frame["params"].take(),
+            }),
+            Some(_) => Err(bad("Unsupported host callback")),
+            None => self.finish(frame).await.map(Event::Complete),
+        }
+    }
+
+    pub async fn respond(&mut self, id: Value, result: Outcome<Value>) -> Outcome<()> {
+        let reply = match result {
+            Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
+            Err(e) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":e.message}}),
+        };
+        self.send(reply).await
+    }
+
+    async fn finish(mut self, frame: Value) -> Outcome<Value> {
         drop(self.input);
         let status = self.child.wait().await.map_err(|_| wire())?;
         if !status.success()

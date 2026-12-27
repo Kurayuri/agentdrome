@@ -1,5 +1,6 @@
 //! Local authority for one Agentdrome home. The process lock, mutation gate
 //! and pinned plugin selection are shared by all frontends and transports.
+mod backend;
 mod binding;
 mod execute;
 mod management;
