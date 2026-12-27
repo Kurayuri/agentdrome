@@ -11,6 +11,7 @@ import { example, invalid, staged } from './packages-media.mjs'
 import { active, approval, folder, inspect, install, marker, toggle, upload, uploaded } from './packages-ui.mjs'
 import { upgrade } from './packages-upgrade.mjs'
 import { legacy, remote } from './packages-remote.mjs'
+import { coexist } from './packages-coexist.mjs'
 
 const env = { AGENTDROME_NODE_BIN: process.execPath }
 const step = message => console.log('[packages]', message)
@@ -75,31 +76,40 @@ async function preview({ page, host }) {
   assert(!active(host, cordis).disabled.includes(cordis.manifest.components[0].manifest.id))
 }
 
-const suites = { install: preview, upgrade, remote }
+const suites = { install: preview, upgrade, remote, coexist }
 if (process.env.AGENTDROME_TEST_LEGACY) suites.legacy = legacy
 const only = process.argv[2]?.match(/^--only=([a-z]+)$/)?.[1]
 assert(process.argv.length === 2 || (process.argv.length === 3 && Object.hasOwn(suites, only)), 'Unknown package suite')
-const browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
-try {
-  const context = await browser.newContext({ locale: 'zh-CN', serviceWorkers: 'block' })
+async function run(browser, name) {
+  // Playwright's worker blocker injects code into the opaque package frame.
+  // Use a fresh profile for each suite and reject any worker registration.
+  const context = await browser.newContext({ locale: 'zh-CN', serviceWorkers: name === 'coexist' ? 'allow' : 'block' })
   const errors = []
+  context.on('serviceworker', () => errors.push('Unexpected service worker'))
   context.on('weberror', error => errors.push(error.error().name))
   await context.route('**/*', route => {
     if (['localhost', '127.0.0.1', '[::1]'].includes(new URL(route.request().url()).hostname)) return route.continue()
     errors.push('Unexpected external request')
     return route.abort()
   })
-  for (const name of only ? [only] : Object.keys(suites)) {
+  try {
     const host = await prepareConsole(context, { name: 'Packages ' + name,
-      role: name === 'remote' ? 'hub' : 'standalone', env,
+      role: ['remote', 'coexist'].includes(name) ? 'hub' : 'standalone', env,
       bin: name === 'legacy' ? process.env.AGENTDROME_TEST_LEGACY : undefined })
     try {
       await suites[name](host, context, env)
     } finally {
       await host.close()
     }
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
   }
-  assert.deepEqual(errors, [])
+}
+
+const browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
+try {
+  for (const name of only ? [only] : Object.keys(suites)) await run(browser, name)
   step('PASS')
 } finally {
   await browser.close()
