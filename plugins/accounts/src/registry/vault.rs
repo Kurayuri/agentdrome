@@ -8,6 +8,8 @@ use ring::{
 use std::path::Path;
 use zeroize::Zeroizing;
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -35,7 +37,16 @@ impl Vault {
         windows::load(root, create)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn from_file(root: &Path, external: Option<&Path>, create: bool) -> Result<Self> {
+        ensure!(
+            external.is_none(),
+            "external vault keys are unsupported on macOS"
+        );
+        macos::load(root, create)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn from_file(root: &Path, external: Option<&Path>, create: bool) -> Result<Self> {
         use anyhow::Context;
         use std::{fs, io::Write};
@@ -106,11 +117,24 @@ impl Vault {
     }
 }
 #[cfg(test)]
+pub(super) fn fixture() -> std::io::Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+    }
+    #[cfg(not(unix))]
+    tempfile::tempdir()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn secrets_are_bound_to_their_account() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = fixture()?;
         let vault = Vault::from_file(dir.path(), None, true)?;
         let sealed = vault.seal("a", "example")?;
         assert!(!sealed.windows(7).any(|s| s == b"example"));

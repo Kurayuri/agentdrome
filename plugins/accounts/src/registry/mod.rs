@@ -158,6 +158,8 @@ fn get(db: &Connection, id: &str) -> Result<Account> {
 }
 
 fn handle(ctx: &mut Context, call: &Call) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    agentdrome_platform::macos::check_private_dir(ctx.data_dir())?;
     if matches!(
         call.capability.as_str(),
         "account.snapshot" | "account.restore"

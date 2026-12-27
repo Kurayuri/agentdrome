@@ -40,9 +40,12 @@ version = "0.2.0"
 dependencies = [
  "agentdrome-metrics",
  "agentdrome-native-spec",
+ "agentdrome-platform",
  "agentdrome-plugin-sdk",
  "anyhow",
  "chrono",
+ "core-foundation-sys",
+ "libc",
  "ring",
  "rusqlite",
  "serde",
