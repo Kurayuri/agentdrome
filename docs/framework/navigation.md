@@ -30,6 +30,17 @@
       "order": 30,
       "capabilities": ["report.sample"],
       "view": "volume"
+    },
+    {
+      "version": 1,
+      "id": "fees",
+      "label": "逐笔费用",
+      "group": "charges",
+      "group_label": "费用明细",
+      "icon": "history",
+      "order": 10,
+      "capabilities": ["report.sample"],
+      "view": "attempts"
     }
   ]
 }

@@ -43,10 +43,14 @@ VIEWS = {
     ],
 }
 MANIFEST = {
-    "id": "sample-dashboard", "name": "用量简报示例", "version": "1.0.0", "protocol": 1,
+    "id": "sample-dashboard", "name": "用量简报示例", "version": "1.1.0", "protocol": 1,
     "description": "只声明布局。数据直接来自已绑定的账本查询。",
-    "navigation": [{"version": 1, "id": "brief", "label": "流量简报", "group": "data",
-                    "icon": "chart", "order": 30, "capabilities": ["report.sample"], "view": "volume"}],
+    "navigation": [
+        {"version": 1, "id": "brief", "label": "流量简报", "group": "data",
+         "icon": "chart", "order": 30, "capabilities": ["report.sample"], "view": "volume"},
+        {"version": 1, "id": "fees", "label": "逐笔费用", "group": "charges", "group_label": "费用明细",
+         "icon": "history", "order": 10, "capabilities": ["report.sample"], "view": "attempts"},
+    ],
     "capabilities": [{
         "id": "report.sample", "title": "查看简报布局", "effect": "read", "visibility": "public",
         "presentation": "dashboard",

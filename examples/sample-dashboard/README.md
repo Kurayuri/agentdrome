@@ -10,7 +10,9 @@ agentdrome plugin enable sample-dashboard --apply
 agentdrome invoke report.sample
 ```
 
-打开控制台的“分析看板”，在“报表视图”中选用“流量简报”或“逐笔费用”。在查询条件中查看实际请求的能力、时间范围和 JSON 参数。将同一份参数交给 CLI 可核对结果，例如 `agentdrome invoke telemetry.summary --input -` 从标准输入读取 JSON。所有时间范围都含起点、不含终点，时间戳单位为秒。
+刷新控制台。示例的两个入口演示了不同的[导航声明](../../docs/framework/navigation.md)。在宿主的“数据”组打开“流量简报”，或从插件新增的“费用明细”组打开“逐笔费用”。试着用“整理导航”改名或移动这两个入口。停用插件后两个入口都会消失，重新启用时会恢复你保存的布局。
+
+在“分析看板”的“报表视图”中也可选用这两张报表。在查询条件中查看实际请求的能力、时间范围和 JSON 参数。将同一份参数交给 CLI 可核对结果，例如 `agentdrome invoke telemetry.summary --input -` 从标准输入读取 JSON。所有时间范围都含起点、不含终点，时间戳单位为秒。
 
 移除示例时执行下列命令。报表只依赖公开查询，移除它会保留用量、报价和采集设置。
 

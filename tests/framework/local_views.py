@@ -32,8 +32,13 @@ class DashboardViews(unittest.TestCase):
             manifest = next(p["manifest"] for p in host.json("capabilities")["plugins"]
                             if p["manifest"]["id"] == "sample-dashboard")
             advertised = manifest["capabilities"][0]["output_schema"]["x-presentation"]
-            self.assertEqual(manifest["navigation"][0]["view"], advertised["views"][0]["id"])
-            self.assertEqual(manifest["navigation"][0]["capabilities"], ["report.sample"])
+            brief_entry, fee_entry = manifest["navigation"]
+            self.assertEqual(brief_entry["group"], "data")
+            self.assertNotIn("group_label", brief_entry)
+            self.assertEqual((fee_entry["group"], fee_entry["group_label"]), ("charges", "费用明细"))
+            for entry, view in zip(manifest["navigation"], advertised["views"], strict=True):
+                self.assertEqual(entry["view"], view["id"])
+                self.assertEqual(entry["capabilities"], ["report.sample"])
             self.assertEqual(host.invoke("report.sample"), advertised)
             self.assertEqual(advertised["version"], 1)
             brief, history = advertised["views"]
