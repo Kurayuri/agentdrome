@@ -5,11 +5,11 @@ import { Notice, Panel, number, time } from '../../ui'
 import { useControl } from '../control'
 import { managementError } from '../review'
 import { names, usePluginData, type PendingFile } from './model'
+import { maxUpload, prepareDirectory, SelectionError, sha256, type UploadFile } from './packages-wire'
 
 interface Part { id: string; offset: number; complete: boolean }
 
 const chunk = 256 * 1024
-const maxSize = 128 * 1024 * 1024
 
 async function encoded(file: File, offset: number) {
   const data = new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer())
@@ -18,31 +18,39 @@ async function encoded(file: File, offset: number) {
   return btoa(text)
 }
 
-function Upload() {
+export function Upload({ onPackage }: { onPackage?: (id: string, digest: string) => void }) {
   const { request, preview, allowed, refresh } = useControl()
+  const directory = !!onPackage
+  const action = directory ? 'plugins.package_upload' : 'plugins.upload'
+  const title = directory ? '上传目录包' : '上传单文件程序'
   const [progress, setProgress] = useState<number>()
-  const [file, setFile] = useState<File>()
-  const [digest, setDigest] = useState('')
+  const [files, setFiles] = useState<File[]>([])
+  const [upload, setUpload] = useState<UploadFile>()
   const [problem, setProblem] = useState('')
   const active = useRef<AbortController | null>(null)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => () => active.current?.abort(), [])
   useEffect(() => {
-    setDigest('')
     setProblem('')
+    const file = files[0]
     if (!file) return
-    if (file.size < 1 || file.size > maxSize) {
+    if (!directory && (file.size < 1 || file.size > maxUpload)) {
       setProblem('请选择 1 字节到 128 MiB 的单个 v1 程序。')
       return
     }
-    let mounted = true
-    void file.arrayBuffer().then(data => crypto.subtle.digest('SHA-256', data)).then(hash => {
-      if (mounted) setDigest(Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join(''))
-    }).catch(() => { if (mounted) setProblem('无法计算摘要，请使用安全浏览器环境并重新选择文件。') })
-    return () => { mounted = false }
-  }, [file])
+    const controller = new AbortController()
+    const build = directory ? prepareDirectory(files, controller.signal) :
+      sha256(file).then(digest => ({ file, sha256: digest }))
+    void build.then(prepared => {
+      if (!controller.signal.aborted) setUpload(prepared)
+    }).catch(error => {
+      if (!controller.signal.aborted) setProblem(error instanceof SelectionError
+        ? error.message : '无法计算摘要，请使用安全浏览器环境并重新选择文件。')
+    })
+    return () => controller.abort()
+  }, [directory, files])
 
-  async function transfer(file: File, sha256: string, receipt: Fields) {
+  async function transfer({ file, sha256, inventory }: UploadFile, receipt: Fields) {
     const controller = new AbortController()
     active.current = controller
     setProgress(0)
@@ -61,7 +69,9 @@ function Upload() {
           throw new Error('invalid offset')
         setProgress(Math.floor(end * 100 / file.size))
       }
-      setFile(undefined)
+      if (inventory) onPackage?.(receipt.id, inventory)
+      setFiles([])
+      setUpload(undefined)
       if (field.current) field.current.value = ''
     } catch {
       if (!controller.signal.aborted)
@@ -75,21 +85,29 @@ function Upload() {
     }
   }
 
-  if (!allowed('plugins.upload')) return null
+  if (!allowed(action)) return null
   return (
-    <Panel title="上传单文件程序" label="上传单文件程序">
+    <Panel title={title} label={title}>
       <div className="pm-section">
-        <p>上限 128 MiB。上传后由目标核对 SHA-256，暂存十分钟，期间不会执行文件。</p>
-        <input ref={field} type="file" aria-label="选择 v1 程序" disabled={progress != null}
-          onChange={e => { setDigest(''); setFile(e.currentTarget.files?.[0]) }} />
-        {file && <small>文件大小 {number(file.size)} 字节</small>}
-        {digest && <code>SHA-256 {digest}</code>}
+        {directory ? <p>选择直接包含 manifest.json 的目录。最多 257 个文件，含传输头共 128 MiB。请先排除链接和私密文件。</p>
+          : <p>上限 128 MiB。上传后由目标核对 SHA-256，暂存十分钟，期间不会执行文件。</p>}
+        <input ref={field} type="file" aria-label={directory ? '选择插件目录' : '选择 v1 程序'}
+          {...directory ? { webkitdirectory: '', multiple: true } : {}} disabled={progress != null}
+          onChange={e => { setUpload(undefined); setFiles(Array.from(e.currentTarget.files || [])) }} />
+        {files.length > 0 && !upload && !problem && <small role="status">正在核对文件和摘要…</small>}
+        {upload && <>
+          {upload.paths && <details><summary>核对将上传的 {upload.paths.length} 个文件</summary>
+            {upload.paths.map(path => <code key={path}>{path}</code>)}</details>}
+          <small>文件大小 {number(upload.file.size)} 字节</small>
+          <code>{directory && '传输 '}SHA-256 {upload.sha256}</code>
+          {upload.inventory && <code>整包 SHA-256 {upload.inventory}</code>}
+        </>}
         {problem && <Notice>{problem}</Notice>}
         {progress != null ? <div role="status">正在暂存 · {progress}% <progress value={progress} max="100" /></div> :
-          <button className="btn primary" disabled={!file || !digest}
-            onClick={() => file && void preview('plugins.upload', { size: file.size, sha256: digest },
-              receipt => void transfer(file, digest, receipt))}>
-            <FileUp size={15} />暂存文件
+          <button className="btn primary" disabled={!upload}
+            onClick={() => upload && void preview(action, { size: upload.file.size, sha256: upload.sha256 },
+              receipt => void transfer(upload, receipt))}>
+            <FileUp size={15} />{directory ? '暂存目录包' : '暂存文件'}
           </button>}
       </div>
     </Panel>
@@ -166,13 +184,14 @@ function Staged({ item }: { item: PendingFile }) {
 }
 
 export function Delivery({ pending }: { pending: PendingFile[] }) {
+  const programs = pending.filter(item => item.source.kind === 'upload' || item.source.kind === 'catalog')
   return (
     <>
       <div className="pm-note">v1 程序通过执行代码返回声明。请独立核对来源和摘要，再允许它以本机服务账户运行。授权限制宿主回调，无法隔离文件系统和网络。</div>
       <div className="pm-grid"><Upload /><TrustedCatalog /></div>
       <Panel title="目标暂存区" label="目标暂存区">
         <div className="pm-section">
-          {pending.length ? pending.map(item => <Staged key={item.id} item={item} />) :
+          {programs.length ? programs.map(item => <Staged key={item.id} item={item} />) :
             <small>暂无文件。已核验的声明会在此显示，安装后插件默认停用。</small>}
         </div>
       </Panel>

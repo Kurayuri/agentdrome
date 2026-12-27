@@ -8,11 +8,12 @@ import { useAccess } from '../useAccess'
 import { Bindings, Consent } from './Bindings'
 import { Dependencies } from './Dependencies'
 import { Delivery } from './Delivery'
+import { Packages } from './Packages'
 import { Registry, SuiteCard } from './Registry'
 import { usePluginData, type Inventory } from './model'
 import './plugins.css'
 
-const tabs = ['已登记插件', '安装与更新', '套件', '能力绑定', '依赖视图', '正文访问', '检查插件'] as const
+const tabs = ['已登记插件', '安装与更新', '目录包', '套件', '能力绑定', '依赖视图', '正文访问', '检查插件'] as const
 type Tab = (typeof tabs)[number]
 
 function CheckPlugins() {
@@ -45,6 +46,7 @@ export function Plugins() {
         !allowed('plugins.list') ? <Notice>当前目标未委托查看插件与套件。</Notice> :
         error ? <Notice>{managementError(error)}</Notice> :
         tab === '安装与更新' ? <Delivery pending={data?.pending || []} /> :
+        tab === '目录包' ? <Packages listing={data} registry={() => select('已登记插件')} /> :
         !data ? <Pending /> :
         tab === '已登记插件' ? <Registry data={data} /> :
         tab === '套件' ? data.suites.map(suite => <SuiteCard key={suite.id} suite={suite} />) :

@@ -1,0 +1,138 @@
+// K03. Change only offline candidate trees and terminate only this test host.
+// Control actions, including post-interruption recovery, stay in Chromium.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { state } from './acceptance/evidence.mjs'
+import { button, loginAdmin } from './identity-fixture.mjs'
+import { closeManagement, management, review } from './pairing-fixture.mjs'
+import { card, open, registry, switchPane } from './plugins-fixture.mjs'
+import { until } from './services-fixture.mjs'
+import { example, variant } from './packages-media.mjs'
+import { active, approval, folder, inspect, install, installed, marker, toggle, upload } from './packages-ui.mjs'
+
+const upgrades = host => state({ host }, 'management.operations.v1').map(entry => entry.record)
+  .filter(row => row.action === 'plugins.package_upgrade')
+
+async function invokeHelp(page) {
+  await closeManagement(page)
+  await page.keyboard.press('Control+k')
+  const search = page.getByRole('searchbox', { name: '搜索可用能力' })
+  await search.fill('brief.help')
+  await page.getByRole('dialog', { name: '快速操作' }).getByText('brief.help', { exact: true }).first().click()
+  const panel = page.getByRole('dialog')
+  await button(panel, '查询').click()
+  await panel.getByText(/简报只读已保存的账本/).first().waitFor()
+  await button(panel, '关闭窗口').click()
+  await open(page, '目录包')
+}
+
+async function preview(page, candidate, name) {
+  const source = await inspect(page, candidate, folder(page, name))
+  await button(source, '预演整包更新').click()
+  await approval(page).waitFor()
+}
+
+async function interrupt(page, host, item) {
+  const operation = upgrades(host).at(-1)
+  assert.equal(operation.state, 'preview')
+  await Promise.all([review(page, { expected: [item.sha256] }), (async () => {
+    await until(() => existsSync(item.marker), 'Candidate never reached activation')
+    assert.equal(upgrades(host).at(-1).state, 'running')
+    await host.stop('SIGKILL')
+  })()])
+  await host.start()
+  await loginAdmin(page, host)
+  await button(page, '管理中心').click()
+  const panel = management(page)
+  await button(panel, '操作记录').click()
+  await panel.getByPlaceholder('输入完整 ID').fill(operation.id)
+  await button(panel, '查询操作').click()
+  await panel.getByText('服务中断，执行结果尚未核实。').waitFor()
+  await panel.getByText(/系统不会自动重发/).waitFor()
+  const interrupted = upgrades(host).at(-1)
+  assert.equal(interrupted.id, operation.id)
+  assert.equal(interrupted.state, 'unknown')
+  assert.equal(interrupted.error, 'host_interrupted')
+  await open(page, '目录包')
+}
+
+export async function upgrade({ page, host }) {
+  const panel = management(page)
+  const mixed = example('usage-brief')
+  const rust = mixed.manifest.components.find(c => c.runtime === 'process_v1')
+  const ts = mixed.manifest.components.find(c => c.runtime === 'cordis')
+  const broken = variant(host, 'broken')
+  const paused = variant(host, 'interrupted')
+  const expanded = variant(host, 'expanded')
+  console.log('[packages] Real Rust/Cordis mixed package, both disabled by default')
+  await open(page, '目录包')
+  await upload(page, mixed)
+  await install(page, host, mixed, await inspect(page, mixed))
+  await toggle(page, host, mixed, ts, true)
+  assert(active(host, mixed).disabled.includes(rust.manifest.id))
+  await toggle(page, host, mixed, rust, true)
+  await invokeHelp(page)
+  assert(await button(installed(page, mixed), '预演整包卸载').isDisabled())
+  console.log('[packages] Reject a failing component and invoke the prior version')
+  await preview(page, broken, 'broken')
+  assert(!existsSync(broken.marker))
+  await review(page, { expected: [broken.sha256, mixed.sha256] })
+  await panel.getByText(/操作未完成/).waitFor()
+  assert(existsSync(broken.marker))
+  assert.equal(upgrades(host).at(-1).state, 'failed')
+  active(host, mixed)
+  await invokeHelp(page)
+  console.log('[packages] Kill the test host in activation and recover by operation ID')
+  await preview(page, paused, 'interrupted')
+  assert(!existsSync(paused.marker))
+  await interrupt(page, host, paused)
+  await marker(page, mixed).waitFor()
+  active(host, mixed)
+  await invokeHelp(page)
+  console.log('[packages] Expanding permissions disables only the changed member')
+  await preview(page, expanded, 'expanded')
+  await review(page, { expected: [expanded.sha256, '新增权限 local-data', '新增依赖 provider.references', '启用 → 停用'] })
+  await marker(page, expanded).waitFor()
+  const changed = active(host, expanded)
+  assert(changed.disabled.includes(ts.manifest.id))
+  assert(!changed.disabled.includes(rust.manifest.id))
+  assert.deepEqual(changed.grants[ts.manifest.id] ?? [], [])
+  await switchPane(page, '已登记插件')
+  const grant = button(card(page, ts), '核准 provider.references')
+  await grant.click()
+  await review(page, { expected: ['provider.references'] })
+  await button(card(page, ts), '撤回 provider.references').waitFor()
+  assert.deepEqual(active(host, expanded).grants[ts.manifest.id], ['provider.references'])
+  await switchPane(page, '目录包')
+  console.log('[packages] Whole-package rollback never restores a stale grant')
+  await button(installed(page, expanded), '预演整包回退').click()
+  await review(page, { expected: [expanded.sha256, mixed.sha256, '移除权限 local-data'] })
+  await marker(page, mixed).waitFor()
+  const back = active(host, mixed)
+  assert.deepEqual(back.grants[ts.manifest.id] ?? [], [])
+  assert(!back.disabled.includes(rust.manifest.id))
+  if (back.disabled.includes(ts.manifest.id)) await toggle(page, host, mixed, ts, true)
+  await invokeHelp(page)
+  console.log('[packages] Disable separately, remove and retain private data and unrelated services')
+  await toggle(page, host, mixed, rust, false)
+  assert(!active(host, mixed).disabled.includes(ts.manifest.id))
+  await toggle(page, host, mixed, ts, false)
+  const data = join(host.state, 'data', rust.manifest.id)
+  mkdirSync(data, { recursive: true, mode: 0o700 })
+  const retained = join(data, 'fixture')
+  writeFileSync(retained, 'synthetic', { flag: 'wx', mode: 0o600 })
+  const before = registry(host)
+  const shared = before.bindings.filter(b => b.plugin === 'telemetry')
+  assert(shared.length)
+  await switchPane(page, '目录包')
+  await button(installed(page, mixed), '预演整包卸载').click()
+  await review(page, { expected: [mixed.sha256, '本机用户数据保留'] })
+  await panel.getByText('当前目标未安装目录包。').waitFor()
+  const after = registry(host)
+  assert(!after.packages?.[mixed.manifest.id])
+  assert(!after.installed[ts.manifest.id] && !after.installed[rust.manifest.id])
+  assert.deepEqual(after.bindings.filter(b => b.plugin === 'telemetry'), shared)
+  assert(!after.disabled.includes('telemetry'))
+  assert.equal(readFileSync(retained, 'utf8'), 'synthetic')
+}

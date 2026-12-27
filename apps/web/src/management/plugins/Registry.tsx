@@ -9,6 +9,13 @@ const visibility: Record<string, string> = { public: '公开', local: '仅本机
 const effect: Record<string, string> = { read: '读取', write: '写入', refresh: '刷新' }
 const scopes = { target: '应用与实例', application: '应用', global: '全局' }
 
+function origin(item: Plugin) {
+  if (item.execution === 'builtin') return '静态内置'
+  if (item.execution === 'cordis') return 'Cordis · Node.js'
+  if (item.builtin) return item.execution === 'process_v1' ? '随附程序 · v1' : '随附'
+  return '外部 v1'
+}
+
 function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory['bindings'] }) {
   const { preview, allowed } = useControl()
   const target = { id: item.id }
@@ -19,9 +26,10 @@ function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory[
     <article className="pm-item" aria-label={'插件 ' + item.id}>
       <div className="pm-row">
         <strong>{item.id} · {item.version}</strong>
-        <small>{item.builtin ? '随附' : '外部 v1'} · {item.status === 'failed' ? '不可用' : item.enabled ? '已启用' : '已停用'}</small>
+        <small>{origin(item)} · {item.status === 'failed' ? '不可用' : item.enabled ? '已启用' : '已停用'}</small>
       </div>
       <span>{item.name}</span>
+      {item.package && <small>目录包 {item.package} · 可单独启停。更新、回退和卸载请在「目录包」中操作。</small>}
       {item.sha256 && <code>SHA-256 {item.sha256}</code>}
       <small>应用 {names(item.apps, '不限')} · 实例 {names(item.instances, '不限')}</small>
       <small>声明权限 {names(item.permissions)}</small>
@@ -32,6 +40,7 @@ function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory[
           <span>{cap.id} · v{cap.version}</span>
           <small>{visibility[cap.visibility] ?? cap.visibility} · {effect[cap.effect] ?? cap.effect}
             {' · '}{scopes[cap.scope]} · {cap.bindable ? '可绑定' : '不可直接绑定'}</small>
+          {!!cap.inject?.length && <small>必需服务 {names(cap.inject)}</small>}
         </div>)}
       </details>}
       <small>绑定 {active.length ? active.map(row =>
@@ -48,13 +57,13 @@ function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory[
           </div>
         )
       })}
-      {item.previous && <small>可回退至 {item.previous.version} · {item.previous.sha256}</small>}
+      {!item.package && item.previous && <small>可回退至 {item.previous.version} · {item.previous.sha256}</small>}
       <div className="pm-row">
         <button className="btn small" disabled={!allowed(toggle) || (!item.enabled && item.status === 'failed')}
           onClick={() => void preview(toggle, target)}>{item.enabled ? '停用插件' : '启用插件'}</button>
-        {item.previous && <button className="btn small" disabled={!allowed('plugins.rollback')}
+        {!item.package && item.previous && <button className="btn small" disabled={!allowed('plugins.rollback')}
           onClick={() => void preview('plugins.rollback', target)}>回退插件</button>}
-        {!item.builtin && <button className="btn small" disabled={!allowed('plugins.uninstall') || !!active.length || item.enabled}
+        {!item.builtin && !item.package && <button className="btn small" disabled={!allowed('plugins.uninstall') || !!active.length || item.enabled}
           onClick={() => void preview('plugins.uninstall', target)}>卸载插件</button>}
       </div>
     </article>

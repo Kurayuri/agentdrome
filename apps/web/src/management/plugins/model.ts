@@ -9,6 +9,7 @@ export interface Capability {
   visibility: string
   scope: 'target' | 'application' | 'global'
   bindable: boolean
+  inject?: string[]
 }
 
 export interface Plugin {
@@ -16,6 +17,9 @@ export interface Plugin {
   name: string
   version: string
   builtin: boolean
+  package?: string | null
+  source?: string
+  execution?: string
   enabled: boolean
   status: string
   sha256: string | null
@@ -45,7 +49,7 @@ interface Changes {
 export interface PendingFile {
   id: string
   expires_at: number
-  source: { kind: 'upload' | 'catalog'; source?: string }
+  source: { kind: 'upload' | 'catalog' | 'package'; source?: string }
   sha256: string
   size: number
   offset: number

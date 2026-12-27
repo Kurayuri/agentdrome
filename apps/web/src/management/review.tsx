@@ -5,8 +5,10 @@ import { record, type Fields } from '../contracts'
 import { useIdentity } from '../identity/Identity'
 import { Modal, Notice, Pending, time, translate } from '../ui'
 import { useControl, type Action, type Operation } from './control'
+import { packageChange, validPlan } from './plugins/packages-model'
 
 const LedgerReview = lazy(() => import('./ledger/LedgerReview').then(({ LedgerReview }) => ({ default: LedgerReview })))
+const PackageReview = lazy(() => import('./plugins/packages-review').then(({ PackageReview }) => ({ default: PackageReview })))
 
 interface Receipt {
   operation: Operation
@@ -138,7 +140,9 @@ export function Review({ draft, close }: {
   const [expired, setExpired] = useState(false)
   const active = useRef(false)
   const { operation, ticket, action } = draft
-  const blocked = draft.review.safe === false
+  const bundle = packageChange(action.id)
+  const plan = bundle && validPlan(draft.review, node.id, action.id) ? draft.review : undefined
+  const blocked = draft.review.safe === false || (bundle && !plan)
   const verify = !blocked && action.risk === 'privileged' && !identity.verified
   useEffect(() => {
     const timer = window.setTimeout(() => setExpired(true),
@@ -190,6 +194,7 @@ export function Review({ draft, close }: {
           </div>
           <div className="management-changes">
             {action.id.startsWith('ledger.') ? <LedgerReview id={action.id} review={draft.review} /> :
+              bundle ? plan ? <PackageReview report={plan} /> : <Notice>目录包预演不完整或目标不符。</Notice> :
               <Details value={draft.review} />}
           </div>
           {blocked && <Notice>目标检查未通过，无法执行。请查看差异并取消本次预演。</Notice>}
