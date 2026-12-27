@@ -70,6 +70,8 @@ cargo fetch --locked
 | 估价、离线目录、展示与计价隔离、旧快照和合并恢复 | `pricing.py`、`pricing_transfer.py`、`analysis.py`、`identity_import.py`、`ledger_backup.py` |
 | 用户服务、授权浏览器、离线总览、任务退避、投递和展示 | `local.py`、`local_fleet.py`、`collection_jobs.py`、`schedule_isolation.py`、`local_delivery.py`、`local_views.py` |
 | Linux [桌面摘要](desktop.md)、托盘、通知、服务断开重连和 CLI 对账 | `desktop.py`，图形用例需 GTK 3、Xvfb、xauth 和私有 D-Bus |
+| Windows、macOS 独立小窗、专用授权和压缩包 | `desktop_remote.py` 在原生 CI 使用隔离回环端口，无需 WSL。真实桌面外观另验 |
+| 摘要桥、本机与中心汇总、撤销、身份变化及切换连接 | `desktop_bridge.py` 启动临时中心和节点，图形回归需 Tk 和 Xvfb |
 | Windows 任务栏读取指定 WSL 节点的摘要，检查超时、过期、跨日清空和退出 | `taskbar.py`，模拟 WSL 传输并启动临时 Linux 节点，图形回归需 Tk 和 Xvfb。Windows 实机另行验收 |
 | 受管配置、分配撤权、登录、版本校验和配置对齐 | `provider_tools.py`、`managed_instances.py`、`assignment_topology.py`、`login_verification.py`、`local_native.py`、`local_alignment.py` |
 | 原生账号、协议与程序的适配范围，第三种应用的隔离登录、身份核实及供应商激活 | `native_catalog.py`、`native_example.py`。默认构建检查拒绝未登记的应用，另运行 `./scripts/check-native-example --offline` 验证显式开启的独立构建 |

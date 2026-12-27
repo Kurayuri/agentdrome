@@ -7,7 +7,7 @@ import tempfile
 from zipfile import ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
-FILES = ("agentdrome_taskbar.py", "desktop_api.py", "desktop_connect.py", "desktop_labels.py",
+FILES = ("agentdrome_taskbar.py", "desktop_api.py", "desktop_connect.py", "desktop_labels.py", "desktop_look.py",
          "desktop_model.py", "desktop_remote.py", "desktop_wire.py", "desktop_wsl.py")
 GUIDE = """# Agentdrome 桌面摘要
 

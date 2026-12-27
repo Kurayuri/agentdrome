@@ -33,7 +33,7 @@ and confirm the preview. For scheduled collection, open **本机设置**. Local 
 | Review a workspace change | [Project profiles](plugins/projects/README.md), [MCP](plugins/mcp/README.md), [skills and prompts](plugins/resources/README.md) |
 | Read or move Codex conversations | [Local reader](plugins/reader/README.md) and [offline migration](plugins/session-migration/README.md). Protect exports and restored copies as plaintext. |
 | Compare policies using synthetic input | [Offline simulation](plugins/routing/SIMULATION.md) |
-| Monitor a Linux node | [Desktop summary, tray, notifications and Windows taskbar window for WSL](docs/framework/desktop.md) |
+| Check a node or hub | [Windows and macOS summary window, Linux tray and notifications](docs/framework/desktop.md) |
 | Check a prospective Windows or macOS installation | [Read-only platform diagnostics and build coverage](docs/framework/platforms.md) |
 | Review a new native client | [Native adapters and isolated example](docs/framework/native-adapters.md) |
 | Develop an independent plugin | [Rust and Python examples](examples/minimal/README.md) and [local catalog](docs/framework/plugins.md) |
