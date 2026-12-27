@@ -189,6 +189,14 @@ class NativeNode(unittest.TestCase):
         # Check both discovery and enforcement on a paired node with no client selected.
         expected = {"runtime.status", "account.status", "account.login", "account.verify", "quota.collect"}
         local = {p["manifest"]["id"]: p for p in worker.json("plugin", "list")}
+        for plugin in ("routing-fixed", "kicker", "lmfpd"):
+            row = local[plugin]
+            self.assertEqual((row["source"], row["execution"], row["status"]),
+                             ("distribution", "builtin", "ready"))
+            self.assertFalse(BIN.with_name("agentdrome-" + plugin + BIN.suffix).exists())
+        for plugin in ("routing-ordered", "routing-weighted"):
+            self.assertNotIn(plugin, local)
+            self.assertTrue(BIN.with_name("agentdrome-" + plugin + BIN.suffix).is_file())
         snapshot = hub.json("--node", worker.id, "capabilities")
         remote = {p["manifest"]["id"]: p["manifest"]["capabilities"] for p in snapshot["plugins"]}
         self.assertEqual(snapshot["node"]["id"], worker.id)

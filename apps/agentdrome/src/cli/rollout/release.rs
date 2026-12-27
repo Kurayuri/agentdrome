@@ -1,11 +1,14 @@
 //! Verify a complete offline distribution, without invoking anything in it.
+mod builtins;
+#[cfg(test)]
+mod fixture;
 mod runtime;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Read,
     os::unix::fs::MetadataExt,
@@ -82,22 +85,40 @@ impl Release {
     }
 
     pub fn verify(&self) -> Result<()> {
+        self.verify_enabled(&BTreeSet::new())
+    }
+
+    pub(super) fn verify_enabled(&self, enabled: &BTreeSet<String>) -> Result<()> {
         let bytes = Self::manifest(&self.dir)?;
         ensure!(
             sha256(&bytes) == self.sha256,
             "SHA256SUMS does not match the trusted digest"
         );
-        let mut manifest = parse(std::str::from_utf8(&bytes)?)?;
+        let manifest = parse(std::str::from_utf8(&bytes)?)?;
         ensure!(
             !manifest.contains_key("runtime"),
             "expected a runtime directory"
         );
-        let resources = manifest
+        let resources: BTreeMap<_, _> = manifest
             .iter()
             .filter_map(|(name, hash)| name.strip_prefix("runtime/").map(|path| (path, *hash)))
             .collect();
-        verify_tree(&self.dir, &self.dir, &mut manifest, uid()?, 0)?;
-        ensure!(manifest.is_empty(), "missing distribution files");
+        let mut pending = manifest.clone();
+        let mut marker = None;
+        verify_tree(&self.dir, &self.dir, &mut pending, uid()?, 0, &mut marker)?;
+        ensure!(pending.is_empty(), "missing distribution files");
+        builtins::verify(
+            self.version.as_deref(),
+            &manifest,
+            marker.as_deref(),
+            enabled,
+        )?;
+        // Linked handlers were introduced after Cordis. A development
+        // version string (or an old journal) cannot make this a legacy tree.
+        ensure!(
+            marker.is_none() || !resources.is_empty(),
+            "release with linked builtins is missing the Cordis runtime"
+        );
         runtime::verify(&self.dir, self.version.as_deref(), resources)
     }
 }
@@ -142,6 +163,7 @@ fn verify_tree(
     entries: &mut BTreeMap<&str, &str>,
     owner: u32,
     depth: usize,
+    marker: &mut Option<Vec<u8>>,
 ) -> Result<()> {
     ensure!(depth < 64, "distribution directory is too deep");
     for entry in fs::read_dir(dir)? {
@@ -155,6 +177,7 @@ fn verify_tree(
         }
         let meta = path.symlink_metadata()?;
         if meta.is_dir() {
+            ensure!(name != builtins::FILE, "expected a builtin inventory file");
             if name == "runtime" || name.starts_with("runtime/") {
                 let prefix = format!("{name}/");
                 ensure!(
@@ -166,12 +189,26 @@ fn verify_tree(
                 (meta.uid() == owner || meta.uid() == 0) && meta.mode() & 0o022 == 0,
                 "unsafe distribution directory"
             );
-            verify_tree(base, &path, entries, owner, depth + 1)?;
+            verify_tree(base, &path, entries, owner, depth + 1, marker)?;
             continue;
         }
         ensure!(regular(&meta, owner), "unsafe distribution file");
         let expected = entries.remove(name).context("unlisted distribution file")?;
-        if depth == 0 && (name == "agentdrome" || name.starts_with("agentdrome-")) {
+        // Parse exactly the bytes covered by this file's digest. Never
+        // reopen a sidecar or treat it as an executable plugin.
+        let mut capture = if name == builtins::FILE {
+            ensure!(
+                meta.mode() & 0o111 == 0 && meta.len() <= builtins::LIMIT,
+                "unsafe or oversized builtin inventory"
+            );
+            Some(marker.insert(Vec::new()))
+        } else {
+            None
+        };
+        if capture.is_none()
+            && depth == 0
+            && (name == "agentdrome" || name.starts_with("agentdrome-"))
+        {
             rustix::fs::access(&path, rustix::fs::Access::EXEC_OK)
                 .context("host or plugin is not executable")?;
         }
@@ -191,6 +228,10 @@ fn verify_tree(
             }
             digest.update(&buffer[..n]);
             length += n as u64;
+            if let Some(content) = &mut capture {
+                ensure!(length <= builtins::LIMIT, "oversized builtin inventory");
+                content.extend_from_slice(&buffer[..n]);
+            }
         }
         let actual: String = digest
             .finish()
@@ -202,6 +243,8 @@ fn verify_tree(
         ensure!(
             meta.dev() == after.dev()
                 && meta.ino() == after.ino()
+                && meta.mode() == after.mode()
+                && regular(&after, owner)
                 && length == after.len()
                 && expected == actual,
             "distribution content changed or failed digest verification"

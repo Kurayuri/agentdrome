@@ -57,6 +57,7 @@ class NodeArchive(unittest.TestCase):
         return stage(folder, target, "1.0.0", self.binaries, self.web, script, self.notice, self.desktop)
 
     def test_recheck_node_scripts_web_and_digests(self):
+        self.binaries.update({"agentdrome-routing-ordered": self.bin, "agentdrome-routing-weighted": self.bin})
         for windows in (True, False):
             with self.subTest(windows=windows):
                 folder = self.folder(str(windows))
@@ -65,7 +66,10 @@ class NodeArchive(unittest.TestCase):
                 manifest = folder / "SHA256SUMS"
                 files = [row[66:] for row in manifest.read_text().splitlines()]
                 self.assertEqual(files, sorted(files))
-                self.assertEqual(len(files), len(self.modules) + (11 if windows else 9))
+                self.assertEqual(len(files), len(self.modules) + (13 if windows else 11))
+                for policy in ("ordered", "weighted"):
+                    self.assertIn(f"agentdrome-routing-{policy}" + (".exe" if windows else ""), files)
+                self.assertNotIn("agentdrome-builtins.json", files)
                 self.assertIn("apps/desktop/agentdrome-desktop", files)
                 self.assertIn("apps/desktop/desktop_api.py", files)
                 self.assertIn("apps/desktop/desktop_share.py", files)
@@ -159,6 +163,15 @@ class NodeArchive(unittest.TestCase):
         self.helper.unlink()
         with self.assertRaisesRegex(SystemExit, r"tasks\.ps1"):
             self.build(self.folder("missing"), True)
+
+    def test_refuse_standalone_copies_of_linked_handlers(self):
+        for windows in (True, False):
+            for name in ("agentdrome-kicker", "agentdrome-lmfpd", "agentdrome-routing-fixed"):
+                with self.subTest(windows=windows, name=name):
+                    self.binaries[name] = self.bin
+                    with self.assertRaisesRegex(SystemExit, f"linked builtin: {name}"):
+                        self.build(self.folder(f"{windows}-{name}"), windows)
+                    del self.binaries[name]
 
     def test_mutations_in_the_extracted_tree_prevent_publication(self):
         folder = self.folder("mutation")

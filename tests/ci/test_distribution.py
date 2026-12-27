@@ -91,12 +91,18 @@ print(json.dumps({"jsonrpc":"2.0","id":1,"result":RESULT}))
         other.touch()
         programs = {program.name: program, other.name: other}
         bind = API["bind"]
-        with patch.dict(bind.__globals__, bundled=lambda _: ["balance"]):
+        with patch.dict(bind.__globals__, bundled=lambda _: ["balance"], BUILTINS=()):
             (self.root / "agentdrome-distribution.json").write_text("old table")
             table, _ = bind(programs, "native", self.root)
             item = {"id": "balance", "sha256": hashlib.sha256(program.read_bytes()).hexdigest(),
                     "manifest": reply}
-            self.assertEqual(json.loads(table.read_bytes()), {"format": 1, "target": "native", "plugins": [item]})
+            self.assertEqual(json.loads(table.read_bytes()), {"format": 1, "target": "native", "plugins": [item], "builtins": []})
+            with patch.dict(bind.__globals__, BUILTINS=("missing",)):
+                with self.assertRaisesRegex(SystemExit, "Missing builtin"):
+                    bind(programs, "native", self.root)
+            with patch.dict(bind.__globals__, BUILTINS=("balance",)):
+                table, _ = bind(programs, "native", self.root)
+                self.assertEqual(json.loads(table.read_bytes())["builtins"], ["balance"])
             with self.assertRaisesRegex(SystemExit, "Missing native"):
                 bind({}, "native", self.root)
             for invalid in (dict(reply, id="other"), dict(reply, protocol=2)):

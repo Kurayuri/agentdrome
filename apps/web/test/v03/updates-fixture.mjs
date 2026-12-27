@@ -4,13 +4,13 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
-  chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  chmodSync, constants, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assets, buildCandidate, plugins, readVersion, root, source } from './updates-build.mjs'
-import { copyPlugins, copyProgram, digest, distribution } from './distribution-fixture.mjs'
+import { copyRelease, digest, distribution } from './distribution-fixture.mjs'
 import { button, loginAdmin } from './identity-fixture.mjs'
 import { management, review } from './pairing-fixture.mjs'
 
@@ -41,43 +41,41 @@ export async function buildReleases({ faults = false } = {}) {
   const next = newer(base)
   const inventory = distribution(source)
   assert(inventory.table.plugins.length >= 29, 'W15 requires the complete Linux distribution')
-  const nextBin = buildCandidate(next, inventory)
-  assert.equal(readVersion(nextBin), next)
+  const current = { binary: source, table: inventory.table }
+  const candidate = buildCandidate(next, inventory)
+  assert.equal(readVersion(candidate.binary), next)
   const folder = mkdtempSync(join(tmpdir(), 'agentdrome-releases-'))
   const close = () => rmSync(folder, { recursive: true, force: true })
   try {
     const builds = []
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const anchor = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')
-    function pack(id, bin, version, manager = 1) {
+    function pack(id, release, version, manager = 1) {
       const directory = join(folder, id)
+      copyRelease(release, plugins, directory)
       if (id === 'base') {
-        mkdirSync(directory, { mode: 0o700 })
-        copyPlugins(inventory.table, plugins, directory)
         // The development host still reports 0.2.1. Both signed variants
         // carry the actual locked runtime, unlike the archived 0.2.1.
         const runtime = join(directory, 'runtime/cordis')
         cpSync(join(dirname(source), 'runtime/cordis'), runtime, { recursive: true })
         execFileSync('python3', ['-B', join(root, 'scripts/cordis.py'), 'verify', '--output', runtime])
         cpSync(assets, join(directory, 'web'), { recursive: true })
-        // The developer's umask may be group-writable. Pack immutable inputs.
       } else {
-        cpSync(join(folder, 'base'), directory, { recursive: true, mode: constants.COPYFILE_FICLONE })
-        chmodSync(directory, 0o700)
-        rmSync(join(directory, 'SHA256SUMS'))
+        for (const name of ['runtime', 'web']) {
+          cpSync(join(folder, 'base', name), join(directory, name), { recursive: true, mode: constants.COPYFILE_FICLONE })
+        }
       }
-      copyProgram(bin, join(directory, 'agentdrome'))
       writeFileSync(join(directory, 'fixture-release'), id + '\n', { mode: 0o600 })
       const sums = listing(directory).join('')
       writeFileSync(join(directory, 'SHA256SUMS'), sums, { mode: 0o600 })
       builds.push({ id, version, platform: 'linux-x86_64', manager, data: 1, sha256: sha(sums) })
     }
-    pack('base', source, base)
-    pack('next', nextBin, next)
+    pack('base', current, base)
+    pack('next', candidate, next)
     if (faults) {
       // A fully signed package whose real executable reports the wrong version.
-      pack('wrong', source, newer(next))
-      pack('future', nextBin, newer(newer(next)), 2)
+      pack('wrong', current, newer(next))
+      pack('future', candidate, newer(newer(next)), 2)
     }
     const index = Buffer.from(JSON.stringify({ format: 1, releases: builds }))
     const signature = sign(null, index, privateKey)

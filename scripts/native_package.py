@@ -176,6 +176,8 @@ def stage(folder, target, version, binaries, web, script, notice, desktop):
     for name, path in binaries.items():
         if not re.fullmatch(r"agentdrome(?:-[a-z0-9-]+)?", name):
             raise SystemExit(f"Unexpected native program name: {name}")
+        if name.removeprefix("agentdrome-") in FRAMEWORK["DISTRIBUTION"]["BUILTINS"]:
+            raise SystemExit(f"Unexpected standalone binary for linked builtin: {name}")
         shutil.copyfile(source_file(path), folder / (name + suffix))
         (folder / (name + suffix)).chmod(0o755)
     if not (folder / executable).is_file():

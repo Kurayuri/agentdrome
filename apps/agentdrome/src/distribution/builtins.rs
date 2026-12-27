@@ -4,6 +4,8 @@ use agentdrome_contracts::{Fault, Manifest};
 use agentdrome_core::{BuiltinHandler, Bundled};
 use anyhow::{Result, ensure};
 
+pub(super) const IDS: &[&str] = &["kicker", "lmfpd", "routing-fixed"];
+
 fn refused(error: anyhow::Error) -> Fault {
     // Match the SDK: only the reviewed outer message is operator-visible.
     let text: String = error
@@ -47,7 +49,7 @@ mod tests {
 
     #[test]
     fn only_reviewed_implementations_and_exact_declarations_can_register() {
-        for id in ["routing-fixed", "kicker", "lmfpd"] {
+        for &id in IDS {
             let (mut manifest, _) = linked(id).unwrap();
             assert_eq!(manifest.id, id);
             assert!(register(&manifest).unwrap().is_some());

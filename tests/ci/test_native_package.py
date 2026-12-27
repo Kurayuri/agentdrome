@@ -53,13 +53,20 @@ class NativePackage(unittest.TestCase):
             ("plugins/antigravity", "agentdrome-antigravity"),
             ("plugins/antigravity", "agentdrome-agy-managed"),
             ("plugins/analysis", "agentdrome-analysis"),
+            ("plugins/routing", "agentdrome-routing-fixed"),
+            ("plugins/routing", "agentdrome-routing-ordered"),
+            ("plugins/routing", "agentdrome-routing-weighted"),
+            ("plugins/checks", "agentdrome-kicker"),
+            ("plugins/checks", "agentdrome-lmfpd"),
             ("examples/minimal/rust", "agentdrome-example-rust"),
         ):
             project["packages"].append({"id": name, "manifest_path": str(ROOT / folder / "Cargo.toml"),
                                         "targets": [{"name": name, "kind": ["bin"]}]})
         wanted, shipped, flags = API["release_selection"](project, host, node=True)
-        self.assertEqual(len(wanted), 11)
+        self.assertEqual(len(wanted), 16)
+        self.assertTrue({"agentdrome-kicker", "agentdrome-lmfpd", "agentdrome-routing-fixed"} <= wanted.keys())
         self.assertEqual(shipped, {"agentdrome", "agentdrome-usage", "agentdrome-usage-rescan",
+                                   "agentdrome-routing-ordered", "agentdrome-routing-weighted",
                                    "agentdrome-analysis", "agentdrome-codex", "agentdrome-antigravity"})
         self.assertEqual(flags, ["--workspace", "--bins"])
         wanted, shipped, flags = API["release_selection"](project, host, node=False)

@@ -14,6 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = ROOT / "apps/agentdrome/bundled.txt"
 MAX_FRAME = 8 * 1024 * 1024
+BUILTINS = ("kicker", "lmfpd", "routing-fixed")
 
 
 def bundled(target_os):
@@ -119,7 +120,9 @@ def bind(programs, target, folder):
         if not path or path.parent != folder:
             raise SystemExit(f"Missing native default program {name} in {folder}")
         items.append({"id": name, "sha256": digest(path), "manifest": manifest(path, name)})
-    data = {"format": 1, "target": target, "plugins": items}
+    if not set(BUILTINS) <= {item["id"] for item in items}:
+        raise SystemExit("Missing builtin declarations in the distribution")
+    data = {"format": 1, "target": target, "plugins": items, "builtins": list(BUILTINS)}
     raw = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
     path = folder / "agentdrome-distribution.json"
     encoded = (raw + "\n").encode()

@@ -2,6 +2,7 @@
 """Build, verify and assemble the Agentdrome distribution. Python 3.10+, stdlib only."""
 import argparse
 import gzip
+import json
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ PY = [sys.executable, "-B"]
 DISTRIBUTION = runpy.run_path(str(ROOT / "scripts/distribution.py"))
 CORDIS = runpy.run_path(str(ROOT / "scripts/cordis.py"))
 digest = DISTRIBUTION["digest"]
+LINKED = DISTRIBUTION["BUILTINS"]
 # ADR 0005. This is the complete set of product libraries reviewed for
 # direct linkage, including their permitted production dependencies.
 PURE_DEPS = {"agentdrome-plugin-sdk", "agentdrome-metrics", "anyhow", "serde", "serde_json"}
@@ -111,20 +113,22 @@ def cordis_tests(binary, *, packaged, require_node):
             "--lib", "cordis::", "--", "--include-ignored")
 
 
-def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=False, require_node=False):
+def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=False, require_node=False,
+                references=None):
     if sys.platform != "linux":
         raise SystemExit("The native integration suite currently targets Linux")
     # Packaging tests both explicit Node 24 detection and an empty PATH in
     # the extracted release. Development checks may omit the positive probe.
     cordis_tests(binary, packaged=packaged, require_node=require_node)
+    fixtures = {"AGENTDROME_TEST_EXAMPLES": str(examples),
+                "AGENTDROME_TEST_PROGRAMS": str(references or binary.parent)}
     for test in sorted((ROOT / "tests/framework").glob("*.py")):
         if test.name != "support.py":
-            run(*PY, test, "--bin", binary, "-v", AGENTDROME_TEST_EXAMPLES=str(examples))
+            run(*PY, test, "--bin", binary, "-v", **fixtures)
     for name in (
             "process_v1.py", "source.py", "scope.py", "inject.py", "context.py",
             "lifecycle.py", "dependencies.py", "rust_sdk.py", "fixed.py", "checks.py"):
-        run(*PY, ROOT / "tests/framework/v03" / name, "--bin", binary, "-v",
-            AGENTDROME_TEST_EXAMPLES=str(examples))
+        run(*PY, ROOT / "tests/framework/v03" / name, "--bin", binary, "-v", **fixtures)
     run(*PY, "plugins/sync/tests/isolated.py", "-v", AGENTDROME_PLUGIN_DIR=str(binary.parent))
     run(*PY, examples / "alternate-telemetry/test_roundtrip.py", "-v",
         TELEMETRY_BIN=str(binary.with_name("agentdrome-telemetry")))
@@ -301,11 +305,14 @@ def source(project):
 
 
 def bundle_programs(packages, programs, folder):
+    linked = {"agentdrome-" + plugin for plugin in LINKED}
     for package in packages:
         path = Path(package["manifest_path"]).relative_to(ROOT)
         # Keep sample executables outside the directory of bundled plugins.
         destination = folder / "examples" / path.parts[1] if path.parts[0] == "examples" else folder
         for tool in package["targets"]:
+            if tool["name"] in linked:
+                continue
             if "bin" in tool["kind"] and not tool.get("required-features"):
                 destination.mkdir(exist_ok=True, parents=True)
                 shutil.copy2(programs[tool["name"]], destination)
@@ -327,6 +334,11 @@ def assemble(tmp, name, packages, programs):
     folder = tmp / name
     folder.mkdir()
     bundle_programs(packages, programs, folder)
+    # Bind the linked set to the exact host bytes, inside the signed root
+    # inventory. This file is only for offline rollout preflight.
+    marker = {"format": 1, "host_sha256": digest(folder / "agentdrome"), "plugins": list(LINKED)}
+    (folder / "agentdrome-builtins.json").write_text(
+        json.dumps(marker, separators=(",", ":"), sort_keys=True) + "\n")
     runtime = programs["agentdrome"].parent / "runtime/cordis"
     CORDIS["verify"](runtime)
     shutil.copytree(runtime, folder / "runtime/cordis", symlinks=True)
@@ -358,7 +370,8 @@ def package(project, browser):
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         tar, release = assemble(Path(temporary), name, packages, programs)
-        integration(release / "agentdrome", release / "web", browser, release / "examples", packaged=True)
+        integration(release / "agentdrome", release / "web", browser, release / "examples",
+                    packaged=True, references=programs["agentdrome"].parent)
         finish(tar, output)
 
 

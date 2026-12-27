@@ -18,6 +18,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+DISTRIBUTION = runpy.run_path(str(ROOT / "scripts/distribution.py"))
 DEFAULT = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 TARGETS = (*DEFAULT, "x86_64-pc-windows-gnu", "aarch64-pc-windows-msvc", "x86_64-apple-darwin")
 # These tools must fail before the plugin SDK accepts a manifest request.
@@ -166,6 +167,10 @@ def release_selection(project, host, node):
             if name in wanted:
                 raise SystemExit(f"Duplicate binary name {name}")
             wanted[name] = package["id"]
+            # Build and inspect the v1 references. The host ships the
+            # handlers, while optional policies remain installable files.
+            if name.removeprefix("agentdrome-") in DISTRIBUTION["BUILTINS"]:
+                continue
             if path.parts[0] != "plugins" or path.parts[1] in LINUX_ONLY:
                 continue
             if path.parts[1] in ("codex", "antigravity") and name != "agentdrome-" + path.parts[1]:
@@ -238,9 +243,8 @@ def release_build(target, *, node):
     if node:
         # Native packaging binds the portable program subset. The full smoke
         # suite also exercises Linux-only stubs, which never enter the table.
-        native = runpy.run_path(str(ROOT / "scripts/distribution.py"))
-        binaries = native["build"](project, ["--target", target, "--release", "--offline"],
-                                   env=env, target=target, verify=verify_binary)
+        binaries = DISTRIBUTION["build"](project, ["--target", target, "--release", "--offline"],
+                                         env=env, target=target, verify=verify_binary)
         if binaries.keys() != wanted.keys():
             raise SystemExit(f"{target}: release programs do not match the selected targets")
         print(f"{target}: {len(binaries)} executables checked, shipping {len(include)}", flush=True)

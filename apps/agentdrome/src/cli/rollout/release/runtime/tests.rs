@@ -1,41 +1,9 @@
-use super::super::{Release, sha256};
+use super::super::{
+    fixture::{release, write, write_runtime},
+    sha256,
+};
 use anyhow::Result;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
-
-fn write(root: &Path, name: &str, content: &[u8]) -> Result<()> {
-    let file = root.join(name);
-    for ancestor in file.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
-        fs::create_dir_all(ancestor)?;
-        fs::set_permissions(ancestor, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::write(&file, content)?;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
-fn inventory(root: &Path, dir: &Path) -> Result<String> {
-    let mut rows = String::new();
-    for item in fs::read_dir(dir)? {
-        let path = item?.path();
-        let name = path.strip_prefix(root)?.to_str().unwrap();
-        if path.is_dir() {
-            rows.push_str(&inventory(root, &path)?);
-        } else if name != "SHA256SUMS" {
-            rows.push_str(&format!("{}  {name}\n", sha256(fs::read(&path)?)));
-        }
-    }
-    Ok(rows)
-}
-
-fn release(root: &Path, version: Option<&str>) -> Result<Release> {
-    let list = inventory(root, root)?;
-    write(root, "SHA256SUMS", list.as_bytes())?;
-    Ok(Release {
-        dir: root.to_owned(),
-        sha256: sha256(&list),
-        version: version.map(String::from),
-    })
-}
+use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]
 fn only_legacy_layouts_may_omit_runtime_and_no_partial_tree_is_legacy() -> Result<()> {
@@ -50,18 +18,21 @@ fn only_legacy_layouts_may_omit_runtime_and_no_partial_tree_is_legacy() -> Resul
     let runtime = root.join("runtime/cordis");
     write(root, "runtime/cordis/bootstrap.mjs", b"entry")?;
     assert!(release(root, Some("0.2.1"))?.verify().is_err());
-    for name in [
-        "package.json",
-        "package-lock.json",
-        "NOTICES.md",
-        "node_modules/@deepseek-ai/cordis/package.json",
-        "node_modules/@deepseek-ai/cordis/LICENSE",
-    ] {
-        write(&runtime, name, name.as_bytes())?;
+    let inner = write_runtime(root)?;
+    for version in ["0.2.1", "0.2.2"] {
+        release(root, Some(version))?.verify()?;
     }
-    let inner = inventory(&runtime, &runtime)?;
-    write(&runtime, "SHA256SUMS", inner.as_bytes())?;
-    for version in ["0.2.1", "0.2.2", "0.3.0"] {
+    // A complete runtime alone does not qualify a 0.3 distribution. Include
+    // the linked inventory so the failures below still test Cordis itself.
+    assert!(release(root, Some("0.3.0"))?.verify().is_err());
+    let linked = root.join("agentdrome-builtins.json");
+    let marker = serde_json::json!({
+        "format": 1, "host_sha256": sha256(b"\x7fELF"),
+        "plugins": ["kicker", "lmfpd", "routing-fixed"],
+    });
+    fs::write(&linked, serde_json::to_vec(&marker)?)?;
+    fs::set_permissions(linked, fs::Permissions::from_mode(0o600))?;
+    for version in ["0.2.1", "0.2.2", "0.3.0", "0.3.1-pre", "1.0.0"] {
         release(root, Some(version))?.verify()?;
     }
 

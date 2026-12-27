@@ -14,8 +14,12 @@ export const plugins = resolve(process.env.AGENTDROME_TEST_PLUGINS || dirname(so
 export function buildCandidate(version, inventory) {
   if (process.env.AGENTDROME_TEST_NEXT_BIN) {
     const binary = resolve(process.env.AGENTDROME_TEST_NEXT_BIN)
-    assert.deepEqual(distribution(binary).table, inventory.table, 'Both W15 versions must use the same programs')
-    return binary
+    const { table } = distribution(binary)
+    // The two hosts may link different handlers during migration. Every v1
+    // reference must still have the same declaration, target and digest.
+    const programs = ({ format, target, plugins }) => ({ format, target, plugins })
+    assert.deepEqual(programs(table), programs(inventory.table), 'Both W15 versions must use the same programs')
+    return { binary, table }
   }
   const target = join(root, 'target')
   const draft = mkdtempSync(join(target, 'v03-update-build-'))
@@ -33,11 +37,16 @@ export function buildCandidate(version, inventory) {
     const lock = join(draft, 'Cargo.lock')
     writeFileSync(lock, readFileSync(lock, 'utf8')
       .replace(/name = "agentdrome"\nversion = "[^"]+"/, 'name = "' + name + '"\nversion = "' + version + '"'))
+    // Pin the exact reviewed bytes for the duration of the isolated build.
+    const index = join(draft, 'agentdrome-distribution.json')
+    const bytes = readFileSync(inventory.path)
+    assert.deepEqual(JSON.parse(bytes.toString('utf8')), inventory.table, 'Build inventory changed')
+    writeFileSync(index, bytes, { flag: 'wx', mode: 0o600 })
     execFileSync('cargo', ['build', '--locked', '--offline', '-p', name, '--target-dir', target], {
       cwd: draft, stdio: ['ignore', 'ignore', 'inherit'],
-      env: { ...process.env, AGENTDROME_DISTRIBUTION: inventory.path },
+      env: { ...process.env, AGENTDROME_DISTRIBUTION: index },
     })
-    return join(target, 'debug', name)
+    return { binary: join(target, 'debug', name), table: inventory.table }
   } finally {
     rmSync(draft, { force: true, recursive: true })
   }

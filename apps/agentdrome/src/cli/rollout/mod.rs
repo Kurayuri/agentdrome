@@ -349,11 +349,6 @@ impl Rollout {
         if manager.pid.is_some() {
             let actual = unit::inspect(&unit, home, &plan.node_id, manager).await?;
             if matches!(self, Self::Switch { .. }) {
-                ensure!(
-                    actual.enabled.iter().all(|id| valid_id(id)
-                        && plan.new.dir.join(format!("agentdrome-{id}")).is_file()),
-                    "target distribution is missing an enabled bundled plugin"
-                );
                 if actual.version.is_none() {
                     let target = plan
                         .new
@@ -386,6 +381,15 @@ impl Rollout {
                 }
             }
         }
+        // Preview cannot ask the running host for its version or plugin set.
+        // Check the original package as a rollback target now that both are
+        // known. On resume/rollback retain the original inventory, never the
+        // possibly larger set enabled during an intervening upgrade.
+        let required = journal.plan.source_builtins()?;
+        if matches!(self, Self::Switch { .. }) {
+            journal.plan.old.verify_enabled(required)?;
+        }
+        journal.plan.target(action).verify_enabled(required)?;
         // Authentication and the user's explicit approval must precede even
         // creating the private journal. Check again after serializing writers.
         let _guard = journal::lock(&unit)?;

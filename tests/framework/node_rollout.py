@@ -13,10 +13,13 @@ import tempfile
 import threading
 import unittest
 
-from support import BIN, Host, port, until
-from v03.source import copy_program, copy_release, linked_plugins, manifest, marked_program, process_program
+from support import BIN, ROOT, Host, port, until
+from v03.source import (
+    copy_program, copy_release, digest, linked_plugins, manifest, marked_program, process_program,
+)
 
 
+BUILTINS = "agentdrome-builtins.json"
 SYSTEMCTL = """#!/usr/bin/python3
 import json, os, socket, sys
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -108,17 +111,16 @@ class Manager:
 def packages(root, plugins):
     old = root / "old release %h"
     new = root / "new release %h"
+    linked = linked_plugins(plugins)
     # Each release must own independent copies of the host and its exact
     # programs. Damaging a candidate must never modify the previous package.
     for folder, title in ((old, "old"), (new, "new")):
         (folder / "web").mkdir(parents=True)
         (folder / "web/index.html").write_text(title)
         copy_release(folder, plugins)
-        # This distribution still ships the legacy executables needed by
-        # managers that preflight each enabled plugin by its program name.
-        for linked in linked_plugins(plugins):
-            program = "agentdrome-" + linked
-            copy_program(BIN.with_name(program), folder / program)
+        if linked:
+            table = {"format": 1, "host_sha256": digest(folder / "agentdrome"), "plugins": linked}
+            (folder / BUILTINS).write_text(json.dumps(table) + "\n", encoding="utf-8")
         # Both installations use the current build even while it shares
         # 0.2.1's version string. Legacy packages are tested separately.
         shutil.copytree(BIN.parent / "runtime/cordis", folder / "runtime/cordis")
@@ -197,6 +199,41 @@ class LegacyService(ManagedNode):
 
 
 class NodeRollout(ManagedNode):
+    def test_linked_inventory_is_checked_before_stopping_even_with_new_outer_digest(self):
+        h = self.host
+        path = self.new / BUILTINS
+        linked = linked_plugins(h.json("plugin", "list"))
+        if not linked:
+            self.assertFalse(path.exists())
+            # Without linked evidence, even a future builtin ID needs its
+            # original program. A fresh package checksum cannot waive it.
+            (self.new / "agentdrome-kicker").unlink()
+            missing = (*self.switch[:-3], manifest(self.new), *self.switch[-2:])
+            h.run(*missing, "--apply", "--expect", self.preview(*missing), fail=True)
+            self.assertNotIn("stop", self.manager.calls)
+            self.assertFalse(self.record.exists())
+            return
+        table = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(table["plugins"], linked)
+        self.assertEqual(table["host_sha256"], digest(self.new / "agentdrome"))
+        for name in linked:
+            self.assertFalse((self.new / ("agentdrome-" + name)).exists())
+
+        def switch():
+            return (*self.switch[:-3], manifest(self.new), "--version", "0.3.0")
+
+        self.preview(*switch())
+        for change in ({"host_sha256": "0" * 64}, {"plugins": [*linked[:-1], "unknown"]}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**table, **change}), encoding="utf-8")
+                h.run(*switch(), fail=True)
+        path.unlink()
+        h.run(*switch(), fail=True)
+        self.assertNotIn("stop", self.manager.calls)
+        self.assertFalse(self.record.exists())
+        self.assertTrue(self.manager.enabled)
+        self.assertEqual(self.unit_text, self.unit.read_text())
+
     def test_runtime_inventory_checked_before_stopping_even_with_new_outer_digest(self):
         h = self.host
         runtime = self.new / "runtime/cordis"
@@ -221,7 +258,31 @@ class NodeRollout(ManagedNode):
         h.run(*switch(self.version), fail=True)
         (self.new / "runtime").rename(h.root / "runtime")
         h.run(*switch("0.2.2"), fail=True)
-        # A complete pre-Cordis layout remains a valid legacy preview.
+        # A development version cannot override positive evidence that
+        # this package was built after Cordis.
+        current = h.json("plugin", "list")
+        linked = linked_plugins(current)
+        if linked:
+            result = h.run(*switch("0.2.1"), fail=True)
+            self.assertIn("missing the Cordis runtime", result.stderr)
+            (self.new / BUILTINS).unlink()
+        # Recreate the complete pre-Cordis layout. When R01 is supplied,
+        # verify and use the original host and all its default executables.
+        if frozen := os.environ.get("AGENTDROME_BASELINE_DIR"):
+            inventory = json.loads((ROOT / "docs/v0.3/baseline-inventory.json").read_text())
+            names = ["agentdrome-" + p["manifest"]["id"] for p in current if p["builtin"]]
+            for name in ["agentdrome", *names]:
+                file = self.new / name
+                file.unlink(missing_ok=True)
+                copy_program(Path(frozen) / file.name, file)
+                self.assertEqual(digest(file), inventory["programs"][file.name]["sha256"])
+        else:
+            programs = Path(os.environ.get("AGENTDROME_TEST_PROGRAMS", BIN.parent))
+            for name in linked:
+                program = "agentdrome-" + name
+                copy_program(programs / program, self.new / program)
+        self.assertFalse((self.new / BUILTINS).exists())
+        self.assertFalse((self.new / "runtime").exists())
         self.preview(*switch("0.2.1"))
         self.assertNotIn("stop", self.manager.calls)
         self.assertFalse(self.record.exists())
@@ -365,16 +426,24 @@ class NodeRollout(ManagedNode):
         self.assertIsNone(self.manager.service)
 
     def test_health_rejects_lost_plugin_even_when_the_program_exists(self):
+        self.assertTrue((self.new / ("agentdrome-" + self.enabled)).is_file())
+        self.check_lost_plugin(self.enabled)
+
+    def test_health_rejects_a_lost_checker_in_either_package_layout(self):
+        linked = linked_plugins(self.host.json("plugin", "list"))
+        self.assertEqual((self.new / BUILTINS).is_file(), "kicker" in linked)
+        self.check_lost_plugin("kicker")
+
+    def check_lost_plugin(self, name):
         h = self.host
         self.apply(*self.switch)
-        self.assertTrue((self.new / ("agentdrome-" + self.enabled)).is_file())
 
         def change_registry_at_startup():
             # Only this disposable host: model a candidate that drops an
             # existing registration during startup despite a complete package.
             with sqlite3.connect(h.home / "host.sqlite3") as db:
                 state = json.loads(db.execute("SELECT v FROM kv WHERE k='registry'").fetchone()[0])
-                state["disabled"].append(self.enabled)
+                state["disabled"].append(name)
                 db.execute("UPDATE kv SET v=? WHERE k='registry'", (json.dumps(state),))
 
         self.manager.before_start = change_registry_at_startup

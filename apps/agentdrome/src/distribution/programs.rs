@@ -16,6 +16,7 @@ struct Table {
     format: u32,
     target: String,
     plugins: Vec<Entry>,
+    builtins: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +55,14 @@ fn decode(bytes: &[u8], dir: &Path) -> Result<Vec<Bundled>> {
         "Missing built-in program inventory. Build the complete host with ./scripts/framework build"
     );
     let table: Table = serde_json::from_slice(bytes).context("Invalid linked program inventory")?;
+    ensure!(
+        table.builtins == super::builtins::IDS
+            && table
+                .builtins
+                .iter()
+                .all(|id| BUNDLED.contains(&id.as_str())),
+        "Incorrect linked builtin set"
+    );
     table.resolve(dir, BUNDLED)
 }
 
@@ -89,6 +98,7 @@ mod tests {
         Table {
             format: 1,
             target: TARGET.into(),
+            builtins: Vec::new(),
             plugins: vec![Entry {
                 id: "example".to_owned(),
                 sha256: "ab".repeat(32),

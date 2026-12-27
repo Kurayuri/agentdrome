@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, closeSync, constants, copyFileSync, lstatSync, openSync, readFileSync, readSync,
+  chmodSync, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+
+const builtins = ['kicker', 'lmfpd', 'routing-fixed']
 
 export function distribution(binary) {
   const path = join(dirname(binary), 'agentdrome-distribution.json')
@@ -21,6 +23,10 @@ export function distribution(binary) {
     seen.add(id)
     assert.equal(manifest.id, id)
     assert.match(sha256, /^[a-f0-9]{64}$/)
+  }
+  if (Object.hasOwn(table, 'builtins')) {
+    assert.deepEqual(table.builtins, builtins, 'Expected the reviewed linked handlers in order')
+    for (const id of builtins) assert(seen.has(id), 'Missing v1 reference for ' + id)
   }
   return { path, table }
 }
@@ -44,9 +50,23 @@ export function copyProgram(source, destination) {
 
 export function copyPlugins(table, source, destination) {
   for (const { id, sha256 } of table.plugins) {
+    if (table.builtins?.includes(id)) continue
     const file = 'agentdrome-' + id
     const path = join(destination, file)
     copyProgram(join(source, file), path)
     assert.equal(digest(path), sha256, 'Build does not match the supplied program ' + id)
+  }
+}
+
+// Each W15 version owns a separate host. Never copy its predecessor's marker
+// or infer the execution kind from a filename or development version string.
+export function copyRelease({ binary, table }, programs, directory) {
+  mkdirSync(directory, { mode: 0o700 })
+  copyPlugins(table, programs, directory)
+  const host = join(directory, 'agentdrome')
+  copyProgram(binary, host)
+  if (table.builtins) {
+    const marker = { format: 1, host_sha256: digest(host), plugins: table.builtins }
+    writeFileSync(join(directory, 'agentdrome-builtins.json'), JSON.stringify(marker) + '\n', { mode: 0o600, flag: 'wx' })
   }
 }

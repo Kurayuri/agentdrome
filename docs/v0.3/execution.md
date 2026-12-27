@@ -15,6 +15,8 @@ python3 -B tests/framework/v03/source.py --bin target/debug/agentdrome -v
 
 直接用 `cargo build --workspace` 会覆盖配套宿主。缺少编译期清单的程序仍可运行不打开注册表的诊断，不能启动常规服务。遇到 `Missing built-in program inventory` 时，用上述命令重建整套程序。受管升级不允许用环境变量覆盖默认目录。其它启动方式下，`AGENTDROME_PLUGIN_DIR` 只能选择含相同程序的目录。
 
+开发构建仍产出 29 个默认插件程序用于兼容性对照。Linux 正式包只分发其中 26 个，其余三个使用宿主中登记的处理器。停用、重新启用和切换兼容实现仍按插件 ID 管理，安装同名文件无法覆盖静态处理器。旧版升级需使用可识别新布局的[管理 CLI](../framework/node-rollout.md)。
+
 ## 查询目标机的服务选择
 
 在要检查的机器上执行下列命令。查询使用本机服务当前登记的清单和绑定。若服务未运行，只读清单，不启动待检查的程序。输出中的 `node` 是实际执行机器，`generation` 是当前注册表快照的代际。命令不接受 `--node`。
