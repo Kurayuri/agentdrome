@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { findAction, projectAction, record, type Action, type Fields } from '../contracts'
-import { useDashboard, type Dashboard } from '../dashboard'
+import { record, type Action, type Fields } from '../contracts'
+import { useDashboard } from '../dashboard'
+import { operation, type Target } from './access'
+export { operation, type Target } from './access'
 
-export type Target = 'codex' | 'agy'
 export const labels = {
   mcp: 'MCP 服务',
   skill: '技能',
@@ -12,28 +13,6 @@ export const labels = {
 }
 export type Kind = keyof typeof labels
 export type Item = { kind: Kind; id: string; revision: number; enabled?: boolean }
-
-export function operation(ctx: Dashboard, app: Target, id: string, effect: 'read' | 'write') {
-  const { snapshot, actions, local } = ctx
-  if (!snapshot.node.online || snapshot.node.id !== local.id || !snapshot.supports_expected_plugin) return
-  const action = findAction(actions, id, app)
-  if (
-    !action ||
-    action.app !== app ||
-    action.capability.effect !== effect ||
-    action.capability.visibility !== 'local' ||
-    !projectAction(id) ||
-    action.plugin !== id.split('.')[0]
-  )
-    return
-  if (
-    !snapshot.plugins.some(
-      (p) => p.manifest.id === action.plugin && p.enabled && p.builtin && p.status === 'ready',
-    )
-  )
-    return
-  return action
-}
 
 export function useCatalog(app: Target) {
   const ctx = useDashboard()

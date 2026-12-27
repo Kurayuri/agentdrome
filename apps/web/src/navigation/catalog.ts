@@ -1,4 +1,6 @@
 import { views } from '../analysis/views'
+import { hasWorkspace } from '../projects/access'
+import { readerVersion } from '../reader/protocol'
 import { record, type Action, type Snapshot } from '../contracts'
 
 // This is the host's route catalog. Only the host can register a React component.
@@ -43,8 +45,6 @@ const common = [
   page('accounts', 'identity', '账号与供应商', 'users', 10),
   page('usage', 'data', '用量与配额', 'usage', 10),
   page('analysis', 'data', '分析看板', 'chart', 20),
-  page('projects', 'workspace', '项目配置', 'folder', 10),
-  page('reader', 'workspace', '会话阅读器', 'book', 20),
   page('plugins', 'system', '插件管理', 'boxes', 10),
   page('audit', 'system', '操作记录', 'history', 20),
   page('settings', 'system', '本机设置', 'settings', 30),
@@ -79,6 +79,12 @@ const entryFields = new Set(['version', 'id', 'label', 'icon', 'order', 'group',
 export function catalog(snapshot: Snapshot, actions: Action[], local: boolean): Catalog {
   const pages = [...common]
   if (local) pages.push(page('jobs', 'automation', '任务与检测', 'clock', 10))
+  // These tools only exist on a local host that has the corresponding
+  // backends. Reading session content still needs an independent grant.
+  if (local && snapshot.node.online && readerVersion(snapshot))
+    pages.push(page('reader', 'workspace', '会话阅读器', 'book', 20))
+  if (local && hasWorkspace(snapshot, actions))
+    pages.push(page('projects', 'workspace', '项目配置', 'folder', 10))
   const groups: Group[] = [...defaults]
   const reports = new Map(views(actions).filter(v => v.query && !v.reason).map(v => [v.key, v]))
   const occupied = new Set(pages.map(p => p.id))

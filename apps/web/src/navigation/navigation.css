@@ -6,10 +6,14 @@
   overflow: auto; scrollbar-width: thin; scrollbar-color: #42506b transparent;
 }
 .rail .nav-group {
-  margin: 15px 12px 5px; font-size: 11.5px; letter-spacing: .04em; color: #99a9c4;
-  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  display: flex; align-items: center; gap: 5px; justify-content: space-between; min-width: 0;
+  margin: 9px 0 1px; padding: 5px 12px; font-size: 11.5px; letter-spacing: .04em; color: #99a9c4;
 }
-.rail .nav-section:first-child .nav-group { margin-top: 4px; }
+.rail .nav-group span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.rail .nav-group svg { flex: none; }
+.rail .nav-group[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.rail .nav-group[data-active] { color: white; border-radius: 6px; background-color: #303b63; }
+.rail .nav-section:first-child .nav-group { margin-top: 0; }
 .rail nav .nav-section a { height: 36px; gap: 11px; padding-inline: 12px; }
 .rail .nav-section { min-width: 0; display: grid; gap: 2px; grid-template-columns: minmax(0,1fr); }
 .rail .nav-section a > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Capability, Plugin, Snapshot } from '../src/contracts'
 import { consoleDiscovery } from '../src/native/actions'
 import { catalog } from '../src/navigation/catalog'
-import { emptyLayout, layoutKey, move, parseLayout, remove, rename, reorder, sections, toggle } from '../src/navigation/layout'
+import { emptyLayout, fold, layoutKey, move, parseLayout, remove, rename, reorder, sections, toggle } from '../src/navigation/layout'
 
 const cap: Capability = {
   id: 'sample.info', title: '信息', description: '', version: 1, effect: 'read',
@@ -27,6 +27,29 @@ const routes = (s: Snapshot, local = true) => menu(s, local).pages.filter(p => p
 const sample = snap([plugin()])
 
 describe('navigation recommendations', () => {
+  it('only offers workspace tools on a supported local host with an active backend', () => {
+    const provider = plugin('mcp', [])
+    provider.builtin = true
+    provider.manifest.apps = ['codex']
+    provider.manifest.capabilities = [{ ...cap, id: 'mcp.list' }]
+    const current = { ...snap([provider]), supports_expected_plugin: true }
+    const list = (s: Snapshot, local = true) => menu(s, local).pages.filter(p => p.group === 'workspace').map(p => p.id)
+    expect(list(current)).toEqual(['projects'])
+    expect(list(current, false)).toEqual([])
+    expect(list(snap([provider]))).toEqual([])
+    expect(list({ ...current, plugins: [{ ...provider, enabled: false }] })).toEqual([])
+    expect(list({ ...current, plugins: [{ ...provider, builtin: false }] })).toEqual([])
+    expect(list({ ...current, plugins: [{ ...provider, missing_grants: ['example.read'] }] })).toEqual([])
+  })
+  it('folds a group independently of page visibility and removes stale fold settings on deletion', () => {
+    const layout = toggle(rename(emptyLayout(), 'u/example', '临时分组'), 'usage')
+    const collapsed = parseLayout(JSON.stringify(fold(layout, 'u/example')))
+    expect(collapsed.collapsed).toEqual(['u/example'])
+    expect(collapsed.hidden).toEqual(['usage'])
+    expect(fold(collapsed, 'u/example').collapsed).toEqual([])
+    expect(remove(collapsed, 'u/example').collapsed).toEqual([])
+    expect(parseLayout(JSON.stringify({ ...collapsed, collapsed: [1] }))).toEqual(emptyLayout())
+  })
   it('adopts a plugin recommendation without a host route change', () => {
     const result = routes(sample)
     expect(result.map(p => p.id)).toEqual(['p/sample/show'])

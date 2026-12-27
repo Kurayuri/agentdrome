@@ -9,6 +9,7 @@ export type Layout = {
   order: string[]
   names: Group[]
   hidden: string[]
+  collapsed?: string[]
   positions: Position[]
 }
 export type Section = Group & { pages: Page[] }
@@ -31,7 +32,7 @@ export function parseLayout(raw: string | null): Layout {
         new Set(v.map(item => record(item) ? item.id : item)).size === v.length
     if (record(data) && data.version === 1 && list(data.order, groupId) &&
       list(data.names, item => record(item) && groupId(item.id) && plainLabel(item.label)) &&
-      list(data.hidden, pageId) &&
+      list(data.hidden, pageId) && (data.collapsed === undefined || list(data.collapsed, groupId)) &&
       list(data.positions, item => record(item) && pageId(item.id) && groupId(item.group))) return data as Layout
   } catch { /* discard an unreadable layout, never the login */ }
   return emptyLayout()
@@ -95,7 +96,13 @@ export function rename(layout: Layout, id: string, label: string) {
 export function remove(layout: Layout, id: string) {
   if (!custom(id)) return layout
   return { ...layout, order: layout.order.filter(k => k !== id), names: layout.names.filter(g => g.id !== id),
+    collapsed: layout.collapsed?.filter(k => k !== id),
     positions: layout.positions.filter(p => p.group !== id) }
+}
+
+export function fold(layout: Layout, id: string): Layout {
+  const collapsed = layout.collapsed ?? []
+  return { ...layout, collapsed: collapsed.includes(id) ? collapsed.filter(k => k !== id) : [...collapsed, id] }
 }
 
 export function toggle(layout: Layout, id: string) {

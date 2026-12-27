@@ -123,8 +123,8 @@ export function Editor({ catalog, initial, close, save }: Props) {
                   onClick={() => { edit(remove(draft, current.id)); show('') }}><Trash2 size={15} /></button>}
               </div>
             )}
-        {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
-          : error && <Notice>{error}</Notice>}
+            {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
+              : error && <Notice>{error}</Notice>}
             <div className="nav-entries" {...dropTarget(current.id)}>
               {current.pages.map((page, i) => {
                 const hidden = draft.hidden.includes(page.id)
