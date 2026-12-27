@@ -2,6 +2,7 @@
 //! and pinned plugin selection are shared by all frontends and transports.
 mod binding;
 mod execute;
+mod management;
 #[cfg(all(test, unix))]
 mod pairing_tests;
 mod policy;
@@ -290,7 +291,16 @@ impl Core {
     }
 
     /// Callers cannot set effect, phase, or select an implementation.
-    pub async fn invoke(&self, mut req: Invoke, from: Origin) -> Outcome<Reply> {
+    pub async fn invoke(&self, req: Invoke, from: Origin) -> Outcome<Reply> {
+        self.invoke_limited(req, from, false).await
+    }
+
+    async fn invoke_limited(
+        &self,
+        mut req: Invoke,
+        from: Origin,
+        read_only: bool,
+    ) -> Outcome<Reply> {
         let pairing = self.pairing_generation();
         let scoped = self.grants.scoped.contains(req.capability.as_str());
         if (scoped && matches!(from, Origin::Local | Origin::Remote))
@@ -322,7 +332,8 @@ impl Core {
             .try_acquire()
             .map_err(|_| Fault::new("busy", "Host request limit reached"))?;
         let (plugin, generation, preview) = if req.capability.starts_with("plugin.") {
-            if from == Origin::Remote
+            if read_only
+                || from == Origin::Remote
                 || matches!(
                     req.capability.as_str(),
                     "plugin.authorize" | "plugin.suite" | "plugin.upgrade" | "plugin.rollback"
@@ -366,7 +377,8 @@ impl Core {
             {
                 return Err(Fault::new("forbidden", "Local authorization has changed"));
             }
-            if cap.visibility == Visibility::Private
+            if read_only && cap.effect != Effect::Read
+                || cap.visibility == Visibility::Private
                 || from == Origin::Remote && cap.visibility != Visibility::Public
             {
                 return Err(Fault::new(
