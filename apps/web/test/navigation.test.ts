@@ -117,6 +117,17 @@ describe('per browser and per node navigation', () => {
     const current = sections(menu(snap([])), layout)
     expect(current.find(g => g.id === 'system')?.pages.map(p => p.id)).toContain('plugins')
   })
+  it('preserves a missing destination until that particular link is moved explicitly', () => {
+    const items = menu(snap([plugin('sample', [{ ...entry, group_label: '示例' }])]))
+    const inactive = menu(snap([]))
+    let layout = move(emptyLayout(), sections(items, emptyLayout()), 'usage', 'p/sample/data')
+    layout = move(layout, sections(inactive, layout), 'audit', 'data')
+    const active = sections(items, parseLayout(JSON.stringify(layout)))
+    expect(active.find(g => g.id === 'p/sample/data')?.pages.map(p => p.id)).toContain('usage')
+    expect(active.find(g => g.id === 'data')?.pages.map(p => p.id)).toContain('audit')
+    layout = move(layout, sections(inactive, layout), 'usage', 'home')
+    expect(sections(items, layout).find(g => g.id === 'home')?.pages.map(p => p.id)).toContain('usage')
+  })
   it('discards damaged storage, rejects fake routes and keeps the host catalog intact', () => {
     for (const raw of ['null', '{', JSON.stringify({ ...emptyLayout(), version: 2 }),
       JSON.stringify({ ...emptyLayout(), names: [{ id: 'u/test', label: '\t' }] }),

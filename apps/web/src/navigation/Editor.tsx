@@ -14,6 +14,8 @@ type Props = {
 }
 
 export function Editor({ catalog, initial, close, save }: Props) {
+  const [original] = useState(initial)
+  const stale = original !== initial
   const [draft, edit] = useState(initial)
   const [selected, select] = useState('')
   const [drag, start] = useState<Drag>()
@@ -37,7 +39,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
     if (!plainLabel(value)) return warn('请输入 1 至 32 个可见字符。')
     if (groups.some(g => g.id !== id && g.label === value)) return warn('已有同名分组。')
     if (!id && groups.filter(g => custom(g.id)).length >= 32) return warn('最多可以新建 32 个分组。')
-    const key = id ?? 'u/' + crypto.randomUUID()
+    const key = id ?? 'u/' + crypto.getRandomValues(new Uint32Array(4)).join('-')
     edit(rename(draft, key, value))
     show(key)
   }
@@ -121,7 +123,8 @@ export function Editor({ catalog, initial, close, save }: Props) {
                   onClick={() => { edit(remove(draft, current.id)); show('') }}><Trash2 size={15} /></button>}
               </div>
             )}
-            {error && <Notice>{error}</Notice>}
+        {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
+          : error && <Notice>{error}</Notice>}
             <div className="nav-entries" {...dropTarget(current.id)}>
               {current.pages.map((page, i) => {
                 const hidden = draft.hidden.includes(page.id)
@@ -156,7 +159,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
         <button className="link" onClick={() => { edit(emptyLayout()); show('') }}><RotateCcw size={14} />恢复默认</button>
         <small className="mr-auto">仅此浏览器和节点 · 已隐藏 {count} 项</small>
         <button className="btn" onClick={close}>取消</button>
-        <button className="btn primary" disabled={!!editing} onClick={() => {
+        <button className="btn primary" disabled={!!editing || stale} onClick={() => {
           if (save(draft)) close()
           else warn('无法保存导航。请检查浏览器存储设置，或重新打开后再试。')
         }}>保存导航</button>

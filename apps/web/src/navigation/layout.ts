@@ -72,10 +72,14 @@ export function reorder(layout: Layout, groups: Section[], id: string, before?: 
 export function move(layout: Layout, groups: Section[], id: string, group: string, before?: string): Layout {
   const target = groups.find(g => g.id === group)
   if (id === before || !target || !groups.some(g => g.pages.some(p => p.id === id))) return layout
+  // Pages belonging to an absent group are shown in their default group for
+  // now. Moving a different page must not overwrite that saved destination.
+  const active = new Set(groups.map(g => g.id))
+  const temporary = new Set(layout.positions.filter(p => !active.has(p.group)).map(p => p.id))
   // Record only the destination's order, retaining placeholders for inactive plugins.
   const ids = [...new Set([
     ...layout.positions.filter(item => item.group === group).map(p => p.id),
-    ...target.pages.map(p => p.id),
+    ...target.pages.map(p => p.id).filter(key => !temporary.has(key)),
   ])].filter(key => key !== id)
   const order = insert(ids, id, before)
   return { ...layout, positions: [

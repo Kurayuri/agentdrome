@@ -20,7 +20,14 @@ export async function verifyDelegation({ page, hub, exe, nav, quick, preview, co
   try {
     await page.reload()
     await nav('概览')
-    await quick('演练 · 授权本机')
+    await nav('短期委托演练')
+    assert.equal(new URL(page.url()).hash, '#p/delegation-demo/demo')
+    await page.reload()
+    const issue = page.getByRole('button', { name: /delegation\.issue/ })
+    await issue.waitFor()
+    assert.deepEqual(calls, [], 'a navigation hint cannot invoke a capability')
+    await capture('delegation-entry')
+    await issue.click()
     assert.equal(await field('revision').inputValue(), '0')
     await field('scope').selectOption('demo.usage')
     await field('ttl_seconds').fill('240')
@@ -52,4 +59,9 @@ export async function verifyDelegation({ page, hub, exe, nav, quick, preview, co
     page.off('request', inspect)
     hub.json('plugin', 'disable', app, '--apply')
   }
+  await page.reload()
+  await page.getByText('该入口在当前节点不可用', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '短期委托演练' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: /delegation\.issue/ }).count(), 0)
+  await nav('概览')
 }

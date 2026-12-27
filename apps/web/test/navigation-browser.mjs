@@ -52,4 +52,25 @@ export async function verifyNavigation({ page, nav, capture, modal, button }) {
   await page.setViewportSize({ width: 1366, height: 900 })
   await rail.getByRole('group', { name: '网关' }).getByRole('link', { name: '本机代理' }).waitFor()
   assert.equal(await pinned.count(), 0)
+  // An editor in a different tab must not silently overwrite the latest preferences.
+  await open()
+  const other = await page.context().newPage()
+  try {
+    await other.goto(new URL(page.url()).origin)
+    await other.evaluate(() => {
+      const key = Object.keys(localStorage).find(k => k.startsWith('agentdrome.nav.v1.'))
+      const value = JSON.parse(localStorage.getItem(key))
+      localStorage.setItem(key, JSON.stringify({ ...value, hidden: ['p/proxy/local'] }))
+    })
+    await modal.getByText(/其他标签页已修改导航/).waitFor()
+    assert(await button('保存导航', modal).isDisabled())
+    await button('取消', modal).click()
+    assert.equal(await link('本机代理').count(), 0)
+  } finally {
+    await other.close()
+  }
+  await open()
+  await button('恢复默认', modal).click()
+  await button('保存导航', modal).click()
+  await link('本机代理').waitFor()
 }
