@@ -113,3 +113,44 @@ export async function verifyNavigation({ page, nav, capture, modal, button }) {
   await button('保存导航', modal).click()
   await link('本机代理').waitFor()
 }
+
+export async function verifyNodeLayouts({ page, button, modal, capture, local, remote }) {
+  const rail = page.getByRole('navigation')
+  const overview = name => rail.getByRole('group', { name, exact: true }).getByRole('link', { name: '概览' })
+  const switchTo = async (from, to) => {
+    await button('切换节点，当前 ' + from).click()
+    await modal.getByRole('button').filter({ hasText: to }).click()
+    await button('切换节点，当前 ' + to).waitFor()
+  }
+  const edit = async title => {
+    await button('整理导航').click()
+    if (title) {
+      await modal.locator('.nav-category-list').getByRole('button', { name: /总览/ }).click()
+      await button('重命名分组', modal).click()
+      await modal.getByLabel('分组名称').fill(title)
+      await button('确定', modal).click()
+    } else {
+      await button('恢复默认', modal).click()
+    }
+    await button('保存导航', modal).click()
+    await overview(title || '总览').waitFor()
+  }
+  await edit('本机总览')
+  await switchTo(local, remote)
+  await overview('总览').waitFor()
+  await edit('远端总览')
+  await page.reload()
+  await button('切换节点，当前 ' + local).waitFor()
+  await overview('本机总览').waitFor()
+  await page.getByRole('row').filter({ hasText: remote }).getByText('实时', { exact: true }).waitFor()
+  await capture('navigation-local')
+  await switchTo(local, remote)
+  await overview('远端总览').waitFor()
+  await page.getByRole('heading', { name: '实例状态' }).waitFor()
+  await page.getByText('读取中…', { exact: true }).first().waitFor({ state: 'hidden' })
+  await capture('navigation-remote')
+  await edit()
+  await switchTo(remote, local)
+  await overview('本机总览').waitFor()
+  await edit()
+}
