@@ -10,6 +10,8 @@ export interface Dashboard {
   local: Host
   nodes: Host[]
   snapshot: Snapshot
+  /** Browser receipt time for this snapshot. Views requiring fresh authorization reject missing times. */
+  snapshotUpdatedAt?: number
   actions: Action[]
   conflicts: Action[][]
   alternatives: Action[][]
@@ -48,7 +50,8 @@ function readOptions<T>(dashboard: Dashboard, action: Action | undefined, input:
     enabled: enabled && node.online && action?.capability.effect === 'read',
     queryFn: ({ signal }) => {
       if (!action) throw new Error('未找到可用能力')
-      if (nativeExtension(action) && dashboard.snapshot.supports_expected_plugin)
+      const pinned = nativeExtension(action) || action.capability.id === 'account.topology'
+      if (pinned && dashboard.snapshot.supports_expected_plugin)
         return api.read<T>(node.id, action, input, signal, dashboard.local.id)
       return api.read<T>(node.id, action, input, signal)
     },

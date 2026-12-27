@@ -19,12 +19,14 @@ const WEEK = 7 * 86400
 
 // Reject incomplete, oversized or inconsistent sources instead of silently
 // drawing only a subset of an authorization graph.
-export function project(data: unknown, peers: Host[], updated: number) {
+export function project(data: unknown, peers: Host[], updated: number, snapshotUpdated: number | undefined) {
   if (!record(data) || data.providers_available !== true || !positive(data.at) ||
-      !positive(updated) || !Array.isArray(data.accounts) ||
+      !positive(updated) || !positive(snapshotUpdated) || !Array.isArray(data.accounts) ||
       !data.accounts.length || data.accounts.length > MAX_COLUMN) return
   if (Math.abs(updated - data.at * 1000) > 45_000) return
-  let deadline = Math.min(updated, data.at * 1000) + 45_000
+  // Account data, the registry and online status refresh independently. A fresh
+  // assignment read cannot renew an old permission snapshot (or vice versa).
+  let deadline = Math.min(updated, snapshotUpdated, data.at * 1000) + 45_000
   const graph: Graph = { accounts: [], devices: [], links: [] }
   const accounts = new Set<string>()
   const providers = new Set<string>()

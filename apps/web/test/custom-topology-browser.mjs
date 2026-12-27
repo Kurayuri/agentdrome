@@ -76,7 +76,12 @@ try {
   page.context().on('serviceworker', () => errors.push('unexpected service worker'))
   page.on('pageerror', (err) => errors.push(err.stack || err.name))
   page.on('request', (request) => {
-    if (request.url() === origin + '/api/v1/invoke') calls.push(request.postDataJSON().capability)
+    if (request.url() === origin + '/api/v1/invoke') {
+      const { capability, expected_plugin } = request.postDataJSON()
+      calls.push(capability)
+      if (capability === 'account.topology' && expected_plugin !== 'accounts')
+        errors.push('Topology read did not pin the account source')
+    }
     if (request.frame() !== page.mainFrame()) errors.push('unexpected frame request')
   })
   await page.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())

@@ -379,6 +379,7 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
         local: home,
         nodes,
         snapshot,
+        snapshotUpdatedAt: current.dataUpdatedAt,
         ...consoleDiscovery(snapshot, home.id === snapshot.node.id),
         launch: setRequest,
         switchTo,
