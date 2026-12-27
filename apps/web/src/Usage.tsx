@@ -23,7 +23,7 @@ const periods = [
 ]
 
 export function Usage() {
-  const { actions, nodes, snapshot, local, switchTo } = useDashboard()
+  const { actions, nodes, snapshot, local, switchTo, openManagement } = useDashboard()
   const [channel, setChannel] = useState<'sessions' | 'gateway'>('sessions')
   const {
     gateway: canChoose,
@@ -297,6 +297,8 @@ export function Usage() {
         title={gateway ? '网关用量' : '用量概览'}
         extra={
           <div className="flex flex-wrap gap-2">
+            {openManagement &&
+              <button className="btn small" onClick={() => openManagement('pricing')}>管理价格与重计价</button>}
             {supportsFilters && (
               <button className="btn small" onClick={() => setTools('filters')}>
                 筛选与账号映射{Object.keys(advanced).length ? ' · 已应用' : ''}
@@ -314,7 +316,7 @@ export function Usage() {
           <p className="panel-note">
             {gatewayNote(snapshot.node.role)}
             同一请求可能同时出现在会话与网关中，两侧不能相加。缺少计量时费用未知。
-            {snapshot.node.id !== local.id && '补价需在该设备的本地控制台操作。'}
+            {!openManagement && snapshot.node.id !== local.id && '补价需在该设备的本地控制台操作。'}
           </p>
         )}
         <DataState query={summary}>

@@ -4,11 +4,12 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { button } from './identity-fixture.mjs'
-import { closeManagement, management, prepareConsole, review } from './pairing-fixture.mjs'
+import { closeManagement, management, pairConsoles, prepareConsole, review, switchTarget } from './pairing-fixture.mjs'
 
 const browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
 const context = await browser.newContext({ locale: 'zh-CN', serviceWorkers: 'block' })
-const machine = await prepareConsole(context, { role: 'standalone', name: 'Local test' })
+const machine = await prepareConsole(context, { role: 'hub', name: 'Local test' })
+let other
 const { host, page } = machine
 const errors = []
 const actions = []
@@ -42,7 +43,28 @@ async function check(name) {
   assert(await center.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1))
 }
 
+async function shortcut(route, title, name, inspect) {
+  await page.goto(host.origin + '/#' + route)
+  await button(page, title).click()
+  await check(name)
+  if (inspect) await inspect()
+  await closeManagement(page)
+}
+
 try {
+  await shortcut('nodes', '管理配对与委托', '配对与委托')
+  await shortcut('agents', '管理受管实例', '受管实例')
+  await shortcut('agents', '管理原生客户端', '原生客户端')
+  await shortcut('accounts', '管理官方登录', '官方登录')
+  await shortcut('accounts', '管理供应商与代理', '供应商与代理')
+  await shortcut('accounts', '迁入 CC Switch 副本', '账号与分配', async () => {
+    await button(center, '再次验证身份').click()
+    await button(center, '迁入目录').click()
+    await center.getByLabel('快照来源').selectOption('cc-switch')
+    assert(await button(center, '核准暂存').isDisabled())
+  })
+  await shortcut('plugins', '管理插件与套件', '插件与套件')
+  await shortcut('usage', '管理价格与重计价', '价格与重计价')
   await page.goto(host.origin + '/#settings')
   await button(page, '调整采集计划').click()
   await button(center, '预览采集计划').waitFor()
@@ -74,9 +96,29 @@ try {
   await review(page, { cancel: true })
   await center.getByText('预演已取消，未执行变更。').waitFor()
   assert.deepEqual(actions, ['preview', 'cancel'])
+  await closeManagement(page)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  other = await prepareConsole(context, { name: 'Remote test' })
+  await pairConsoles(machine, other, ['collection.read'])
+  await switchTarget(page, other.name)
+  actions.length = 0
+  await page.setViewportSize({ width: 360, height: 780 })
+  const remote = async () => {
+    assert((await center.innerText()).includes(other.name))
+    assert.equal(await button(menu, '配对与委托').count(), 0)
+  }
+  await shortcut('reader', '管理会话与迁移', '会话与迁移', remote)
+  await shortcut('projects', '管理项目配置', '项目配置', remote)
+  await shortcut('accounts', '管理账号与分配', '账号与分配', async () => {
+    await remote()
+    await center.getByText('目标未委托此应用的账号目录读取或迁入权限。').waitFor()
+    assert.equal(await button(center, '再次验证身份').count(), 0)
+  })
+  assert.deepEqual(actions, [])
   assert.deepEqual(errors, [])
-  console.log('PASS · Settings shortcuts, active links, desktop, mobile, landscape and cancelled review')
+  console.log('PASS · Targeted management shortcuts, desktop, mobile, landscape, cancelled review and limited remote grants')
 } finally {
+  await other?.close()
   await machine.close()
   await browser.close()
 }

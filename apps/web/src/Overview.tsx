@@ -301,10 +301,10 @@ function MissingAgents() {
 }
 
 export function Agents() {
-  const { actions, launch } = useDashboard()
+  const { actions, launch, openManagement } = useDashboard()
   const runtime = useReadEach<Runtime>('runtime.status')
   const accounts = useReadEach<Login>('account.status')
-  if (!runtime.length)
+  if (!runtime.length && !openManagement)
     return (
       <div className="panel">
         <MissingAgents />
@@ -312,6 +312,15 @@ export function Agents() {
     )
   return (
     <div className="card-grid">
+      {openManagement && (
+        <Panel title="受管实例">
+          <p className="panel-note">为 Codex 选择工作区和账号，启动独立进程或重新连接运行中的实例。</p>
+          <div className="toolbar px-5 pb-3">
+            <button className="btn primary small" onClick={() => openManagement('instances')}>管理受管实例</button>
+            <button className="btn small" onClick={() => openManagement('native')}>管理原生客户端</button>
+          </div>
+        </Panel>
+      )}
       {runtime.map(({ action: current, data, error, isPending }) => {
         const { app, instance } = current
         const auth = accounts.find((item) => item.action.app === app && item.action.instance === instance)
@@ -394,6 +403,7 @@ export function Nodes() {
     nodes,
     local,
     switchTo,
+    openManagement,
     actions,
     snapshot: { node, plugins },
   } = useDashboard()
@@ -482,7 +492,11 @@ export function Nodes() {
           })}
         </Table>
         <p className="panel-note">
-          新节点需通过命令行配对。
+          {!openManagement ? '新节点需通过命令行配对。'
+            : local.role === 'standalone' ? '单机角色不参与设备配对。'
+            : node.id === local.id
+              ? <button className="link mr-2" onClick={() => openManagement('pairing')}>管理配对与委托</button>
+              : <button className="link mr-2" onClick={() => switchTo(local)}>返回 {local.name} 管理配对</button>}
           {local.role === 'hub'
             ? '离线节点恢复连接后即可切换。'
             : '如需管理其他设备，请从中心控制台切换节点。'}

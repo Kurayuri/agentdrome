@@ -84,14 +84,14 @@ function select(available: Action[], requested: unknown) {
 
 const entryFields = new Set(['version', 'id', 'label', 'icon', 'order', 'group', 'group_label', 'capabilities', 'view'])
 
-export function catalog(snapshot: Snapshot, actions: Action[], local: boolean): Catalog {
+export function catalog(snapshot: Snapshot, actions: Action[], local: boolean, managed = false): Catalog {
   const pages = [...common]
   if (local) pages.push(page('jobs', 'automation', '任务与检测', 'clock', 10))
-  // These tools only exist on a local host that has the corresponding
-  // backends. Reading session content still needs an independent grant.
-  if (local && snapshot.node.online && readerVersion(snapshot))
+  // Registered administrators start in the target's management panel.
+  // A shortcut grants no read access. Legacy tools remain local only.
+  if (managed || (local && snapshot.node.online && readerVersion(snapshot)))
     pages.push(page('reader', 'workspace', '会话阅读器', 'book', 20))
-  if (local && hasWorkspace(snapshot, actions))
+  if (managed || (local && hasWorkspace(snapshot, actions)))
     pages.push(page('projects', 'workspace', '项目配置', 'folder', 10))
   const groups: Group[] = [...defaults]
   const groupIds = new Set(groups.map(g => g.id))

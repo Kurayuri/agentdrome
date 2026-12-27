@@ -13,9 +13,11 @@ function read(key: string) {
 }
 
 export function useNavigation() {
-  const { snapshot, local, actions } = useDashboard()
+  const { snapshot, local, actions, openManagement } = useDashboard()
+  const managed = !!openManagement
   const key = layoutKey(local.id, snapshot.node.id)
-  const menu = useMemo(() => catalog(snapshot, actions, local.id === snapshot.node.id), [snapshot, actions, local.id])
+  const menu = useMemo(() => catalog(snapshot, actions, local.id === snapshot.node.id, managed),
+    [snapshot, actions, local.id, managed])
   const [raw, change] = useState(() => read(key))
   const layout = useMemo(() => parseLayout(raw), [raw])
   const [temporary, setTemporary] = useState<{ base: Layout; draft: Layout }>()

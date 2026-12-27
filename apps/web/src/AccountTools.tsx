@@ -297,7 +297,7 @@ function Advice({ action, people }: { action: Action; people: Account[] }) {
 }
 
 export function AccountTools({ people, visible }: { people: Account[]; visible: Account[] }) {
-  const { actions, conflicts } = useDashboard()
+  const { actions, conflicts, openManagement } = useDashboard()
   const [view, setView] = useState('')
   const [selected, select] = useState('')
   const apps = [
@@ -324,7 +324,13 @@ export function AccountTools({ people, visible }: { people: Account[]; visible: 
     {
       label: '受管实例',
       show: findAction(actions, 'instance.list', app),
-      body: <Profiles app={app} people={people} />,
+      body: openManagement ? (
+        <div className="toolbar px-5 pb-3">
+          {app === 'codex' &&
+            <button className="btn small" onClick={() => openManagement('instances')}>管理受管实例</button>}
+          <button className="btn small" onClick={() => openManagement('handoff')}>管理 v1 启动定义</button>
+        </div>
+      ) : <Profiles app={app} people={people} />,
     },
     {
       label: '批量检查',

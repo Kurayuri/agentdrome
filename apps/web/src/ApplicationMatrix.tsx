@@ -46,10 +46,10 @@ function Command({ label, args }: { label: string; args: string }) {
   return <><dt>{label}</dt><dd><code>./agentdrome plugin {args}</code></dd></>
 }
 
-// A guide selector only changes the local instructions. Installation remains
-// a trusted terminal operation and the host resolves the actual collector.
+// The selector is informational. The target independently reviews the
+// uploaded executable and resolves the active collector.
 function CollectorGuide() {
-  const { actions, conflicts, snapshot, local } = useDashboard()
+  const { actions, conflicts, snapshot, local, openManagement } = useDashboard()
   const here = local.id === snapshot.node.id
   const installed = (id: string) => snapshot.plugins.find((p) => p.manifest.id === id)
   const [id, setId] = useState(() =>
@@ -84,16 +84,22 @@ function CollectorGuide() {
           {current && '该应用当前使用 ' + current.plugin + '。'}
           {conflict && '当前需核对绑定。'}
         </p>
-        <p>在目标 Linux 节点核对发行包和程序来源，再从发行包的二进制目录执行相应命令。请使用该节点的数据目录。</p>
-        <dl>
-          {((!plugin && !here) || plugin?.status === 'failed') && <Command label="本机核实" args="list" />}
-          {!plugin && here && <Command label="首次安装" args={`install ./agentdrome-${id} --trust`} />}
-          {(plugin || here) && !plugin?.enabled && plugin?.status !== 'failed' &&
-            <Command label="启用" args={`enable ${id} --apply`} />}
-          {plugin?.enabled && <Command label="停用" args={`disable ${id} --apply`} />}
-        </dl>
+        {openManagement ? (
+          <p>核对程序来源和摘要后，在目标设备单独授权并启用。
+            <button className="link ml-2" onClick={() => openManagement('plugins')}>管理采集器插件</button>
+          </p>
+        ) : <>
+          <p>在目标 Linux 节点核对发行包和程序来源，再从发行包的二进制目录执行相应命令。请使用该节点的数据目录。</p>
+          <dl>
+            {((!plugin && !here) || plugin?.status === 'failed') && <Command label="本机核实" args="list" />}
+            {!plugin && here && <Command label="首次安装" args={`install ./agentdrome-${id} --trust`} />}
+            {(plugin || here) && !plugin?.enabled && plugin?.status !== 'failed' &&
+              <Command label="启用" args={`enable ${id} --apply`} />}
+            {plugin?.enabled && <Command label="停用" args={`disable ${id} --apply`} />}
+          </dl>
+        </>}
         <p>
-          在目标节点的{here ? <a className="link" href="#plugins">插件管理</a> : '插件管理'}中也可启用或停用。
+          {!openManagement && <>在目标节点的{here ? <a className="link" href="#plugins">插件管理</a> : '插件管理'}中也可启用或停用。</>}
           同一应用只用一个采集器。两种版本同时启用且未绑定时，在“待绑定能力”中按应用选择并核对预演。
           停用组合版会影响使用它的所有应用。已绑定的应用不会自动改用其他实现。历史和待传记录保留。
         </p>
@@ -107,7 +113,7 @@ function CollectorGuide() {
 }
 
 export default function ApplicationMatrix() {
-  const { actions, conflicts, snapshot, local } = useDashboard()
+  const { actions, conflicts, snapshot, local, openManagement } = useDashboard()
   const here = local.id === snapshot.node.id
   return (
     <Panel title="应用能力" label="应用能力" extra={<a className="link" href="#usage">查看用量</a>}>
@@ -123,7 +129,9 @@ export default function ApplicationMatrix() {
             <tr key={app}>
               <td><span className="stack"><strong>{appName(app)}</strong><small>{app}</small></span></td>
               <td><Available label={usage ? '可采集' : unbound ? '需核对绑定' : ''} detail={usage?.plugin} /></td>
-              <td><Available label={start ? '可启动' : managed ? '受管 CLI · 本机终端' : ''} /></td>
+              <td>{openManagement && app === 'codex'
+                ? <button className="link" onClick={() => openManagement('instances')}>查看受管实例</button>
+                : <Available label={start ? '可启动' : managed ? (openManagement ? '支持启动定义' : '受管 CLI · 本机终端') : ''} />}</td>
               <td><Available label={[nativeQuota && '原生登录', targets && '指定目标'].filter(Boolean).join('、')} /></td>
               <td><Available label={[catalog && '保存', activate && '启用已有配置'].filter(Boolean).join('、')} /></td>
             </tr>

@@ -4,6 +4,7 @@ import { nativeExtension } from './native/actions'
 import { findAction } from './contracts'
 import type { Action, Fields, Host, Request, Snapshot } from './contracts'
 import type { Api } from './api'
+import type { Panel } from './management/Navigation'
 
 export interface Dashboard {
   api: Api
@@ -16,7 +17,7 @@ export interface Dashboard {
   conflicts: Action[][]
   alternatives: Action[][]
   launch: (request: Request) => void
-  openManagement?: (panel?: string) => void
+  openManagement?: (panel?: Panel) => void
   switchTo: (host: Host) => void
 }
 

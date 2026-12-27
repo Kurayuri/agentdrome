@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { FolderKanban } from 'lucide-react'
 import { appName } from '../contracts'
 import { useDashboard } from '../dashboard'
-import { Empty } from '../ui'
+import { Empty, Panel } from '../ui'
 import { workspaceTargets, type Target } from './access'
 import { useCatalog } from './controller'
 import { Servers, Templates } from './Inventory'
@@ -18,10 +18,18 @@ const tabs = {
 export default function Projects() {
   const dashboard = useDashboard()
   const {
-    local,
+    local, openManagement,
     snapshot: { node, supports_expected_plugin },
     switchTo,
   } = dashboard
+  if (openManagement) return (
+    <Panel title="项目配置" extra={
+      <button className="btn primary small" onClick={() => openManagement('projects')}>管理项目配置</button>
+    }>
+      <p className="panel-note">在 {node.name} 管理 MCP 服务、技能、提示词和工作区组合。
+        发布前可核对应用范围与文件变更，发布后可复核结果。</p>
+    </Panel>
+  )
   if (node.id !== local.id)
     return (
       <Empty title="项目配置仅在本机维护" icon={FolderKanban}>

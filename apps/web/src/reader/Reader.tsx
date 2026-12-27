@@ -4,7 +4,7 @@ import { LockKeyhole, ShieldCheck } from 'lucide-react'
 import { ApiError } from '../api'
 import { record } from '../contracts'
 import { useDashboard } from '../dashboard'
-import { Notice } from '../ui'
+import { Notice, Panel } from '../ui'
 import { readerVersion, type LibraryReply, type Send } from './protocol'
 import { Library } from './Library'
 import './reader.css'
@@ -13,7 +13,15 @@ const locked = '阅读授权已失效或无法核实，已清空本页会话与�
 type Grant = { access: string; controller: AbortController; until: number }
 
 export default function Reader() {
-  const { snapshot, local, switchTo } = useDashboard()
+  const { snapshot, local, switchTo, openManagement } = useDashboard()
+  if (openManagement) return (
+    <Panel title="会话与迁移" extra={
+      <button className="btn primary small" onClick={() => openManagement('sessions')}>管理会话与迁移</button>
+    }>
+      <p className="panel-note">当前设备为 {snapshot.node.name}。阅读正文需限时授权，关闭阅读页后清空本页内容。
+        备份、恢复和续跑各自需要确认，恢复不会自动发送历史消息。</p>
+    </Panel>
+  )
   if (snapshot.node.id !== local.id)
     return (
       <Notice>

@@ -1,7 +1,7 @@
 import { Suites } from './Suites'
 import { AccountTransfers, accountTransfer } from './AccountTransfers'
 import { ManagedTransfers, pinnedSelection } from './ManagedTransfers'
-import { lazy, Suspense, useState } from 'react'
+import { useState } from 'react'
 import { Box, ChevronDown, Puzzle, Search } from 'lucide-react'
 import {
   actionKey,
@@ -15,9 +15,7 @@ import {
 import { useIdentity } from './identity/Identity'
 import { useDashboard } from './dashboard'
 import { management } from './pluginManagement'
-import { Badge, Empty, Notice, Panel, Pending, Table, translate } from './ui'
-
-const Console = lazy(() => import('./management/Management').then(({ Console }) => ({ default: Console })))
+import { Badge, Empty, Notice, Panel, Table, translate } from './ui'
 
 function bind(action: Action) {
   return management('bind', '绑定到 ' + action.plugin, { ...bindingFor(action) })
@@ -200,9 +198,9 @@ export function Plugins() {
     conflicts: allConflicts,
     alternatives: allAlternatives,
     launch,
+    openManagement,
   } = useDashboard()
   const { admin } = useIdentity()
-  const [managing, setManaging] = useState(false)
   const locked = new Set([...ledger, ...(snapshot.requires_transfer ?? [])])
   const accountGroup = bindingGroup(snapshot, 'account.list')
   if (accountGroup?.members.some((id) => locked.has(id)))
@@ -243,16 +241,13 @@ export function Plugins() {
   )
   return (
     <>
-      {admin && (
+      {openManagement && (
         <Panel title="插件与套件" extra={
-          <button className="btn primary" onClick={() => setManaging(true)}>管理插件与套件</button>
+          <button className="btn primary" onClick={() => openManagement('plugins')}>管理插件与套件</button>
         }>
           <p className="panel-note">在管理中心核对目标节点，安装、更新或回退程序，设置授权与能力绑定。</p>
         </Panel>
       )}
-      {admin && managing && <Suspense fallback={<Pending />}>
-        <Console key={snapshot.node.id} initialPanel="plugins" close={() => setManaging(false)} />
-      </Suspense>}
       {isLocal && <Suites />}
       {editable && <ManagedTransfers />}
       {accounts && <AccountTransfers key={accounts.from + accounts.step} plan={accounts} />}

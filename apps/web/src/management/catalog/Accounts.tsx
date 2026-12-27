@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { Notice, Pending, translate } from '../../ui'
-import { useControl } from '../control'
 import { Assignments } from './Assignments'
 import { Snapshots } from './Snapshots'
 import { Gate, Target, toggle, useAccess, useReport, type App } from './shared'
@@ -139,10 +138,12 @@ function Workspace({ app }: { app: App }) {
 }
 
 export function Accounts() {
-  const { node } = useControl()
   const [app, choose] = useState<App>('codex')
+  const { node, local, allowed } = useAccess(app)
+  const unavailable = node.id !== local.id && !allowed('accounts.list') && !allowed('catalog.upload')
   return <section className="grid min-w-0 gap-4" aria-label="账号与分配">
     <Target app={app} choose={choose} />
-    <Gate><Workspace app={app} key={node.id + ':' + app} /></Gate>
+    {unavailable ? <Notice>目标未委托此应用的账号目录读取或迁入权限。</Notice>
+      : <Gate><Workspace app={app} key={node.id + ':' + app} /></Gate>}
   </section>
 }

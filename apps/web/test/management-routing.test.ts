@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { apiClient } from '../src/api'
 import type { Action, Capability } from '../src/contracts'
 import { destination } from '../src/management/destination'
+import { panels } from '../src/management/Navigation'
 
 function action(id: string, effect: Capability['effect'] = 'write'): Action {
   return {
@@ -17,11 +18,15 @@ afterEach(() => vi.unstubAllGlobals())
 
 it('routes old change forms to a fixed management panel without carrying form data', () => {
   for (const [id, expected] of Object.entries({
-    'account.save': 'accounts', 'account.assign': 'accounts', 'migration.providers': 'providers',
+    'account.save': 'accounts', 'account.assign': 'accounts', 'migration.providers': 'accounts',
     'provider.activate': 'providers', 'caller.save': 'providers', 'plugin.disable': 'plugins',
     'projects.apply': 'projects', 'telemetry.sync': 'refresh', 'instance.save': 'handoff',
     'telemetry.reprice': 'pricing', 'telemetry.retry': 'ledger', 'session_migration.restore': 'sessions',
-  })) expect(destination(action(id))).toBe(expected)
+    'runtime.start': 'native', 'resources.save': 'projects', 'price-rules.save': 'pricing',
+  })) {
+    expect(destination(action(id))).toBe(expected)
+    expect(Object.hasOwn(panels, expected)).toBe(true)
+  }
   expect(destination(action('account.login', 'read'))).toBe('login')
   expect(destination(action('lmfpd.inspect', 'read'))).toBe('automation')
   expect(destination(action('quota.query', 'refresh'))).toBe('refresh')

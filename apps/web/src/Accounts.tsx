@@ -59,6 +59,7 @@ export function Accounts() {
   const {
     actions,
     launch,
+    openManagement,
     local,
     nodes,
     snapshot: { node },
@@ -133,7 +134,8 @@ export function Accounts() {
 
   return (
     <>
-      <Panel title="原生登录">
+      <Panel title="原生登录" extra={openManagement &&
+        <button className="btn primary small" onClick={() => openManagement('login')}>管理官方登录</button>}>
         {!native.length && (
           <Empty title="未发现支持登录诊断的应用">
             <a href="#plugins">查看插件</a>
@@ -161,7 +163,7 @@ export function Accounts() {
                       登录指引
                     </button>
                   )}
-                  {action.app === 'codex' && <DefaultLoginLink />}
+                  {!openManagement && action.app === 'codex' && <DefaultLoginLink />}
                 </div>
               </div>
             )
@@ -171,7 +173,9 @@ export function Accounts() {
       <Panel
         title="托管账号"
         extra={
-          saveAccount && (
+          openManagement ? (
+            <button className="btn primary small" onClick={() => openManagement('accounts')}>管理账号与分配</button>
+          ) : saveAccount && (
             <button className="btn primary small" onClick={() => accountForm()}>
               <Plus />
               添加账号
@@ -182,7 +186,7 @@ export function Accounts() {
         {missing > 0 && (
           <p className="panel-note">
             {missing} 个 API 账号待补录密钥。
-            {saveAccount
+            {openManagement ? '请在「账号与分配」逐个补录密钥，并核实关联路由和授权。' : saveAccount
               ? '在原账号上逐个补录，核对原有节点授权和到期时间。保存后请重新核实关联路由。'
               : '请在托管账号的本机控制台编辑原账号。'}
           </p>
@@ -297,7 +301,8 @@ export function Accounts() {
           </Table>
           {people.some((a) => a.kind === 'native') && (
             <p className="panel-note">
-              原生托管账号使用独立 CLI 配置。请按登录指引在目标节点确认登录，桌面端和守护进程仍使用原有账号。
+              {openManagement ? '请在「官方登录」核对目标设备和实际登录身份。' :
+                '原生托管账号使用独立 CLI 配置。请按登录指引在目标节点确认登录，桌面端和守护进程仍使用原有账号。'}
               {people.some((a) => a.app === 'agy' && a.kind === 'native') &&
                 'AGY 可能共享系统钥匙串，请核对客户端显示的实际账号。'}
             </p>
@@ -310,12 +315,17 @@ export function Accounts() {
         title="供应商"
         extra={
           <div className="flex flex-wrap gap-2">
-            {importer && (
+            {openManagement && (
+              <button className="btn small" onClick={() => openManagement('providers')}>管理供应商与代理</button>
+            )}
+            {openManagement ? (
+              <button className="btn small" onClick={() => openManagement('accounts')}>迁入 CC Switch 副本</button>
+            ) : importer && (
               <button className="btn small" onClick={() => launch({ action: importer })}>
                 导入供应商
               </button>
             )}
-            {saveProvider && (
+            {!openManagement && saveProvider && (
               <button className="btn small" disabled={!people.length} onClick={() => providerForm()}>
                 <Plus />
                 添加供应商

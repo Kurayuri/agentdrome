@@ -25,6 +25,7 @@ import {
 import { Account } from './identity/Account'
 import { Management, ManagementView } from './management/Entry'
 import { destination } from './management/destination'
+import type { Panel as ManagementPanel } from './management/Navigation'
 import { AdminConnection, IdentitySession, useIdentity } from './identity/Identity'
 import { Login } from './identity/SignIn'
 import { consoleDiscovery } from './native/actions'
@@ -218,7 +219,7 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
 function Console({ api, logout }: { api: Api; logout: () => void }) {
   const { admin } = useIdentity()
   const [target, setTarget] = useState('')
-  const [management, setManagement] = useState<{ node: string; panel: string }>()
+  const [management, setManagement] = useState<{ node: string; panel: ManagementPanel }>()
   const [request, setRequest] = useState<Request | null>(null)
   const local = useQuery({
     queryKey: ['snapshot'],
@@ -284,7 +285,7 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
   }
   if (!home || !snapshot) return <Pending />
   const nodes = [home, ...hosts.filter((h) => h.id !== home.id)]
-  const openManagement = admin ? (panel = 'collection') => {
+  const openManagement = admin ? (panel: ManagementPanel = 'collection') => {
     setRequest(null)
     setManagement({ node: snapshot.node.id, panel })
   } : undefined
