@@ -41,8 +41,8 @@ def graph(target):
                      *args, capture=True)
         return {line.split()[0] for line in tree.splitlines() if line}
 
-    # The host needs platform-neutral state placement. Native adapters must
-    # remain diagnostics only. Review any new direct OS integration explicitly.
+    # The host needs platform-neutral state placement. Default-profile
+    # adapters must not pull in Linux process management or session decoders.
     platform = packages("--depth", "1", "-p", "agentdrome-platform")
     allowed = {"agentdrome-platform", "agentdrome-native-spec", "anyhow", "serde", "url"}
     native = "windows-sys" if "-windows-" in target else "libc"
@@ -165,7 +165,9 @@ def release_selection(project, host, node):
             if name in wanted:
                 raise SystemExit(f"Duplicate binary name {name}")
             wanted[name] = package["id"]
-            if path.parts[0] != "plugins" or path.parts[1] in LINUX_ONLY + ("codex", "antigravity"):
+            if path.parts[0] != "plugins" or path.parts[1] in LINUX_ONLY:
+                continue
+            if path.parts[1] in ("codex", "antigravity") and name != "agentdrome-" + path.parts[1]:
                 continue
             if path.parts[1] == "usage" and name not in ("agentdrome-usage", "agentdrome-usage-rescan"):
                 continue

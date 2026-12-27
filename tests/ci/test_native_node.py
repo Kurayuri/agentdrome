@@ -73,6 +73,24 @@ class NativeNode(unittest.TestCase):
             self.assertEqual(host.invoke("telemetry.summary", {"app": app})["requests"], 1)
         self.assertEqual(host.invoke("telemetry.quota")["observations"], [])
 
+    def check_local_adapters(self, hub, worker):
+        # Read manifests only. No account actions and no native client launch.
+        expected = {"runtime.status", "account.status", "account.login", "account.verify", "quota.collect"}
+        local = {p["manifest"]["id"]: p for p in worker.json("plugin", "list")}
+        snapshot = hub.json("--node", worker.id, "capabilities")
+        remote = {p["manifest"]["id"]: p["manifest"]["capabilities"] for p in snapshot["plugins"]}
+        for plugin, app in (("codex", "codex"), ("antigravity", "agy")):
+            with self.subTest(adapter=plugin):
+                self.assertIn(plugin, local)
+                self.assertTrue(local[plugin]["builtin"])
+                self.assertEqual(local[plugin]["status"], "ready")
+                manifest = local[plugin]["manifest"]
+                self.assertEqual((manifest["apps"], manifest["instances"]), ([app], ["default"]))
+                self.assertCountEqual([c["id"] for c in manifest["capabilities"]], expected)
+                self.assertTrue(all(c["visibility"] == "local" for c in manifest["capabilities"]))
+                self.assertFalse(remote.get(plugin))
+                self.assertFalse(BIN.with_name(f"agentdrome-{app}-managed" + BIN.suffix).exists())
+
     def test_worker_restarts_while_hub_offline_then_delivers_once(self):
         hub, worker = self.create("hub"), self.create("node")
         listener = "127.0.0.1:" + str(port())
@@ -81,6 +99,8 @@ class NativeNode(unittest.TestCase):
         hub.start("--peer-listen", listener)
         worker.start()
         until(lambda: hub.online(worker) and worker.online(hub), "initial connection", seconds=45)
+        if sys.platform in ("win32", "darwin"):
+            self.check_local_adapters(hub, worker)
         hub.stop()
         until(lambda: not worker.online(hub), "hub offline", seconds=45)
         transcript("codex", worker.root / ".codex", "offline")

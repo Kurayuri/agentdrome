@@ -15,9 +15,9 @@ GitHub Actions 的 `Windows and macOS native builds` 在 `ci/agentdrome-native` 
 
 1. 选择当前平台的 stable Rust、Python 3.13 和本机系统工具链。使用 `cargo fetch --locked --target <目标>` 取得锁定依赖，之后的 Cargo 命令均离线。
 2. 通过 `scripts/check-platforms check` 检查全工作区，包括测试代码。
-3. 运行平台、账号与适配器库单元测试，以及模拟服务管理测试。测试使用合成数据，无须原生客户端或真实账号。macOS 还会单独创建和删除临时钥匙串，检查读写与锁定后的拒绝。该项要求恰好一项测试通过，筛选结果为空时也会失败。
+3. 运行平台、账号与适配器库单元测试、Codex 和 Antigravity 的 `portable` 集成测试，以及模拟服务管理测试。测试使用合成数据，无须原生客户端或真实账号。macOS 还会单独创建和删除临时钥匙串，检查读写与锁定后的拒绝。该项要求恰好一项测试通过，筛选结果为空时也会失败。
 4. 运行两个打包格式的失败保护测试。再用 `scripts/check-platforms diagnostics --target <目标> --output-dir dist/native --smoke` 单独构建 release 诊断程序。脚本从归档回读程序，在当前系统验证目录选择、只读检查和节点命令限制。未通过不上传诊断包。
-5. 通过 `scripts/check-platforms package` 一次链接工作区默认的 release 二进制目标，逐个核对文件格式和目标架构。先用整套程序和插件运行平台测试，再单独打包通用节点。节点包的解压副本未通过实际运行检查时，不上传该节点包。CI 关闭跨模块链接优化以减少重复链接的构建开销。
+5. 通过 `scripts/check-platforms package` 一次链接工作区默认的 release 二进制目标，逐个核对文件格式和目标架构。先用整套程序和插件运行平台测试，再打包包含默认实例适配器的节点。节点包的解压副本未通过实际运行检查时，不上传该节点包。CI 关闭跨模块链接优化以减少重复链接的构建开销。
 
 两台运行器互不阻塞。一个平台的通过结果只覆盖该平台的测试，不代表另一个平台，也不能证明真实客户端登录、服务升级或断线恢复已经可用。本机复现步骤见[平台诊断](platforms.md)。在 macOS 选择祖先目录没有组写或其他用户写权限的独立临时目录，避免 `/tmp` 等共享位置影响目录检查。
 
@@ -47,4 +47,6 @@ python3 -B scripts/check-platforms package --target aarch64-apple-darwin --outpu
 - 追加 `.sha256` 的归档摘要，用于解压前校验归档。
 - 追加 `.manifest.sha256` 的包内清单摘要，用于核对 `SHA256SUMS` 本身。升级时请从可信渠道独立获取该值。
 
-只读诊断包单独构建并运行，必须拒绝初始化节点。通用节点验收不访问真实原生客户端，也不操作系统的实际常驻服务或用户账号。
+解压后的节点还会核对 Codex 与 Antigravity 的插件清单。两个插件仅面向 `default` 实例，提供 `runtime.status`、`account.status`、`account.login`、`account.verify` 和 `quota.collect`。这些能力只在本机可见，已配对中心查询节点时不会收到这些能力。节点包不含托管实例程序。
+
+只读诊断包使用 `diagnostics-only` 特性单独构建并运行，必须拒绝初始化节点。节点验收不访问真实原生客户端，也不操作系统的实际常驻服务或用户账号。

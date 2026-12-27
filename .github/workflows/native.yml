@@ -78,6 +78,10 @@ jobs:
         run: >-
           cargo test --locked --offline --target ${{ matrix.target }}
           --lib -p agentdrome-platform -p agentdrome-accounts -p agentdrome-agent-adapter
+      - name: Test Codex and Antigravity with isolated client fixtures
+        run: >-
+          cargo test --locked --offline --target ${{ matrix.target }}
+          -p agentdrome-codex -p agentdrome-antigravity --test portable
       - name: Check macOS Keychain access on a disposable test keychain
         if: runner.os == 'macOS'
         shell: bash
