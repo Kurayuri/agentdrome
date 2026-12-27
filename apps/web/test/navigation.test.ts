@@ -86,6 +86,18 @@ describe('navigation recommendations', () => {
     expect(routes(s)[0].contribution?.native).toBeUndefined()
   })
 
+  it('matches the host character policy for plugin page and group labels', () => {
+    for (const hidden of ['\u007f', '\u00ad', '\u{e0001}', '\u2028', '\u2029']) {
+      for (const field of ['label', 'group_label']) {
+        const bad = { ...entry, [field]: 'a' + hidden + 'b' }
+        expect(routes(snap([plugin('sample', [bad])]))).toHaveLength(0)
+      }
+    }
+    const good = { ...entry, label: '📊'.repeat(32), group_label: '分析 - 数据' }
+    expect(routes(snap([plugin('sample', [good])]))).toHaveLength(1)
+    expect(routes(snap([plugin('sample', [{ ...good, label: good.label + '图' }])]))).toHaveLength(0)
+  })
+
   it('does not merge arbitrary plugin groups or let them replace system links', () => {
     const s = snap([plugin('local', [{ ...entry, id: 'settings', group: 'system', group_label: '服务' }])])
     const result = menu(s)
