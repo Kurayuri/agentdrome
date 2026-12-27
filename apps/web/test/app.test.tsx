@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 import { saveToken, tokenKey } from '../src/api'
+import { emptyLayout, fold, layoutKey, rename, toggle } from '../src/navigation/layout'
 import type { Fields, Snapshot } from '../src/contracts'
 
 const home = { id: 'home', name: 'Test host', role: 'standalone', online: true, last_seen: 1 } as const
@@ -103,7 +104,33 @@ afterEach(() => {
   vi.unstubAllGlobals()
   history.replaceState(null, '', '/')
   sessionStorage.clear()
+  localStorage.removeItem(layoutKey(home.id, home.id))
   saveToken('')
+})
+
+it('searches visible pages by plugin and user group without invoking a plugin action', async () => {
+  const navigation = [
+    { id: 'start', version: 1, label: '设备启动器', group: 'devices', icon: 'cpu', order: 3, capabilities: ['runtime.start'] },
+    { id: 'secret', version: 1, label: '隐藏页', group: 'devices', icon: 'cpu', order: 4, capabilities: ['runtime.start'] },
+  ]
+  const plugin = { ...sample.plugins[0], manifest: { ...sample.plugins[0].manifest, navigation } }
+  const events = mockApi({ ...sample, plugins: [plugin] })
+  const layout = fold(toggle(rename(emptyLayout(), 'devices', '常用功能'), 'p/test/secret'), 'devices')
+  localStorage.setItem(layoutKey(home.id, home.id), JSON.stringify(layout))
+  sessionStorage.setItem(tokenKey, 'test-token')
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: '快速操作' }))
+  expect(screen.getByRole('searchbox', { name: '搜索可用能力' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '页面' }))
+  const search = screen.getByRole('searchbox', { name: '搜索导航页面' })
+  await user.type(search, '常用功能 test')
+  expect(screen.queryByText('隐藏页')).toBeNull()
+  expect(screen.getByRole('button', { name: /设备启动器/ })).toBeTruthy()
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(await screen.findByRole('heading', { level: 1, name: '设备启动器' })).toBeTruthy()
+  expect(location.hash).toBe('#p/test/start')
+  expect(events.some(e => e.body.capability === 'runtime.start')).toBe(false)
 })
 
 it('accepts a fragment token, erases it, and requires confirmation before applying a discovered action', async () => {

@@ -1,7 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowRight,
   Check,
   ChevronDown,
   KeyRound,
@@ -23,15 +22,16 @@ import {
   type Api,
 } from './api'
 import { consoleDiscovery } from './native/actions'
-import { actionKey, scope, type Action, type Host, type Request } from './contracts'
+import type { Host, Request } from './contracts'
 import { Workspace, useDashboard } from './dashboard'
 import { Navigation, useNavigation } from './navigation/Navigation'
 import { Route } from './navigation/Route'
+import { Commands } from './navigation/Commands'
 import { Editor as NavigationEditor } from './navigation/Editor'
 import { CollectionGuide } from './LocalSettings'
 import { BrowserLogin, revokeRemembered } from './local'
 import { NotificationListener } from './Notifications'
-import { Badge, Brand, Empty, Modal, Notice, Pending, time, translate } from './ui'
+import { Badge, Brand, Modal, Notice, Pending, time } from './ui'
 
 const ActionDialog = lazy(() => import('./ActionDialog').then(({ ActionDialog }) => ({ default: ActionDialog })))
 
@@ -67,77 +67,6 @@ function Login({ connect, expired }: { connect: (token: string) => void; expired
         </button>
       </form>
     </main>
-  )
-}
-
-function Commands({ onClose }: { onClose: () => void }) {
-  const {
-    actions,
-    launch,
-    snapshot: { node },
-  } = useDashboard()
-  const [term, setTerm] = useState('')
-  const [index, setIndex] = useState(0)
-  const hits = actions.filter((a) =>
-    [a.capability.id, a.capability.title, scope(a), a.plugin]
-      .join(' ')
-      .toLowerCase()
-      .includes(term.trim().toLowerCase()),
-  )
-  function open(action: Action) {
-    onClose()
-    launch({ action })
-  }
-  return (
-    <Modal title="快速操作" detail={'目标节点 · ' + node.name} onClose={onClose}>
-      <div className="modal-body">
-        <label className="filter expanded">
-          <Search size={17} />
-          <input
-            type="search"
-            autoFocus
-            aria-label="搜索可用能力"
-            placeholder="按应用、操作或能力 ID 搜索"
-            value={term}
-            onChange={(event) => {
-              setTerm(event.target.value)
-              setIndex(0)
-            }}
-            onKeyDown={(event) => {
-              if (!hits.length) return
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                open(hits[index] ?? hits[0])
-                return
-              }
-              if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
-              event.preventDefault()
-              const next = (index + (event.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length
-              setIndex(next)
-              document.getElementById('choice-' + next)?.scrollIntoView({ block: 'nearest' })
-            }}
-          />
-        </label>
-        <div className="choices">
-          {hits.map((action, i) => (
-            <button
-              id={'choice-' + i}
-              className={i === index ? 'selected' : ''}
-              key={actionKey(action)}
-              onClick={() => open(action)}
-            >
-              <span className="stack">
-                <strong>{[scope(action), action.capability.title].filter(Boolean).join(' · ')}</strong>
-                <small>{action.capability.id}</small>
-              </span>
-              <span className="ml-auto muted">{translate(action.capability.effect)}</span>
-              <ArrowRight size={14} />
-            </button>
-          ))}
-          {!hits.length && <Empty title="未找到可用能力" />}
-        </div>
-      </div>
-    </Modal>
   )
 }
 
@@ -296,7 +225,7 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
       {overlay === 'organize' && (
         <NavigationEditor catalog={nav.menu} initial={nav.layout} close={close} save={nav.save} />
       )}
-      {overlay === 'commands' && <Commands onClose={close} />}
+      {overlay === 'commands' && <Commands sections={nav.visible} onClose={close} />}
       {overlay === 'switch' && <SwitchNode onClose={close} />}
       {overlay === 'menu' && (
         <Modal title="主导航" onClose={close} className="drawer">
