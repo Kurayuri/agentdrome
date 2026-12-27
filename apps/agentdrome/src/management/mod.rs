@@ -5,6 +5,7 @@ mod collection;
 mod contract;
 mod delegation;
 mod journal;
+mod login;
 mod pairing;
 
 use crate::{
@@ -31,6 +32,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &collection::Collection,
         &delegation::Delegates,
         &pairing::Pairing,
+        &login::Login,
     ]
 }
 
@@ -61,6 +63,7 @@ pub struct Management {
     console: OnceLock<Console>,
     journal: Mutex<Journal>,
     pairing: pairing::State,
+    login: login::Sessions,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
     // specific resource revision they are about to change.
@@ -73,6 +76,7 @@ impl Management {
             console: OnceLock::new(),
             journal: Mutex::new(Journal::open(store)?),
             pairing: Default::default(),
+            login: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),
         })

@@ -97,7 +97,6 @@ pub struct Relay {
 pub enum Risk {
     Read,
     Change,
-    #[cfg_attr(not(test), allow(dead_code))] // Used by sensitive module queries.
     SensitiveRead,
     Privileged,
 }
@@ -134,7 +133,6 @@ impl Action {
         self.local_only = true;
         self
     }
-    #[cfg_attr(not(test), allow(dead_code))] // Modules may opt in to per-instance grants.
     pub const fn scoped(mut self) -> Self {
         self.scoped = true;
         self

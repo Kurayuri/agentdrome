@@ -121,7 +121,7 @@ fn validate(root: &File) -> Result<Report> {
     // Restoring an archive must not revive revoked browser credentials.
     // The recovered owner performs a new one-time trust bootstrap.
     db.execute(
-        "DELETE FROM kv WHERE k IN ('console.devices.v1','console.identity.v1','console.bootstrap.v1','management.delegation.v1')",
+        "DELETE FROM kv WHERE k IN ('console.devices.v1','console.identity.v1','console.bootstrap.v1','management.delegation.v1') OR k GLOB 'management.login.v1.*'",
         [],
     )?;
     let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;

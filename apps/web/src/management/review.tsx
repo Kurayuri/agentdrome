@@ -28,6 +28,8 @@ const names: Record<string, string> = {
   expires_at: '有效期至', target: '目标', app: '应用', instance: '实例',
   requires_quota: '需要配额授权', action: '操作', status: '状态', plugin: '插件',
   permissions: '权限', version: '版本', title: '名称', description: '说明', reason: '原因',
+  account_fingerprint: '账号指纹', workspace_fingerprint: '工作区指纹', observed_at: '上次核实',
+  state: '状态', method: '方式', client: '客户端', workspace: '工作区',
   account: '账号', model: '模型', enabled: '启用', provider: '供应商', path: '位置',
   source: '来源', digest: '摘要', size: '字节数', dependencies: '依赖', executable: '客户端',
   warning: '提示', grants: '授权', added: '新增', removed: '移除', retained: '保留',

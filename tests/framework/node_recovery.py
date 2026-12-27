@@ -139,6 +139,7 @@ class NodeRecovery(unittest.TestCase):
             INSERT OR REPLACE INTO kv VALUES('console.identity.v1','{"synthetic":"revoked"}');
             INSERT OR REPLACE INTO kv VALUES('console.bootstrap.v1','{"synthetic":"expired"}');
             INSERT OR REPLACE INTO kv VALUES('management.delegation.v1','{"revision":2,"scopes":["collection.write"]}');
+            INSERT OR REPLACE INTO kv VALUES('management.login.v1.node.operator.codex','{"grant":2}');
             INSERT OR REPLACE INTO kv VALUES('from-wal','"committed"');
         """)
         private(self.home / "endpoint.json", b"old-endpoint-access-token")
@@ -177,7 +178,7 @@ class NodeRecovery(unittest.TestCase):
         self.assertFalse((copy / "endpoint.json").exists())
         self.assertFalse((copy / "bootstrap.txt").exists())
         with closing(sqlite3.connect(copy / "host.sqlite3")) as recovered:
-            self.assertEqual(recovered.execute("SELECT k FROM kv WHERE k LIKE 'console.%' OR k='management.delegation.v1'").fetchall(), [])
+            self.assertEqual(recovered.execute("SELECT k FROM kv WHERE k LIKE 'console.%' OR k='management.delegation.v1' OR k GLOB 'management.login.v1.*'").fetchall(), [])
         self.assertFalse((copy / "data/pricing/rates.lock").exists())
         self.assertFalse((copy / "data/accounts/vault.key").exists())
         self.assertFalse((copy / "data/sample-quota/journal.db-shm").exists())

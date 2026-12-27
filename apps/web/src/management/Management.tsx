@@ -19,9 +19,11 @@ const none: Action[] = []
 const Collection = lazy(() => import('./Collection').then(({ Collection }) => ({ default: Collection })))
 const History = lazy(() => import('./History').then(({ History }) => ({ default: History })))
 const Pairing = lazy(() => import('./pairing/Pairing').then(({ Pairing }) => ({ default: Pairing })))
+const Login = lazy(() => import('./login/Login').then(({ Login }) => ({ default: Login })))
 const panels = {
   collection: ['采集计划', Collection],
   pairing: ['配对与委托', Pairing],
+  login: ['官方登录', Login],
   history: ['操作记录', History],
 } as const
 
