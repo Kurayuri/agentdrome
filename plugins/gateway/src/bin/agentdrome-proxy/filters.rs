@@ -162,3 +162,59 @@ pub(super) fn evidence(encoded: &str, failure: Option<&str>) -> Result<Vec<Pin>>
     );
     Ok(pins)
 }
+
+/// The controller edits only one pin and mirrors it to existing alternatives.
+/// Revocation never depends on a working upstream, account or implementation.
+pub(super) fn change(
+    ctx: &impl Host,
+    call: &super::Call,
+    db: &rusqlite::Connection,
+    mut route: Route,
+) -> Result<Value> {
+    let stage = Stage::deserialize(&call.input["stage"])?;
+    let id = string(&call.input, "id")?;
+    let digest = string(&call.input, "digest")?;
+    let allow = call.input["allow"]
+        .as_bool()
+        .context("请确认是否授予正文访问")?;
+    let before = &route.filters;
+    let old = before.iter().find(|pin| pin.stage == stage);
+    let mut after: Vec<_> = before
+        .iter()
+        .filter(|pin| pin.stage != stage)
+        .cloned()
+        .collect();
+    if allow {
+        let pin = Pin::resolved(ctx, stage)
+            .filter(|pin| pin.id == id && pin.digest == digest)
+            .context("目标阶段的绑定或摘要已变化")?;
+        ensure!(old != Some(&pin), "当前阶段已授权该版本");
+        after.push(pin);
+        after.sort_by_key(|pin| pin.stage);
+        check_route(&route, &after)?;
+    } else {
+        ensure!(
+            old.is_some_and(|pin| pin.id == id && pin.digest == digest),
+            "未找到目标阶段的原授权"
+        );
+    }
+    let report = json!({"app":call.app,"stage":stage,"allow":allow,"id":id,
+        "digest":digest,"before":before,"after":after,"generation":route.generation});
+    if call.phase == super::Phase::Apply {
+        ensure!(call.preview.as_ref() == Some(&report), "代理或原授权已改变");
+        route.assign_filters(after);
+        route.assign_generation(uuid::Uuid::new_v4());
+        ensure!(
+            db.execute(
+                "UPDATE routes SET body=?1 WHERE app=?2",
+                (serde_json::to_string(&route)?, &call.app)
+            )? == 1,
+            "原授权已改变"
+        );
+        ensure!(
+            super::load(db, &call.app)? == Some(route),
+            "本机授权回读失败"
+        );
+    }
+    Ok(report)
+}

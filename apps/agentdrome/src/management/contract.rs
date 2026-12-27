@@ -26,6 +26,7 @@ pub enum Command {
     Query { action: String, input: Value },
     Preview { action: String, input: Value },
     Confirm { id: Uuid, ticket: String },
+    Upload { id: Uuid, offset: u64, data: String },
     Cancel { id: Uuid },
     Get { id: Uuid },
     List {},

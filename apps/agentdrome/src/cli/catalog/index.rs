@@ -40,7 +40,7 @@ struct Source {
     plugins: Vec<Declaration>,
 }
 
-pub(super) struct Index {
+pub(crate) struct Index {
     dir: File,
     path: String,
     digest: String,

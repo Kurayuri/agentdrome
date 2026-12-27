@@ -270,10 +270,14 @@ pub fn grants(new_home: bool) -> Grants {
         .allow("proxy", "routing.select")
         .serialized_service("proxy.dispatch")
         .serialized_service("proxy.finish")
+        .serialized_service("proxy.filters")
+        .serialized_service("proxy.filter")
         .builtin_only(
             "proxy",
             &[
                 "proxy.configure",
+                "proxy.filters",
+                "proxy.filter",
                 "proxy.status",
                 "proxy.resolve",
                 "proxy.history",

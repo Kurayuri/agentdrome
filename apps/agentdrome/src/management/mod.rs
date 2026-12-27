@@ -7,6 +7,7 @@ mod delegation;
 mod journal;
 mod login;
 mod pairing;
+mod plugins;
 
 use crate::{
     host::{App, invalid},
@@ -33,6 +34,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &delegation::Delegates,
         &pairing::Pairing,
         &login::Login,
+        &plugins::Plugins,
     ]
 }
 
@@ -64,6 +66,7 @@ pub struct Management {
     journal: Mutex<Journal>,
     pairing: pairing::State,
     login: login::Sessions,
+    uploads: plugins::Uploads,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
     // specific resource revision they are about to change.
@@ -77,6 +80,7 @@ impl Management {
             journal: Mutex::new(Journal::open(store)?),
             pairing: Default::default(),
             login: Default::default(),
+            uploads: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),
         })
@@ -100,6 +104,7 @@ impl Management {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 let Some(app) = weak.upgrade() else { break };
+                app.management.uploads.prune();
                 if let Ok(mut journal) = app.management.journal() {
                     let _ = journal.prune(app.core.store());
                 }
@@ -301,6 +306,25 @@ async fn target(app: &App, actor: Actor, req: Request) -> Outcome<Value> {
                 return Err(contract::changed());
             }
             service.journal()?.preview(&ctx, generation, input, plan)?
+        }
+        Command::Upload { id, offset, data } => {
+            // Chunks can only extend an already-approved upload. The slot
+            // verifies the exact session, offset, byte count and file digest.
+            let (_, action) = lookup("plugins.upload")?;
+            let scope = Scope::default();
+            let revision = authority::authorize(app, &actor, action, &scope, true)?;
+            let ctx = Context {
+                app,
+                actor: &actor,
+                source: source.as_deref(),
+                operation: id,
+                scope: &scope,
+                action,
+                revision,
+            };
+            let receipt = plugins::upload_chunk(&ctx, id, offset, data)?;
+            ctx.check()?;
+            receipt
         }
         Command::Confirm { id, ticket } => {
             let app = service.console()?.app.upgrade().ok_or_else(unavailable)?;

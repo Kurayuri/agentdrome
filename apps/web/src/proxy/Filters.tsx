@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { appName } from '../contracts'
+import { useIdentity } from '../identity/Identity'
 import { Notice } from '../ui'
 import {
   compatibleStage,
@@ -89,6 +90,13 @@ export function FilterEditor({
   onChange: (filters: Filter[]) => void
 }) {
   const [open, setOpen] = useState(false)
+  const { admin } = useIdentity()
+  if (admin) return (
+    <div className="stack">
+      <FilterSummary items={selected} />
+      <small>请在管理中心 → 插件与套件中为 {appName(app)} 安装并绑定处理器，再到「正文访问」逐阶段核准或撤回授权。</small>
+    </div>
+  )
   const expanded =
     open ||
     selected.some(

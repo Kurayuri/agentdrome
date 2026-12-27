@@ -1,0 +1,34 @@
+.pm, .pm-section, .pm-item {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+.pm { font-size: 13px; color: #253150; }
+.pm .panel { min-width: 0; align-self: start; }
+.pm-section { padding: 14px 18px 18px; }
+.pm-item { padding: 14px; border: 1px solid var(--line); border-radius: 10px; gap: 8px; }
+.pm-item strong { color: #202947; font-size: 14px; }
+.pm p, .pm small { color: #50607d; line-height: 1.65; }
+.pm small { font-size: 12px; }
+.pm code { display: block; color: #394984; padding: 6px 9px; border-radius: 5px; background: #f2f5fc; font-size: 12px; }
+.pm .pm-row { display: flex; align-items: center; gap: 8px 13px; flex-wrap: wrap; }
+.pm .pm-row small { margin-inline-start: auto; }
+.pm .pm-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+.pm label { display: grid; gap: 5px; min-width: 0; }
+.pm .pm-check { display: flex; align-items: center; gap: 6px; }
+.pm input:not([type=checkbox]), .pm select {
+  padding: 8px 10px; min-width: 0; max-width: 100%; border-radius: 8px;
+  background: white; border: 1px solid var(--line); font-size: 13px;
+}
+.pm .btn { justify-self: start; white-space: normal; }
+.pm input[type=file]::file-selector-button { margin-right: 8px; color: #364993; cursor: pointer; }
+.pm .btn[aria-pressed=true] { background: #3f4da5; border-color: #3f4da5; color: white; }
+.pm-note { background: #edf1ff; border-radius: 8px; padding: 12px 15px; line-height: 1.65; color: #354386; }
+@media (max-width: 720px) {
+  .pm .pm-grid { grid-template-columns: minmax(0,1fr); }
+  .pm .pm-row small { margin-inline-start: 0; }
+  .pm-section, .pm-item { padding: 11px; }
+}

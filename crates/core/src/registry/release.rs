@@ -49,8 +49,17 @@ impl Candidate {
     /// already pinned an open file need not resolve an external path again.
     pub(super) async fn copy(
         store: &Store,
+        source: impl std::io::Read,
+        expected: Option<&str>,
+    ) -> Outcome<Self> {
+        Self::copy_checked(store, source, expected, || Ok(())).await
+    }
+
+    pub(super) async fn copy_checked(
+        store: &Store,
         mut source: impl std::io::Read,
         expected: Option<&str>,
+        admit: impl FnOnce() -> Outcome<()> + Send,
     ) -> Outcome<Self> {
         let dir = store.home().join("installed");
         private_dir(&dir).map_err(internal_error)?;
@@ -75,6 +84,7 @@ impl Candidate {
                 "Executable differs from the selected version. Preview again.",
             ));
         }
+        admit()?;
         let manifest = process::describe(&staged, store.home()).await?;
         if digest(&staged)? != hash {
             return Err(bad("Executable changed during discovery"));
@@ -87,6 +97,13 @@ impl Candidate {
     }
 
     pub(super) fn publish(self, store: &Store) -> Outcome<PathBuf> {
+        // Web approval and publication can span separate management requests.
+        // Refuse a replaced temporary file or link even after discovery.
+        if !fs::symlink_metadata(&self.staged).is_ok_and(|m| m.is_file())
+            || digest(&self.staged)? != self.hash
+        {
+            return Err(Fault::new("conflict", "Staged program changed"));
+        }
         let file = installed(store.home(), &self.hash);
         self.staged.persist(&file).map_err(internal_error)?;
         Ok(file)
@@ -175,7 +192,9 @@ impl Registry {
             reasons.push("incompatible_binding");
         }
         json!({"manifest":m,"sha256":hash,"dependencies":dependencies,"bindings":bindings,
-            "groups":groups,"grants":grants,"changes_grants":false,"changes_bindings":false,
+            "groups":groups,"grants":grants,
+            "changes_grants":!grants.is_empty() && self.installed_digest(&m.id).is_some_and(|old|old!=hash),
+            "changes_bindings":false,
             "current_version":previous.map(|p|&p.version),"current_sha256":self.config.installed.get(&m.id),
             "in_place":reasons.is_empty(),"reasons":reasons})
     }
@@ -233,6 +252,8 @@ impl Registry {
         self.compatible(&candidate.manifest)?;
         let mut report = self.report(&candidate);
         report["rollback"] = json!(rollback);
+        report["changes_grants"] = json!(!current.info.grants.is_empty());
+        report["next_grants"] = json!([]);
         if !rollback {
             self.verify_executable(current)?;
         }
@@ -250,11 +271,27 @@ impl Registry {
                 "An in-place change requires an ungrouped read-only plugin and unchanged contract, scope and privileges",
             ));
         }
+        let version = Version {
+            hash: candidate.hash.clone(),
+            manifest: candidate.manifest.clone(),
+        };
+        candidate.publish(store)?;
+        self.publish_replacement(store, version)?;
+        Ok(report)
+    }
+
+    pub(super) fn publish_replacement(&mut self, store: &Store, candidate: Version) -> Outcome<()> {
+        let id = candidate.manifest.id.as_str();
+        let current = self.plugin(id)?;
         let mut info = current.info.clone();
+        // Grants are approvals of a particular program. A rollback is also a
+        // digest change. Do not silently restore previously revoked authority.
+        info.grants.clear();
         info.manifest = candidate.manifest.clone();
         info.status = if info.enabled { "ready" } else { "disabled" }.into();
         info.error = None;
         let mut next = self.config.clone();
+        next.grants.remove(id);
         let old_hash = next
             .installed
             .insert(id.into(), candidate.hash.clone())
@@ -275,9 +312,10 @@ impl Registry {
         } else {
             next.previous.remove(id);
         }
-        let exe = candidate.publish(store)?;
+        let id = id.to_owned();
+        let exe = installed(store.home(), &candidate.hash);
         self.persist(store, next)?;
-        self.plugins.insert(id.into(), Plugin { info, exe });
-        Ok(report)
+        self.plugins.insert(id, Plugin { info, exe });
+        Ok(())
     }
 }

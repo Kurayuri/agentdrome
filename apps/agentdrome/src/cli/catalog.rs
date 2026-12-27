@@ -2,6 +2,7 @@
 //! declaration file directly, without initializing a host or probing a program.
 mod files;
 mod index;
+pub(crate) use index::Index;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,7 @@ use agentdrome_contracts::{Fault, Outcome, valid_id};
 use agentdrome_core::Core;
 use anyhow::{Result, ensure};
 use clap::{Args, Subcommand};
-use index::{Index, hash, version};
+use index::{hash, version};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

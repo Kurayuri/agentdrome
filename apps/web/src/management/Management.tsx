@@ -20,19 +20,21 @@ const Collection = lazy(() => import('./Collection').then(({ Collection }) => ({
 const History = lazy(() => import('./History').then(({ History }) => ({ default: History })))
 const Pairing = lazy(() => import('./pairing/Pairing').then(({ Pairing }) => ({ default: Pairing })))
 const Login = lazy(() => import('./login/Login').then(({ Login }) => ({ default: Login })))
+const Plugins = lazy(() => import('./plugins/Plugins').then(({ Plugins }) => ({ default: Plugins })))
 const panels = {
   collection: ['采集计划', Collection],
   pairing: ['配对与委托', Pairing],
   login: ['官方登录', Login],
+  plugins: ['插件与套件', Plugins],
   history: ['操作记录', History],
 } as const
 
 type Panel = keyof typeof panels
 
-export function Console({ close }: { close: () => void }) {
+export function Console({ close, initialPanel = 'collection' }: { close: () => void; initialPanel?: Panel }) {
   const { api, snapshot: { node }, local } = useDashboard()
   const client = useQueryClient()
-  const [panel, setPanel] = useState<Panel>('collection')
+  const [panel, setPanel] = useState<Panel>(initialPanel)
   const [epoch, update] = useState(0)
   const [draft, setDraft] = useState<Draft>()
   const [status, setStatus] = useState<{ message: string; failure?: boolean }>()

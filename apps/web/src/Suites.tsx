@@ -2,6 +2,7 @@ import './suites.css'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, Stethoscope } from 'lucide-react'
 import { appName, type Suite, type SuiteMember } from './contracts'
+import { useIdentity } from './identity/Identity'
 import { useDashboard } from './dashboard'
 import { Badge, Notice, Panel, Table } from './ui'
 
@@ -38,6 +39,7 @@ function memberRow(item: SuiteMember) {
 }
 
 function SuiteDetails({suite}:{suite:Suite}) {
+  const { admin } = useIdentity()
   const installed = suite.installed_version
   const required = suite.members.filter((item)=>!item.optional)
   const missing = required.filter((item)=>!item.selected).length
@@ -56,9 +58,11 @@ function SuiteDetails({suite}:{suite:Suite}) {
       {suite.members.map(memberRow)}
     </Table>
     <p className="panel-note">
+      {admin ? '在管理中心 → 插件与套件 → 套件中添加可选组件或核对移除清单。' : <>
       在本机预演 <code>agentdrome suite {installed ? 'upgrade' : 'install'} {suite.id}</code>。
       可用 <code>--include</code> 指定可选模块，核对后追加 <code>--apply</code>。
       {installed && <>移除前运行 <code>agentdrome suite remove {suite.id}</code> 检查保留清单。</>}
+      </>}
     </p>
   </details>
 }
@@ -72,6 +76,7 @@ const problemLabels:Record<string,string> = {
 
 export function Suites(){
   const {api,snapshot}=useDashboard()
+  const { admin } = useIdentity()
   const report=useQuery({
     queryKey:['plugin-diagnostics',snapshot.node.id,snapshot.bindings,
       snapshot.plugins.map(p=>[p.manifest.id,p.manifest.version,p.status,p.grants])],
@@ -83,7 +88,7 @@ export function Suites(){
       <Stethoscope size={15}/>{report.isFetching?'正在核对':'检查插件'}
     </button>
   }>
-    <p className="panel-note">展开查看依赖与当前绑定。安装、升级和新增授权需在本机命令行确认。套件保留自选实现，移除时保留共享插件和数据。</p>
+    <p className="panel-note">展开查看依赖与当前绑定。{admin ? '在管理中心 → 插件与套件中预演并确认变更。' : '安装、升级和新增授权需在本机命令行确认。'}套件保留自选实现，移除时保留共享插件和数据。</p>
     {report.error && <Notice>{report.error.message}</Notice>}
     {report.data && !report.isError && <div aria-live="polite">
       <p className="panel-note">已核对 {report.data.checked} 个插件，{report.data.issues.length} 项提示。可选模块按需启用。</p>

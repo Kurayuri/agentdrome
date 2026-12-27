@@ -46,6 +46,22 @@ pub(super) fn manifest() -> Manifest {
                   "allow_retry":{"type":"boolean","title":"允许安全重试","default":false}}})),
     )
     .capability(
+        Capability::new("proxy.filters", "核对已保存的正文授权", Effect::Read)
+            .visibility(Visibility::Private)
+            .input(json!({"type":"object","additionalProperties":false})),
+    )
+    .capability(
+        Capability::new("proxy.filter", "管理单阶段正文授权", Effect::Write)
+            .visibility(Visibility::Private)
+            .resource("proxy")
+            .input(json!({"type":"object","additionalProperties":false,
+                "required":["stage","id","digest","allow"],
+                "properties":{"stage":{"enum":["request","privacy","event"]},
+                    "allow":{"type":"boolean"},
+                    "id":{"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"},
+                    "digest":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})),
+    )
+    .capability(
         Capability::new("proxy.resolve", "校验本次代理授权", Effect::Read)
             .visibility(Visibility::Private)
             .input(json!({"type":"object","additionalProperties":false,

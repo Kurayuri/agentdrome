@@ -69,7 +69,7 @@ fn differences(before: Option<&[String]>, after: &[String]) -> Value {
 }
 
 impl Registry {
-    fn review(&self, node: &str, entry: &CatalogEntry) -> Value {
+    pub(super) fn review(&self, node: &str, entry: &CatalogEntry) -> Value {
         let m = &entry.manifest;
         let id = &m.id;
         let current = self.plugins.get(id);

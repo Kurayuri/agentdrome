@@ -274,6 +274,17 @@ fn invoke(ctx: &mut impl Host, call: &Call, db: &Connection, now: i64) -> Result
         ("proxy.configure", Phase::Preview | Phase::Apply) => {
             configure(ctx, call, db, load(db, &call.app)?)
         }
+        ("proxy.filters", Phase::Query) => {
+            let route = load(db, &call.app)?;
+            Ok(json!({"app":call.app,"enabled":route.is_some(),
+                "protocol":route.as_ref().map(|r|&r.protocol),
+                "filters":route.as_ref().map(|r|r.filters.as_slice()).unwrap_or_default(),
+                "available_filters":filters::available(ctx,&call.app)}))
+        }
+        ("proxy.filter", Phase::Preview | Phase::Apply) => {
+            let route = load(db, &call.app)?.context("请先设置本机代理")?;
+            filters::change(ctx, call, db, route)
+        }
         ("proxy.dispatch", Phase::Apply) => dispatch::dispatch(ctx, call, db, now),
         ("proxy.finish", Phase::Apply) => attempts::finish(db, call, now),
         ("proxy.history", Phase::Query) => attempts::history(db, call),

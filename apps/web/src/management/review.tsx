@@ -32,6 +32,9 @@ const names: Record<string, string> = {
   state: '状态', method: '方式', client: '客户端', workspace: '工作区',
   account: '账号', model: '模型', enabled: '启用', provider: '供应商', path: '位置',
   source: '来源', digest: '摘要', size: '字节数', dependencies: '依赖', executable: '客户端',
+  sha256: 'SHA-256 摘要', scope: '作用范围', binding: '能力绑定', capability: '能力', allow: '允许',
+  registry: '插件登记', requested: '申请', implementation: '实现', catalog: '目录', stages: '阶段',
+  stage: '阶段', filters: '过滤器', generation: '代际', instance_id: '实例标识', global: '全局',
   warning: '提示', grants: '授权', added: '新增', removed: '移除', retained: '保留',
 }
 

@@ -1,0 +1,214 @@
+use super::*;
+use crate::{Grants, Store};
+use agentdrome_contracts::{Capability, Effect, Manifest, Visibility};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    path::Path,
+};
+
+fn program(home: &Path, id: &str, version: &str) -> (File, u64, String) {
+    let manifest = Manifest::new(id, "Reader", "")
+        .version(version)
+        .requires("fixture.private")
+        .capability(Capability::new(format!("{id}.query"), "Read", Effect::Read));
+    let response = json!({"jsonrpc":"2.0","result":manifest,"id":1});
+    let text = format!(
+        r#"#!/bin/sh
+read frame
+case "$frame" in
+    *'"method":"manifest"'*)
+        echo {id} >> "$AGENTDROME_HOME/runs"
+        echo '{response}';;
+    *)
+        echo '{{"jsonrpc":"2.0","id":2,"method":"host.call","params":{{"capability":"fixture.private","input":{{}}}}}}'
+        read answer
+        case "$answer" in
+            *'"error":'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"accepted":false}}}}';;
+            *) echo '{{"jsonrpc":"2.0","id":1,"result":{{"accepted":true}}}}';;
+        esac;;
+esac
+"#
+    );
+    let path = home.join(id);
+    fs::write(&path, &text).unwrap();
+    (
+        File::open(&path).unwrap(),
+        text.len() as u64,
+        hex::encode(Sha256::digest(text.as_bytes())),
+    )
+}
+
+async fn core(home: &Path) -> std::sync::Arc<Core> {
+    use std::os::unix::fs::PermissionsExt;
+    let store = Store::open(home).unwrap();
+    let node = store.identity(None, Some("fixture")).unwrap();
+    let owner = Manifest::new("owner", "Private", "").capability(
+        Capability::new("fixture.private", "Private", Effect::Read).visibility(Visibility::Private),
+    );
+    let executable = home.join("owner");
+    let response = json!({"jsonrpc":"2.0","result":owner,"id":1});
+    fs::write(
+        &executable,
+        format!("#!/bin/sh\nread frame\nprintf '%s\\n' '{response}'\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    Core::open(
+        store,
+        node,
+        vec![("owner".into(), executable)],
+        Grants::default(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn prepare(core: &Core, id: &str, version: &str) -> WebCandidate {
+    let (file, size, sha) = program(core.store().home(), id, version);
+    core.web_discover(file, size, &sha, None, || Ok(()))
+        .await
+        .unwrap()
+}
+
+async fn publish(core: &Core, id: &str, version: &str) {
+    let program = prepare(core, id, version).await;
+    let plan = core.web_program_plan(&program).await.unwrap();
+    core.web_publish(program, &plan, || Ok(())).await.unwrap();
+}
+
+async fn allow(core: &Core, id: &str) {
+    let change = || WebChange::Dependency {
+        id: id.into(),
+        capability: "fixture.private".into(),
+        allow: true,
+    };
+    let plan = core.web_change(change(), None, || Ok(())).await.unwrap();
+    core.web_change(change(), Some(&plan), || Ok(()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn digest_and_approval_gate_execution_and_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("state");
+    let core = core(&home).await;
+    let (file, size, _) = program(&home, "first", "1");
+    assert!(
+        core.web_discover(file, size, &"0".repeat(64), None, || panic!(
+            "bad hash reached admission"
+        ))
+        .await
+        .is_err()
+    );
+    let (file, size, sha) = program(&home, "first", "1");
+    assert!(
+        core.web_discover(file, size, &sha, None, || Err(changed()))
+            .await
+            .is_err()
+    );
+    assert!(!home.join("runs").exists());
+    let candidate = prepare(&core, "first", "1").await;
+    let plan = core.web_program_plan(&candidate).await.unwrap();
+    assert!(
+        core.web_publish(candidate, &plan, || Err(changed()))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(home.join("runs")).unwrap(), "first\n");
+    assert!(core.registry.read().await.plugin("first").is_err());
+
+    let candidate = prepare(&core, "first", "1").await;
+    let plan = core.web_program_plan(&candidate).await.unwrap();
+    let file = fs::read_dir(home.join("installed"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(file, "changed").unwrap();
+    assert!(core.web_publish(candidate, &plan, || Ok(())).await.is_err());
+    assert!(core.registry.read().await.plugin("first").is_err());
+}
+
+#[tokio::test]
+async fn changing_releases_never_inherits_grants_or_changes_another_plugin() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("state");
+    let core = core(&home).await;
+    for id in ["first", "second"] {
+        publish(&core, id, "1").await;
+        allow(&core, id).await;
+    }
+    publish(&core, "first", "2").await;
+    assert!(
+        core.registry
+            .read()
+            .await
+            .plugin("first")
+            .unwrap()
+            .info
+            .grants
+            .is_empty()
+    );
+    allow(&core, "first").await;
+    let plan = core.web_rollback("first", None, || Ok(())).await.unwrap();
+    assert!(
+        core.web_rollback("first", Some(&plan), || Err(changed()))
+            .await
+            .is_err()
+    );
+    core.web_rollback("first", Some(&plan), || Ok(()))
+        .await
+        .unwrap();
+    let registry = core.registry.read().await;
+    let first = &registry.plugin("first").unwrap().info;
+    assert_eq!(first.manifest.version, "1");
+    assert!(first.grants.is_empty() && !first.enabled);
+    assert_eq!(
+        registry.plugin("second").unwrap().info.grants,
+        ["fixture.private"]
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("runs")).unwrap(),
+        "first\nsecond\nfirst\n"
+    );
+}
+
+#[tokio::test]
+async fn revocation_denies_the_very_next_process_callback() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = core(&temp.path().join("state")).await;
+    publish(&core, "first", "1").await;
+    let enable = || WebChange::Enabled {
+        id: "first".into(),
+        enabled: true,
+    };
+    let preview = core.web_change(enable(), None, || Ok(())).await.unwrap();
+    core.web_change(enable(), Some(&preview), || Ok(()))
+        .await
+        .unwrap();
+    async fn accepted(core: &Core) -> bool {
+        core.invoke(Invoke::new("first.query", json!({})), crate::Origin::Local)
+            .await
+            .unwrap()
+            .result["accepted"]
+            .as_bool()
+            .unwrap()
+    }
+    assert!(!accepted(&core).await);
+    allow(&core, "first").await;
+    assert!(accepted(&core).await);
+    let revoke = || WebChange::Dependency {
+        id: "first".into(),
+        capability: "fixture.private".into(),
+        allow: false,
+    };
+    let preview = core.web_change(revoke(), None, || Ok(())).await.unwrap();
+    assert!(accepted(&core).await);
+    core.web_change(revoke(), Some(&preview), || Ok(()))
+        .await
+        .unwrap();
+    assert!(!accepted(&core).await);
+}

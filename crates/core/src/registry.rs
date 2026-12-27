@@ -5,8 +5,10 @@ mod management;
 mod release;
 mod suite;
 mod target;
+mod web;
 pub use catalog::{CatalogEntry, check_manifest};
 pub use suite::{Member, Suite};
+pub use web::{WebCandidate, WebChange};
 #[cfg(test)]
 mod tests;
 use crate::policy::{Group, Scope};

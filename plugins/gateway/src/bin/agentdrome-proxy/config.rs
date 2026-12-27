@@ -126,6 +126,15 @@ impl Route {
         route
     }
 
+    pub(super) fn assign_filters(&mut self, pins: Vec<filters::Pin>) {
+        if let Some(routing) = &mut self.routing {
+            for alt in &mut routing.alternatives {
+                alt.route.filters.clone_from(&pins);
+            }
+        }
+        self.filters = pins;
+    }
+
     pub fn assign_generation(&mut self, generation: Uuid) {
         self.generation = generation;
         if let Some(r) = &mut self.routing {

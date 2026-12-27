@@ -1,7 +1,7 @@
 import { Suites } from './Suites'
 import { AccountTransfers, accountTransfer } from './AccountTransfers'
 import { ManagedTransfers, pinnedSelection } from './ManagedTransfers'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Box, ChevronDown, Puzzle, Search } from 'lucide-react'
 import {
   actionKey,
@@ -12,9 +12,12 @@ import {
   type Action,
   type Plugin,
 } from './contracts'
+import { useIdentity } from './identity/Identity'
 import { useDashboard } from './dashboard'
 import { management } from './pluginManagement'
-import { Badge, Empty, Notice, Panel, Table, translate } from './ui'
+import { Badge, Empty, Notice, Panel, Pending, Table, translate } from './ui'
+
+const Console = lazy(() => import('./management/Management').then(({ Console }) => ({ default: Console })))
 
 function bind(action: Action) {
   return management('bind', '绑定到 ' + action.plugin, { ...bindingFor(action) })
@@ -66,15 +69,16 @@ function bindingLabel(action: Action) {
 
 function PluginRow({ entry, standby }: { entry: Plugin; standby?: boolean }) {
   const { snapshot, local, actions, launch } = useDashboard()
+  const { admin } = useIdentity()
   const { manifest, enabled, error, status, builtin } = entry
   const isLocal = snapshot.node.id === local.id
   const canUninstall =
-    isLocal && !builtin && !enabled && !snapshot.bindings.some((b) => b.plugin === manifest.id)
+    !admin && isLocal && !builtin && !enabled && !snapshot.bindings.some((b) => b.plugin === manifest.id)
   const grants = isLocal ? entry.grants : undefined
   const missing = isLocal ? (entry.missing_grants ?? []) : []
   const offers = manifest.capabilities.filter((cap) => visible(cap, isLocal, snapshot.node.role))
   const candidate =
-    isLocal &&
+    !admin && isLocal &&
     status === 'disabled' &&
     manifest.apps.length === 1 &&
     manifest.capabilities.length === 1 &&
@@ -124,7 +128,7 @@ function PluginRow({ entry, standby }: { entry: Plugin; standby?: boolean }) {
               卸载
             </button>
           )}
-          {isLocal && !standby && (enabled || status !== 'failed') && (
+          {!admin && isLocal && !standby && (enabled || status !== 'failed') && (
             <button
               className="btn small"
               onClick={() =>
@@ -141,7 +145,7 @@ function PluginRow({ entry, standby }: { entry: Plugin; standby?: boolean }) {
         </div>
       </header>
       {manifest.description && <p className="muted">{manifest.description}</p>}
-      {standby && <p className="muted">账号库迁移候选需保持停用，请按本机终端步骤切换。</p>}
+      {!admin && standby && <p className="muted">账号库迁移候选需保持停用，请按本机终端步骤切换。</p>}
       {error && <Notice>{error}</Notice>}
       {missing.length > 0 && (
         <p className="grant-note">
@@ -159,8 +163,8 @@ function PluginRow({ entry, standby }: { entry: Plugin; standby?: boolean }) {
         {missing.length > 0 && <p className="muted">未授权依赖　{missing.join('、')}</p>}
         {!builtin && (grants?.length || missing.length) ? (
           <p className="muted">
-            仅可在本机通过 <code>agentdrome plugin authorize</code> 调整授权。 新清单将替换全部授权，请用{' '}
-            <code>--allow</code> 逐项指定要保留或新增的能力。
+            {admin ? '在管理中心 → 插件与套件 → 已登记插件中逐项核准或撤回依赖。' :
+              <>本机可用 <code>agentdrome plugin authorize</code> 调整授权。新清单替换全部授权，请用 <code>--allow</code> 逐项指定。</>}
           </p>
         ) : null}
         {offers.map((cap) => {
@@ -197,6 +201,8 @@ export function Plugins() {
     alternatives: allAlternatives,
     launch,
   } = useDashboard()
+  const { admin } = useIdentity()
+  const [managing, setManaging] = useState(false)
   const locked = new Set([...ledger, ...(snapshot.requires_transfer ?? [])])
   const accountGroup = bindingGroup(snapshot, 'account.list')
   if (accountGroup?.members.some((id) => locked.has(id)))
@@ -224,7 +230,8 @@ export function Plugins() {
       .includes(filter.toLowerCase()),
   )
   const isLocal = snapshot.node.id === local.id
-  const accounts = isLocal && local.online ? accountTransfer(snapshot, actions) : undefined
+  const editable = isLocal && !admin
+  const accounts = editable && local.online ? accountTransfer(snapshot, actions) : undefined
   const bindings = snapshot.bindings.filter(
     (binding) =>
       (!ledger.has(binding.capability) || binding.capability === 'telemetry.summary') &&
@@ -236,11 +243,21 @@ export function Plugins() {
   )
   return (
     <>
+      {admin && (
+        <Panel title="插件与套件" extra={
+          <button className="btn primary" onClick={() => setManaging(true)}>管理插件与套件</button>
+        }>
+          <p className="panel-note">在管理中心核对目标节点，安装、更新或回退程序，设置授权与能力绑定。</p>
+        </Panel>
+      )}
+      {admin && managing && <Suspense fallback={<Pending />}>
+        <Console key={snapshot.node.id} initialPanel="plugins" close={() => setManaging(false)} />
+      </Suspense>}
       {isLocal && <Suites />}
-      {isLocal && <ManagedTransfers />}
+      {editable && <ManagedTransfers />}
       {accounts && <AccountTransfers key={accounts.from + accounts.step} plan={accounts} />}
       {ledgerConflict && (
-        <Notice>用量账本暂不可用。请在目标节点检查插件状态，并通过命令行整体切换账本。</Notice>
+        <Notice>用量账本暂不可用。请核对目标节点的插件状态与整组迁移条件。</Notice>
       )}
       {stale && <Notice>部分能力组需要全局绑定。旧的局部绑定已暂停，请在目标节点重新选择整组实现。</Notice>}
       {conflicts.length > 0 && (
@@ -251,13 +268,13 @@ export function Plugins() {
                 <strong>{options[0].capability.title}</strong>
                 <small>{bindingLabel(options[0])}</small>
               </span>
-              {isLocal
+              {editable
                 ? options.map((action) => (
                     <button key={action.plugin} className="btn small" onClick={() => launch(bind(action))}>
                       选择 {action.plugin}
                     </button>
                   ))
-                : '请在目标节点绑定'}
+                : admin ? '请在管理中心选择实现' : '请在目标节点绑定'}
             </div>
           ))}
         </Panel>
@@ -283,14 +300,14 @@ export function Plugins() {
         ))}
         {!list.length && <Empty title={filter ? '没有匹配的插件' : '暂未安装插件'} icon={Box} />}
         <p className="panel-note">
-          在目标节点的终端运行 <code>agentdrome plugin catalog list INDEX</code> 可查看自建索引。
+          {admin ? '在管理中心 → 插件与套件 → 安装与更新中上传程序或查看受信目录。' :
+            <>在目标节点的终端运行 <code>agentdrome plugin catalog list INDEX</code> 可查看自建索引。</>}
           安装前请独立核对程序来源、版本、摘要和权限。索引安装后还需单独授权和启用。
           外部插件停用并解除绑定后可卸载，数据会保留。
-          共享状态的能力会一起绑定或解绑，预览时可核对范围。用量账本和已迁移的能力组需通过 agentdrome plugin
-          replace 整体迁移。
+          共享状态的能力会一起绑定或解绑，预览时可核对范围。用量账本和已迁移的能力组需整体迁移。
         </p>
       </Panel>
-      {isLocal && alternatives.length > 0 && (
+      {editable && alternatives.length > 0 && (
         <Panel title="切换实现">
           {alternatives.map((options) => (
             <div key={actionKey(options[0])} className="offer">
@@ -309,7 +326,7 @@ export function Plugins() {
       )}
       <Panel title="显式绑定">
         {bindings.length ? (
-          <Table columns={['能力', '应用', '实例', '实现插件', '状态', ...(isLocal ? ['操作'] : [])]}>
+          <Table columns={['能力', '应用', '实例', '实现插件', '状态', ...(editable ? ['操作'] : [])]}>
             {bindings.map((binding) => {
               const active = actions.some(
                 (a) =>
@@ -327,7 +344,7 @@ export function Plugins() {
                   <td>
                     <Badge status={active ? 'active' : 'unavailable'} />
                   </td>
-                  {isLocal && (
+                  {editable && (
                     <td>
                       {locked.has(binding.capability) || pinnedSelection(snapshot, binding) ? (
                         '整组绑定'
