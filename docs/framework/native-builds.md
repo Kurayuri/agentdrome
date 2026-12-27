@@ -27,9 +27,10 @@ GitHub Actions 的 `Windows and macOS native builds` 在 `ci/agentdrome-native` 
 
 这条路径要求目标系统和工具链均为目标架构，且源码包含对应服务管理脚本与节点后端。脚本先用 Cargo 的当次构建结果挑选宿主和可用插件，再通过 Node.js 24 的 npm 安装锁定依赖并构建控制台。离线复现之前应先填充 Cargo、npm 缓存。Python 需要提供 `tarfile.data_filter`，建议使用 3.13。
 
-在 Windows x64 开发者终端中执行以下命令。
+在 Windows x64 开发者终端中执行以下命令。除 MSVC 和 Windows SDK，还需要 LLVM 的 clang-cl 位于 PATH。脚本仅在发行构建时为 aws-lc-sys 选择 clang-cl，映射 C 错误信息中的源码路径。Rust 仍使用 MSVC 目标，链接器只写入符号文件名。检测到原始构建目录的程序不会进入发行包。
 
 ```powershell
+clang-cl --version
 cargo fetch --locked --target x86_64-pc-windows-msvc
 python -B scripts/check-platforms package --target x86_64-pc-windows-msvc --output-dir dist/native
 ```

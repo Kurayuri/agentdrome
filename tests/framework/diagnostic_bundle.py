@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import struct
 import subprocess
 import sys
@@ -119,9 +120,12 @@ class DiagnosticBundle(unittest.TestCase):
         target = "x86_64-pc-windows-msvc"
         self.binary.write_bytes(pe())
         self.package(target)
-        flags = self.calls[-1][1]["env"]["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+        env = self.calls[-1][1]["env"]
+        flags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         self.assertIn("-Clink-arg=/PDBALTPATH:%_PDB%", flags)
         self.assertIn("-Clink-arg=/Brepro", flags)
+        self.assertIn(f"/clang:-ffile-prefix-map={self.root / 'cargo home'}=/cargo",
+                      shlex.split(env["AWS_LC_SYS_CFLAGS"]))
         self.binary.write_bytes(pe() + b"RSDS" + bytes(20) + str(self.root).encode() + b"\\host.pdb\0")
         with self.assertRaisesRegex(SystemExit, "CodeView") as failure:
             self.package(target)

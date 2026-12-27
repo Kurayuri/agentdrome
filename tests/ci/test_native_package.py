@@ -1,7 +1,8 @@
 """Packaging tests using non-executable file headers. No cross compiler needed."""
 from hashlib import sha256
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import runpy
+import shlex
 import struct
 import subprocess
 import tempfile
@@ -22,6 +23,23 @@ def sample_windows():
 
 
 class NativePackage(unittest.TestCase):
+    def test_msvc_remaps_c_error_locations_including_spaces_and_short_names(self):
+        home = PureWindowsPath(r"C:\Users\Build Agent")
+        roots = {home: "/home", home / ".cargo": "/cargo",
+                 PureWindowsPath(r"C:\Users\BUILDA~1"): "/home"}
+        env = API["msvc_release_env"](roots)
+        self.assertEqual(env["AWS_LC_SYS_CC"], "clang-cl")
+        self.assertEqual(env["CC_SHELL_ESCAPED_FLAGS"], "1")
+        self.assertCountEqual(shlex.split(env["AWS_LC_SYS_CFLAGS"]),
+                              [f"/clang:-ffile-prefix-map={prefix}={value}"
+                               for path, value in roots.items() for prefix in (str(path), path.as_posix())])
+        for path, value in roots.items():
+            body = sample_windows() + str(path / "registry/aws-lc/crypto/example.c").encode()
+            with self.assertRaisesRegex(SystemExit, value) as failure:
+                API["verify_release"](body, "example.exe", "x86_64-pc-windows-msvc", roots)
+            self.assertIn("aws-lc", str(failure.exception))
+            self.assertNotIn(str(path), str(failure.exception))
+
     def test_smoke_covers_also_the_stubs_but_the_package_only_includes_portable_programs(self):
         host = {"id": "host", "features": {"diagnostics-only": []}}
         project = {"packages": [host]}

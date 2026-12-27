@@ -8,6 +8,7 @@ import json
 import os
 import runpy
 from pathlib import Path
+import shlex
 import stat
 import struct
 import subprocess
@@ -175,6 +176,34 @@ def release_selection(project, host, node):
     return wanted, include, ["--workspace", "--bins"]
 
 
+def windows_short_path(path):
+    """Match aws-lc-sys when the Windows volume provides DOS short names."""
+    if sys.platform != "win32":
+        return path
+    import ctypes
+    short = ctypes.windll.kernel32.GetShortPathNameW
+    short.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    short.restype = ctypes.c_uint32
+    size = short(str(path), None, 0)
+    if size:
+        buffer = ctypes.create_unicode_buffer(size)
+        if 0 < short(str(path), buffer, size) < size:
+            return Path(buffer.value)
+    return path
+
+
+def msvc_release_env(roots):
+    # aws-lc-sys passes absolute source paths to the C driver and its error
+    # records contain __FILE__. Rust remapping and /PDBALTPATH cannot reach
+    # those strings. Use clang-cl for just this dependency, keeping MSVC ABI.
+    prefixes = {prefix: replacement
+                for path, replacement in roots.items() if path.parent != path
+                for prefix in (str(path), path.as_posix())}
+    flags = [f"/clang:-ffile-prefix-map={path}={value}" for path, value in prefixes.items()]
+    return dict(AWS_LC_SYS_CC="clang-cl", AWS_LC_SYS_CFLAGS=shlex.join(flags),
+                CC_SHELL_ESCAPED_FLAGS="1")
+
+
 def release_build(target, *, node):
     """Keep native bundles tied to the exact Cargo artifacts from this invocation."""
     require_target(target)
@@ -195,16 +224,20 @@ def release_build(target, *, node):
     flags.extend(f"--remap-path-prefix={prefix}={replacement}"
                  for path, replacement in roots.items() if path != path.parent
                  for prefix in dict.fromkeys((str(path), path.as_posix())))
+    env = os.environ.copy()
     if target.endswith("-windows-gnu"):
         flags.append("-Clink-arg=-Wl,--no-insert-timestamp")
     elif target.endswith("-windows-msvc"):
         # Rust source remapping does not cover the CodeView record inserted
         # by link.exe. Retain only the file name of the matching symbol file.
         flags.extend(("-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:%_PDB%"))
+        roots.update({windows_short_path(p): value for p, value in roots.items()})
+        env.update(msvc_release_env(roots))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     wanted, include, scope = release_selection(project, host, node)
     output = cargo("build", "--target", target, "--release", *scope,
                    "--message-format=json-render-diagnostics",
-                   env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)), capture=True)
+                   env=env, capture=True)
     binaries = {}
     for record in map(json.loads, output.splitlines()):
         if record["reason"] != "compiler-artifact" or not record.get("executable"):
@@ -235,7 +268,7 @@ def diagnostic_build(target):
 
 def verify_release(body, executable, target, roots):
     verify_header(io.BytesIO(body), executable, target)
-    for root, replacement in roots.items():
+    for root, replacement in sorted(roots.items(), key=lambda item: -len(str(item[0]))):
         if root == root.parent or root.as_posix() == replacement:
             continue
         for path in dict.fromkeys((str(root), root.as_posix())):
@@ -244,7 +277,15 @@ def verify_release(body, executable, target, roots):
                 if position < 0:
                     continue
                 # Report the category, never the local directory or nearby bytes.
-                kind = "CodeView" if body[max(0, position - 24):position].startswith(b"RSDS") else "data"
+                kind = "data"
+                if body[max(0, position - 24):position].startswith(b"RSDS"):
+                    kind = "CodeView"
+                elif encoding == "utf-8":
+                    field = body[position:position + 512].split(b"\0", 1)[0].replace(b"\\", b"/")
+                    if b"/aws-lc/crypto/" in field:
+                        kind = "aws-lc"
+                    elif b".rs" in field:
+                        kind = "Rust source"
                 raise SystemExit(f"{target}: {executable} contains an unremapped build path "
                                  f"({replacement}, {kind}, {encoding})")
 
