@@ -4,6 +4,13 @@
 
 English | [简体中文](README.zh-CN.md)
 
+## Linux Web administration · 0.3 in development
+
+For Linux x86_64 builds from this checkout, see the [console guide in Chinese](docs/v0.3/console.md).
+Register a passkey on each device and approve the hub's permissions at each node. From the hub,
+select an online node to manage accounts, workspaces, instances, plugins, usage and user services.
+Existing pairings require an explicit grant. These workflows are still under development.
+
 ## Plugin framework · 0.2
 
 Track Codex and Antigravity on Linux, Windows and macOS from a single node or a fleet of paired personal devices. Each node has its own ledger, offline prices and retry queue. The Rust host discovers independent plugins for collection, quota queries, pricing and reports. You can replace a collector and check the new results against existing history before switching.
