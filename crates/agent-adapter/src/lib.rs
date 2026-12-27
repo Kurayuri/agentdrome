@@ -1,5 +1,6 @@
 //! Contracts shared by native agent plugins. Full runtime control requires
 //! Linux. Windows and macOS expose only explicitly configured CLI queries.
+pub mod cli_help;
 #[cfg(target_os = "linux")]
 pub mod instances;
 pub mod login;

@@ -1,7 +1,6 @@
 //! An explicit native executable, a fixed command vocabulary and private pipes.
 //! The application, not Agentdrome, owns the profile and its login material.
-mod help;
-
+use crate::cli_help;
 use agentdrome_native_spec::Adapter;
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -264,10 +263,10 @@ impl Cli {
     /// command in root help before even asking for subcommand help.
     pub fn supports(&self, command: &'static str, flag: &str) -> bool {
         self.help(&["--help"])
-            .is_some_and(|root| help::lists(&root, self.spec.program, command))
+            .is_some_and(|root| cli_help::lists(&root, self.spec.program, command))
             && self
                 .help(&[command, "--help"])
-                .is_some_and(|options| help::offers(&options, flag))
+                .is_some_and(|options| cli_help::offers(&options, self.spec.program, command, flag))
     }
 
     pub fn stdio<T: Send + 'static>(

@@ -28,6 +28,8 @@ fn mock(args: &str, mode: &str) -> i32 {
             "Usage: agy usage [flags]\n\nFlags:\n  -h  Show help\n  --help  Show help\n  --json  Shorthand for --output-format json\n  --output-format  Output format"
         ),
         "usage --help" if mode == "schema" => eprintln!("Flags:\n  --json-schema  Schema"),
+        "usage --help" if mode == "fallback" => eprintln!("Usage of agy:\n  --json"),
+        "usage --help" if mode == "other" => eprintln!("Usage: agy other [flags]\n  --json"),
         "usage --help" if mode == "combined_limit" => {
             println!("Options:\n  --json\n{}", "x".repeat(512 * 1024));
             eprintln!("{}", "x".repeat(512 * 1024));
@@ -126,6 +128,8 @@ fn main() {
         "plain",
         "unknown",
         "schema",
+        "fallback",
+        "other",
         "combined_limit",
         "failed_help",
     ] {

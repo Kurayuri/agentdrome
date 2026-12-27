@@ -1,5 +1,8 @@
 use crate::quota_fields::parse;
-use agentdrome_agent_adapter::quota::{Metric, observation};
+use agentdrome_agent_adapter::{
+    cli_help,
+    quota::{Metric, observation},
+};
 use agentdrome_platform::command::{configured, run, run_help};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -29,32 +32,7 @@ fn supports(bin: &Path, subcommand: &str, flag: &str) -> bool {
     ) else {
         return false;
     };
-    let text = String::from_utf8_lossy(&result.stdout);
-    if !result.status.success() || text.to_ascii_lowercase().contains("unknown subcommand") {
-        return false;
-    }
-    let mut found = false;
-    for line in text.lines().map(str::trim_start) {
-        // A fallback to general help or another command cannot authorize a call.
-        if line.starts_with("Usage of agy:") {
-            return false;
-        }
-        let mut words = line.split_whitespace();
-        let option = match words.next() {
-            Some("Usage:") => {
-                if words.next() != Some("agy") || words.next() != Some(subcommand) {
-                    return false;
-                }
-                words.next()
-            }
-            // Older clients may print only a short synopsis, e.g. usage --json.
-            Some(command) if command == subcommand => words.next(),
-            Some(short) if matches!(short.as_bytes(), [b'-', _, b',']) => words.next(),
-            first => first,
-        };
-        found |= option == Some(flag);
-    }
-    found
+    result.status.success() && cli_help::offers(&result.stdout, "agy", subcommand, flag)
 }
 
 pub fn check_login(home: Option<&Path>) -> Option<bool> {
