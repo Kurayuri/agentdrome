@@ -169,6 +169,7 @@ impl Registry {
             settings.manifests.insert(name.clone(), m.clone());
             let enabled = !settings.disabled.contains(name);
             let info = PluginInfo {
+                package_id: None,
                 manifest: m.clone(),
                 builtin: false,
                 source: Some(PluginSource::Installed),

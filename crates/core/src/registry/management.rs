@@ -82,6 +82,7 @@ impl Registry {
         let path = candidate.publish(store)?;
         self.persist(store, settings)?;
         let info = PluginInfo {
+            package_id: None,
             manifest,
             builtin: false,
             source: Some(PluginSource::Installed),

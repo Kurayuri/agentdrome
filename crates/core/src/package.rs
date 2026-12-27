@@ -19,6 +19,7 @@ pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_COMPONENTS: usize = 32;
 pub const MAX_RESOURCES: usize = 256;
+pub(crate) const MAX_PAGE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +66,22 @@ pub struct PackageResource {
     pub sha256: String,
 }
 
+impl PackageResource {
+    /// Check one already-declared page without rereading native executables
+    /// on every form or notification. Installed files are never followed.
+    pub(crate) fn check_page(&self, root: &std::fs::File, relative: &str) -> Outcome<()> {
+        let dir = directory::Source::below(root, relative)?;
+        let data = dir.file(&self.path, MAX_PAGE_BYTES as u64)?;
+        if data.is_empty()
+            || std::str::from_utf8(&data).is_err()
+            || hex::encode(Sha256::digest(&data)) != self.sha256
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageNavigation {
@@ -75,6 +92,25 @@ pub struct PackageNavigation {
     pub page: Option<String>,
     #[serde(default)]
     pub queries: Vec<String>,
+}
+
+/// Determined by the authenticated host. Never deserialized from page input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackagePageAccess {
+    Read,
+    ReadWrite,
+}
+
+/// The client can only echo a published target. No path, dependency or
+/// executable is selectable through this description.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackagePageTarget {
+    pub plugin: String,
+    pub capability: String,
+    pub app: String,
+    pub instance: String,
+    pub generation: String,
 }
 
 fn invalid(message: &'static str) -> Fault {

@@ -42,7 +42,11 @@ impl Delegation {
     }
 
     fn additional_permissions(&self, action: &Action) -> bool {
-        action.permission != "collection.quota" || self.scopes.contains("collection.write")
+        match action.permission {
+            "collection.quota" => self.scopes.contains("collection.write"),
+            "plugins.page_write" => self.scopes.contains("plugins.pages"),
+            _ => true,
+        }
     }
 
     pub fn permits(&self, action: &Action, scope: &Scope) -> bool {

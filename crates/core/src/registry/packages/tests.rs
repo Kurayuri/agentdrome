@@ -1,3 +1,4 @@
+mod pages;
 mod recovery;
 mod release;
 mod seal;

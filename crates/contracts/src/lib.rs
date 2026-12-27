@@ -244,6 +244,9 @@ pub enum ExecutionKind {
 pub struct PluginInfo {
     pub manifest: Manifest,
     pub builtin: bool,
+    /// The installed release that owns this component, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PluginSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

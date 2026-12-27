@@ -161,6 +161,7 @@ impl Registry {
                 PluginSource::Distribution => Vec::new(),
             };
             let info = PluginInfo {
+                package_id: None,
                 manifest,
                 grants,
                 missing_grants: vec![],

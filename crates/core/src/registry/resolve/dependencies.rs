@@ -111,6 +111,20 @@ impl Registry {
         ancestors: &[String],
         lease: Option<&Lease>,
     ) -> Result<(), Waiting> {
+        self.walk_injected(grants, target, (root, cap), ancestors, lease, |_, _| true)
+    }
+
+    /// A resident view can additionally require a ready acknowledgement
+    /// for each selected script. It shares all ordinary injection checks.
+    pub(in crate::registry) fn walk_injected(
+        &self,
+        grants: &Grants,
+        target: Target<'_>,
+        (root, cap): (&Plugin, &Capability),
+        ancestors: &[String],
+        lease: Option<&Lease>,
+        mut available: impl FnMut(&Plugin, &Capability) -> bool,
+    ) -> Result<(), Waiting> {
         if cap.inject.is_empty() {
             return Ok(());
         }
@@ -174,6 +188,9 @@ impl Registry {
             }
             if checked.contains(&key) {
                 continue;
+            }
+            if !available(service.provider, service.capability) {
+                return Err(fail("waiting", Some(id)));
             }
             let first = verified.insert(id);
             if first && let Some(lease) = lease {

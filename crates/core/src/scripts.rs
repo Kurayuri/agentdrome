@@ -54,6 +54,26 @@ pub(crate) struct Session {
 }
 
 impl Host {
+    /// A navigation read cannot discover or launch a script. Only a complete
+    /// acknowledgement for this exact resident scope publishes an entry.
+    pub(crate) fn page_activation(
+        &self,
+        plugin: &str,
+        request: &agentdrome_contracts::Invoke,
+    ) -> Option<u64> {
+        if self.mode.load(Ordering::Acquire) != SERVER {
+            return None;
+        }
+        let worker = self.workers.lock().unwrap().get(plugin)?.clone();
+        worker.try_lock().ok()?.page_activation(
+            &plan::Target {
+                app: request.app.clone(),
+                instance: request.instance.clone(),
+            },
+            &request.capability,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn test_runtime(&self, runtime: CordisSupervisor) {
         assert!(self.runtime.set(Ok(runtime)).is_ok());

@@ -241,6 +241,7 @@ impl Plugin {
         Self {
             source,
             info: PluginInfo {
+                package_id: None,
                 manifest,
                 builtin: source == PluginSource::Distribution,
                 source: Some(source),
@@ -492,6 +493,10 @@ impl Registry {
     /// checks, but only advertise the operations callers can actually route.
     fn advertised(&self, plugin: &Plugin) -> PluginInfo {
         let mut info = plugin.info.clone();
+        #[cfg(target_os = "linux")]
+        {
+            info.package_id = self.package_owner(plugin.id()).map(str::to_owned);
+        }
         info.missing_grants = self.missing_grants(plugin);
         let mut warnings = Vec::new();
         for group in &self.groups {

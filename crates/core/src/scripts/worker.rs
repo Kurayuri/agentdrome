@@ -103,6 +103,20 @@ impl Mounted {
 }
 
 impl Worker {
+    pub fn page_activation(&self, target: &Target, capability: &str) -> Option<u64> {
+        let scope = self.scopes.get(target)?;
+        if scope.updating || self.recovery.admit().is_err() {
+            return None;
+        }
+        scope
+            .service
+            .ready()
+            .ok()?
+            .iter()
+            .any(|name| name == capability)
+            .then_some(scope.generation)
+    }
+
     pub fn targets(&self) -> impl Iterator<Item = &Target> {
         self.scopes.keys().chain(self.resume.iter())
     }

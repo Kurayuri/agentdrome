@@ -3,6 +3,8 @@
 mod diagnostics;
 #[cfg(target_os = "linux")]
 mod packages;
+#[cfg(target_os = "linux")]
+mod pages;
 mod programs;
 #[cfg(test)]
 mod tests;
@@ -58,6 +60,33 @@ static ACTIONS: &[Action] = &[
     privileged("plugins.upload", "暂存单文件插件", "plugins.upload"),
     #[cfg(target_os = "linux")]
     privileged("plugins.retry", "重试暂停的脚本组件", "plugins.retry"),
+    #[cfg(target_os = "linux")]
+    Action::new(
+        "plugins.pages",
+        "列出已就绪的插件入口",
+        "plugins.pages",
+        Risk::Read,
+    ),
+    #[cfg(target_os = "linux")]
+    Action::new(
+        "plugins.page",
+        "查看已核验的插件页面",
+        "plugins.pages",
+        Risk::Read,
+    ),
+    #[cfg(target_os = "linux")]
+    Action::new(
+        "plugins.page_read",
+        "读取插件页面公开能力",
+        "plugins.pages",
+        Risk::Read,
+    ),
+    #[cfg(target_os = "linux")]
+    privileged(
+        "plugins.page_write",
+        "预演并执行插件页面变更",
+        "plugins.page_write",
+    ),
     #[cfg(target_os = "linux")]
     Action::new(
         "plugins.packages",
@@ -383,6 +412,10 @@ impl Module for Plugins {
     async fn query(&self, ctx: &Context<'_>, input: Value) -> Outcome<Value> {
         match ctx.action.id {
             #[cfg(target_os = "linux")]
+            "plugins.pages" | "plugins.page" | "plugins.page_read" => {
+                pages::query(ctx, input).await
+            }
+            #[cfg(target_os = "linux")]
             "plugins.packages" | "plugins.package_info" => packages::query(ctx, input).await,
             "plugins.list" => {
                 empty(&input)?;
@@ -426,6 +459,10 @@ impl Module for Plugins {
     }
 
     async fn preview(&self, ctx: &Context<'_>, input: Value) -> Outcome<Plan> {
+        #[cfg(target_os = "linux")]
+        if ctx.action.id == "plugins.page_write" {
+            return pages::preview(ctx, input).await;
+        }
         #[cfg(target_os = "linux")]
         if ctx.action.id.starts_with("plugins.package_") {
             return packages::preview(ctx, input).await;
@@ -480,6 +517,10 @@ impl Module for Plugins {
     }
 
     async fn apply(&self, ctx: &Context<'_>, input: Value, plan: Plan) -> Outcome<Value> {
+        #[cfg(target_os = "linux")]
+        if ctx.action.id == "plugins.page_write" {
+            return pages::apply(ctx, input, plan).await;
+        }
         #[cfg(target_os = "linux")]
         if ctx.action.id.starts_with("plugins.package_") {
             return packages::apply(ctx, input, plan).await;

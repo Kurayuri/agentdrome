@@ -2,6 +2,7 @@
 //! service. Every capability, grant and binding remains plugin-scoped.
 mod archive;
 mod membership;
+mod pages;
 mod plan;
 mod publication;
 mod registration;

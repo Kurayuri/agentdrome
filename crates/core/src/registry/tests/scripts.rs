@@ -122,6 +122,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":%s}\n' "$reply""#,
         "brief".into(),
         Plugin {
             info: PluginInfo {
+                package_id: None,
                 enabled: true,
                 builtin: false,
                 status: "ready".into(),
