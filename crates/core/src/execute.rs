@@ -18,6 +18,8 @@ mod context;
 pub use context::StreamGuard;
 use context::{Context, deadline};
 mod resolved;
+#[cfg(target_os = "linux")]
+mod script;
 #[cfg(all(test, unix))]
 mod stream_tests;
 
@@ -26,6 +28,8 @@ pub struct Executor<'a> {
     pub registry: &'a Registry,
     pub grants: &'a Grants,
     pub lifecycle: &'a Lifecycle,
+    #[cfg(target_os = "linux")]
+    pub scripts: Option<&'a crate::scripts::Host>,
 }
 
 fn validate(schema: &Value, data: &Value) -> bool {
@@ -153,8 +157,6 @@ impl Executor<'_> {
                 Some(&context.lease),
             )
             .map_err(|_| Fault::new("unavailable", "Required plugin service unavailable"))?;
-        let resolved = self.resolved(plugin, call, cap);
-        let environment = self.grants.environment(plugin.id());
         let verified = self.registry.verified(plugin)?;
         verified.check(&cap.id)?;
         context.check(self.registry)?;
@@ -167,8 +169,50 @@ impl Executor<'_> {
         )?;
         // Publication may have withdrawn a grant while admission waited.
         context.check(self.registry)?;
-        let mut session = verified
-            .backend()
+        let value = match &verified {
+            #[cfg(target_os = "linux")]
+            crate::registry::Verified::Cordis(script) => {
+                if stream.is_some() {
+                    return Err(bad("Cordis does not accept streaming calls"));
+                }
+                self.script(context, script).await?
+            }
+            _ => {
+                self.native(context, verified.backend()?, stream, dispatched)
+                    .await?
+            }
+        };
+        if call.phase != Phase::Preview && !validate(&cap.output_schema, &value) {
+            return Err(Fault::new(
+                "plugin_protocol",
+                "Plugin result does not match the capability schema",
+            ));
+        }
+        if call.phase == Phase::Apply {
+            context.check(self.registry)?;
+            activity.committed(
+                self.grants,
+                context.generation,
+                &context.lease,
+                call,
+                &value,
+            )?;
+        }
+        Ok(value)
+    }
+
+    async fn native(
+        &self,
+        context: &Context<'_>,
+        backend: crate::backend::Backend<'_>,
+        stream: Option<Stream>,
+        dispatched: Option<&mut bool>,
+    ) -> Outcome<Value> {
+        let plugin = context.plugin;
+        let call = context.call;
+        let resolved = self.resolved(plugin, call, plugin.capability(&call.capability)?);
+        let environment = self.grants.environment(plugin.id());
+        let mut session = backend
             .invoke(Launch {
                 home: self.store.home(),
                 plugin: plugin.id(),
@@ -188,9 +232,9 @@ impl Executor<'_> {
             .copied()
             .filter(|_| plugin.is_distribution() && stream.is_some());
         let mut calls = callbacks::Budget::new(dedicated);
-        let value = loop {
+        loop {
             session = match session.next().await? {
-                Event::Complete(value) => break value,
+                Event::Complete(value) => return Ok(value),
                 Event::Emit(next, payload) => {
                     let tx = stream
                         .as_ref()
@@ -223,24 +267,7 @@ impl Executor<'_> {
                     next
                 }
             };
-        };
-        if call.phase != Phase::Preview && !validate(&cap.output_schema, &value) {
-            return Err(Fault::new(
-                "plugin_protocol",
-                "Plugin result does not match the capability schema",
-            ));
         }
-        if call.phase == Phase::Apply {
-            context.check(self.registry)?;
-            activity.committed(
-                self.grants,
-                context.generation,
-                &context.lease,
-                call,
-                &value,
-            )?;
-        }
-        Ok(value)
     }
 
     async fn dependency(

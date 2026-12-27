@@ -12,15 +12,29 @@ pub(crate) struct State {
     snapshot: RwLock<Arc<Registry>>,
     lifecycle: Lifecycle,
     grants: Grants,
+    #[cfg(target_os = "linux")]
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl State {
     pub fn new(registry: Registry, lifecycle: Lifecycle, grants: Grants) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            changes: tokio::sync::watch::channel(registry.generation).0,
             snapshot: RwLock::new(Arc::new(registry)),
             lifecycle,
             grants,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn refresh_scripts(&self) {
+        self.changes.send_modify(|_| {});
     }
 
     pub async fn read(&self) -> RwLockReadGuard<'_, Registry> {
@@ -68,6 +82,8 @@ impl Drop for Publication<'_> {
             self.state
                 .lifecycle
                 .reconcile(&self.old, &self.current, &self.state.grants);
+            #[cfg(target_os = "linux")]
+            self.state.changes.send_replace(self.current.generation);
         }
     }
 }

@@ -48,7 +48,7 @@ impl Slot {
         let m = match self.manifest.take() {
             Some(manifest) => manifest,
             None if can_start => {
-                let m = verified.backend().discover(store.home()).await?;
+                let m = verified.backend()?.discover(store.home()).await?;
                 self.program.verify(self.source)?;
                 m
             }
@@ -62,7 +62,7 @@ impl Slot {
 }
 
 impl Registry {
-    fn slots(&self, store: &Store, bundled: Vec<Bundled>) -> Outcome<Vec<Slot>> {
+    async fn slots(&self, store: &Store, bundled: Vec<Bundled>) -> Outcome<Vec<Slot>> {
         // Keep a conflicting installed registration addressable for explicit
         // disable, unbind and uninstall, without starting discovery.
         let mut slots = bundled
@@ -75,14 +75,21 @@ impl Registry {
                 manifest: Some(b.manifest),
             })
             .collect::<Vec<_>>();
+        #[cfg(target_os = "linux")]
+        let mut packaged = self.package_programs(store).await?;
         for (id, hash) in &self.config.installed {
             if !valid_id(id) {
                 return Err(bad("Invalid registry entry"));
             }
+            let single = || Program::installed(store.home(), hash);
+            #[cfg(target_os = "linux")]
+            let program = packaged.remove(id).unwrap_or_else(single);
+            #[cfg(not(target_os = "linux"))]
+            let program = single();
             slots.push(Slot {
                 id: id.clone(),
                 source: PluginSource::Installed,
-                program: Program::installed(store.home(), hash),
+                program,
                 manifest: self.config.manifests.get(id).cloned(),
             });
         }
@@ -99,7 +106,8 @@ impl Registry {
         // Bound concurrent hashing. Legacy manifest RPCs stay sequential and
         // run only after a successful check of the installed program.
         let pending = self
-            .slots(store, bundled)?
+            .slots(store, bundled)
+            .await?
             .into_iter()
             .map(|slot| {
                 let conflict = self.name_conflict(&slot.id);

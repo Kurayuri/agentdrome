@@ -8,6 +8,7 @@ mod tests;
 mod wire;
 
 use agentdrome_contracts::{Fault, Manifest, Outcome};
+pub(crate) use directory::PackageSeal;
 use manifest::Inventory;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,6 +31,16 @@ pub struct PackageManifest {
     #[serde(default)]
     pub navigation: Vec<PackageNavigation>,
     pub resources: Vec<PackageResource>,
+}
+
+impl PackageManifest {
+    pub(crate) fn check_registration(&self) -> Outcome<()> {
+        Inventory::check(self).map(drop)
+    }
+
+    pub(crate) fn capture(&self, home: &std::fs::File, relative: &str) -> Outcome<PackageSeal> {
+        PackageSeal::capture(home, relative, &Inventory::check(self)?)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,10 +103,19 @@ impl PackageCandidate {
     /// Synchronous local I/O. Hosts with an async executor should run this on
     /// their blocking I/O pool. No source path is retained for later use.
     pub fn read(root: &Path) -> Outcome<Self> {
-        let dir = directory::Source::open(root)?;
+        Self::from_directory(directory::Source::open(root)?, false)
+    }
+
+    /// A stopped recovery copy may only be accessible through its pinned
+    /// directory handle. Do not turn that handle into a /proc path.
+    pub(crate) fn read_installed_at(root: &std::fs::File, relative: &str) -> Outcome<Self> {
+        Self::from_directory(directory::Source::below(root, relative)?, true)
+    }
+
+    fn from_directory(dir: directory::Source, installed: bool) -> Outcome<Self> {
         let raw = dir.file(ROOT, MAX_MANIFEST_BYTES)?;
         let (manifest, inventory) = Self::inspect(&raw)?;
-        let files = dir.collect(raw, &manifest, &inventory)?;
+        let files = dir.collect(raw, &manifest, &inventory, installed)?;
         Self::verify(manifest, inventory, files)
     }
 

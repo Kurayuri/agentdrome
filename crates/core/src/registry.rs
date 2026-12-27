@@ -3,9 +3,13 @@ mod defaults;
 mod diagnostics;
 mod discovery;
 mod management;
+#[cfg(target_os = "linux")]
+pub(crate) mod packages;
 mod program;
 mod release;
 mod resolve;
+#[cfg(target_os = "linux")]
+pub(crate) use resolve::Target;
 mod revocation;
 mod state;
 mod suite;
@@ -14,13 +18,14 @@ mod target;
 mod web;
 pub use catalog::{CatalogEntry, check_manifest};
 pub use program::Bundled;
-use program::{Program, Verified, digest};
+pub(crate) use program::Verified;
+use program::{Program, digest};
 pub(crate) use revocation::Lease;
 pub(crate) use state::State;
 pub use suite::{Member, Suite};
 pub use web::{WebCandidate, WebChange};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use crate::policy::{Group, Scope};
 use crate::{Grants, internal_error, storage::Store};
 use agentdrome_contracts::*;
@@ -47,6 +52,12 @@ struct Settings {
     suites: suite::State,
     #[serde(default)]
     previous: BTreeMap<String, release::Version>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    packages: BTreeMap<String, packages::Record>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    package_retained: BTreeMap<String, String>,
     #[serde(default)]
     initialized: BTreeSet<String>,
     /// Once an authoritative snapshot has moved, changing the route alone
@@ -73,11 +84,18 @@ pub(crate) fn recovered_files(raw: &str, policy: &Grants) -> anyhow::Result<BTre
         }
     }
     let mut hashes = BTreeSet::new();
+    #[cfg(target_os = "linux")]
+    let packaged = state.package_members()?;
     for (id, hash) in &state.installed {
         ensure!(valid_id(id), "invalid registered plugin ID");
         if let Some(m) = state.manifests.get(id) {
             ensure!(&m.id == id, "inconsistent saved plugin");
             verify(m)?;
+        }
+        #[cfg(target_os = "linux")]
+        if packaged.contains(id) {
+            // The recovery reader checks the full directory separately.
+            continue;
         }
         hashes.insert(hash.clone());
     }
@@ -118,10 +136,19 @@ impl Settings {
     fn reserve_names(&mut self, store: &Store, bundled: &[Bundled]) -> Outcome<bool> {
         let mut names = BTreeSet::new();
         let mut changed = false;
+        #[cfg(target_os = "linux")]
+        {
+            changed |= self.prune_retained(store)?;
+        }
         for bundle in bundled {
             let id = &bundle.manifest.id;
             if !valid_id(id) || !names.insert(id) {
                 return Err(bad("Invalid or duplicate bundled plugin identifier"));
+            }
+            #[cfg(target_os = "linux")]
+            if self.package_reserved(id) {
+                changed |= self.name_conflicts.insert(id.clone());
+                continue;
             }
             if self.installed.contains_key(id)
                 || (matches!(bundle.program, Program::Builtin(_))
@@ -591,6 +618,10 @@ impl Registry {
                 (PluginSource::Distribution, _) => self.config.installed.contains_key(p.id()),
                 (PluginSource::Installed, Program::ProcessV1 { sha256, .. }) => {
                     self.installed_digest(p.id()) != Some(sha256)
+                }
+                #[cfg(target_os = "linux")]
+                (PluginSource::Installed, Program::Cordis(script)) => {
+                    p.id() != script.id || self.installed_digest(p.id()) != Some(&script.sha256)
                 }
                 (PluginSource::Installed, Program::Builtin(_)) => true,
             }

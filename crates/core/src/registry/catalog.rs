@@ -94,6 +94,10 @@ impl Registry {
             .as_array()
             .is_some_and(|groups| groups.iter().any(|g| !g["problem"].is_null()));
         let compatible = error.is_none() && !reserved && !incomplete;
+        #[cfg(target_os = "linux")]
+        let package_conflict = self.ensure_standalone_program(id, &entry.sha256).is_err();
+        #[cfg(not(target_os = "linux"))]
+        let package_conflict = false;
         let reason = if entry.actual_sha256 != entry.sha256 {
             "digest_mismatch"
         } else if let Some(conflict) = self.name_conflict(id) {
@@ -106,11 +110,12 @@ impl Registry {
             || self.config.previous.contains_key(id)
         {
             "retained_registration"
-        } else if self
-            .config
-            .installed
-            .values()
-            .any(|hash| hash == &entry.sha256)
+        } else if package_conflict
+            || self
+                .config
+                .installed
+                .values()
+                .any(|hash| hash == &entry.sha256)
             || self
                 .config
                 .previous

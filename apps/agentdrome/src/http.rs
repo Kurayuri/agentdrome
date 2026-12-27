@@ -433,6 +433,8 @@ pub async fn serve(
     let path = app.core.store().home().join("endpoint.json");
     write_private(&path, &serde_json::to_vec(&endpoint)?)?;
     let _guard = Serving(path);
+    #[cfg(target_os = "linux")]
+    let scripts = (!maintenance).then(|| app.core.start_script_services());
     if !maintenance {
         worker::start(app, port, schedule);
     }
@@ -444,9 +446,14 @@ pub async fn serve(
     if let Some(addr) = peer_addr {
         eprintln!("Agentdrome peer listener wss://{addr}")
     }
-    axum::serve(tcp, router)
+    let result = axum::serve(tcp, router)
         .with_graceful_shutdown(shutdown())
-        .await?;
+        .await;
+    #[cfg(target_os = "linux")]
+    if let Some(scripts) = scripts {
+        scripts.shutdown().await?;
+    }
+    result?;
     Ok(())
 }
 async fn shutdown() {

@@ -209,6 +209,8 @@ impl Registry {
         let id = input["id"]
             .as_str()
             .ok_or_else(|| bad("Missing plugin ID"))?;
+        #[cfg(target_os = "linux")]
+        self.ensure_standalone_plugin(id)?;
         let current = self.plugin(id)?;
         if self.name_conflict(id).is_some() {
             return Err(bad(
@@ -245,6 +247,8 @@ impl Registry {
             .map(|p| p.hash.as_str())
             .or_else(|| preview.and_then(|p| p["sha256"].as_str()));
         let candidate = Candidate::stage(store, &source, expected).await?;
+        #[cfg(target_os = "linux")]
+        self.ensure_standalone_program(id, &candidate.hash)?;
         if id != candidate.manifest.id || previous.is_some_and(|p| p.manifest != candidate.manifest)
         {
             return Err(bad("The selected executable does not match this plugin"));
@@ -282,6 +286,8 @@ impl Registry {
 
     pub(super) fn publish_replacement(&mut self, store: &Store, candidate: Version) -> Outcome<()> {
         let id = candidate.manifest.id.as_str();
+        #[cfg(target_os = "linux")]
+        self.ensure_standalone_program(id, &candidate.hash)?;
         let current = self.plugin(id)?;
         let mut info = current.info.clone();
         // Grants are approvals of a particular program. A rollback is also a

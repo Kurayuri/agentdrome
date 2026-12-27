@@ -1,5 +1,6 @@
 //! Keep the selected directory pinned throughout the review. Never follow an
 //! intermediate link or a nested mount, even if an entry changes during I/O.
+mod seal;
 use super::{
     Inventory, MAX_PACKAGE_BYTES, PackageCandidate, PackageManifest, ROOT, invalid, limit, mismatch,
 };
@@ -9,6 +10,7 @@ use rustix::{
     io::Errno,
     process::geteuid,
 };
+pub(crate) use seal::PackageSeal;
 use std::{
     collections::BTreeMap,
     fs::{File, Metadata},
@@ -43,6 +45,10 @@ fn trusted(meta: &Metadata) -> bool {
     (meta.uid() == 0 || meta.uid() == geteuid().as_raw()) && meta.mode() & 0o6022 == 0
 }
 
+fn private(meta: &Metadata) -> bool {
+    meta.uid() == geteuid().as_raw() && meta.mode() & 0o7077 == 0
+}
+
 fn stamp(meta: &Metadata) -> (u64, u64, u64, i64, i64) {
     (
         meta.dev(),
@@ -72,19 +78,44 @@ impl Source {
             fs::openat2(fs::CWD, root, DIR, Mode::empty(), ResolveFlags::NO_SYMLINKS)
                 .map_err(access)?,
         );
+        Self::directory(dir)
+    }
+
+    fn directory(dir: File) -> Outcome<Self> {
         if !trusted(&dir.metadata().map_err(storage)?) {
             return Err(invalid("Untrusted package directory owner or permissions"));
         }
         Ok(Self(dir))
     }
 
+    pub fn below(root: &File, relative: &str) -> Outcome<Self> {
+        let mut parent = root.try_clone().map_err(storage)?;
+        for name in relative.split('/') {
+            if matches!(name, "" | "." | "..") {
+                return Err(invalid("Invalid installed package directory"));
+            }
+            parent = child(&parent, name, DIR)?;
+            if !private(&parent.metadata().map_err(storage)?) {
+                return Err(invalid("Expected a private installed package directory"));
+            }
+        }
+        Ok(Self(parent))
+    }
+
     pub fn file(&self, path: &str, maximum: u64) -> Outcome<Vec<u8>> {
+        self.read_file(path, maximum, false)
+    }
+
+    fn read_file(&self, path: &str, maximum: u64, executable: bool) -> Outcome<Vec<u8>> {
         let probe = child(&self.0, path, OFlags::PATH)?;
         let expected = probe.metadata().map_err(storage)?;
         if !expected.is_file() || expected.nlink() != 1 || !trusted(&expected) {
             return Err(invalid(
                 "Expected a regular package file without links or shared write access",
             ));
+        }
+        if executable && expected.mode() & 0o100 == 0 {
+            return Err(invalid("Expected an executable package component"));
         }
         if expected.len() > maximum {
             return Err(limit());
@@ -115,6 +146,7 @@ impl Source {
         raw: Vec<u8>,
         package: &PackageManifest,
         inventory: &Inventory,
+        installed: bool,
     ) -> Outcome<BTreeMap<String, Vec<u8>>> {
         // Enumerate only expected directories. Unlisted names are rejected
         // before opening them, and the number of entries examined is bounded.
@@ -138,7 +170,8 @@ impl Source {
         let mut remaining = MAX_PACKAGE_BYTES - raw.len() as u64;
         let mut files = BTreeMap::from([(ROOT.to_owned(), raw)]);
         for resource in &package.resources {
-            let bytes = self.file(&resource.path, remaining)?;
+            let executable = installed && inventory.executable.contains(&resource.path);
+            let bytes = self.read_file(&resource.path, remaining, executable)?;
             remaining -= bytes.len() as u64;
             files.insert(resource.path.clone(), bytes);
         }

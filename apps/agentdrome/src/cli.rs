@@ -4,6 +4,8 @@ pub(crate) mod catalog;
 mod display;
 mod ledger;
 mod local;
+#[cfg(target_os = "linux")]
+pub(crate) mod packages;
 mod pair;
 mod platform;
 mod proxy;
@@ -251,6 +253,12 @@ enum Command {
 #[derive(Subcommand)]
 enum PluginCommand {
     List,
+    /// Review and manage local directory packages as one release
+    #[cfg(target_os = "linux")]
+    Package {
+        #[command(subcommand)]
+        command: packages::Package,
+    },
     /// List a local index or review a digest-pinned installation
     #[cfg(target_os = "linux")]
     Catalog {
@@ -533,6 +541,10 @@ impl Cli {
             Command::Pair { command } => command.run(&dir).await?,
             cmd => {
                 let startup = match &cmd {
+                    #[cfg(target_os = "linux")]
+                    Command::Plugin {
+                        command: PluginCommand::Package { .. },
+                    } => Startup::Inventory,
                     Command::Plugin {
                         command:
                             PluginCommand::List | PluginCommand::Doctor | PluginCommand::Resolve { .. },
@@ -588,6 +600,8 @@ impl Cli {
                         client.action(req, node, apply).await?
                     }
                     Command::Plugin { command } => match command {
+                        #[cfg(target_os = "linux")]
+                        PluginCommand::Package { command } => command.run(&client).await?,
                         PluginCommand::List => {
                             client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
                         }

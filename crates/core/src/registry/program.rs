@@ -61,8 +61,13 @@ impl Bundled {
 
 #[derive(Clone)]
 pub(super) enum Program {
-    ProcessV1 { exe: PathBuf, sha256: String },
+    ProcessV1 {
+        exe: PathBuf,
+        sha256: String,
+    },
     Builtin(Builtin),
+    #[cfg(target_os = "linux")]
+    Cordis(crate::CordisPlugin),
 }
 
 fn valid_digest(hash: &str) -> bool {
@@ -118,6 +123,8 @@ impl Program {
         match self {
             Self::ProcessV1 { .. } => ExecutionKind::ProcessV1,
             Self::Builtin(_) => ExecutionKind::Builtin,
+            #[cfg(target_os = "linux")]
+            Self::Cordis(_) => ExecutionKind::Cordis,
         }
     }
 
@@ -137,6 +144,25 @@ impl Program {
 
     pub(super) fn verify(&self, source: PluginSource) -> Outcome<Verified> {
         let (exe, sha256) = match self {
+            #[cfg(target_os = "linux")]
+            Self::Cordis(script) => {
+                // A script is never an executable discovered through v1. The
+                // supervisor snapshots the checked bytes again before import.
+                if source != PluginSource::Installed
+                    || !valid_digest(&script.sha256)
+                    || !script.entry.is_absolute()
+                    || script.entry.extension().is_none_or(|ext| ext != "mjs")
+                {
+                    return Err(unavailable());
+                }
+                let mut file = open(&script.entry)?;
+                if file.metadata().map_err(|_| unavailable())?.len() > 8 * 1024 * 1024
+                    || hash(&mut file)? != script.sha256
+                {
+                    return Err(unavailable());
+                }
+                return Ok(Verified::Cordis(script.clone()));
+            }
             Self::ProcessV1 { exe, sha256 } => (exe, sha256),
             Self::Builtin(code) if source == PluginSource::Distribution => {
                 return Ok(Verified::Builtin(code.clone()));
@@ -189,8 +215,13 @@ impl Program {
 }
 
 pub(crate) enum Verified {
-    ProcessV1 { exe: PathBuf, _file: File },
+    ProcessV1 {
+        exe: PathBuf,
+        _file: File,
+    },
     Builtin(Builtin),
+    #[cfg(target_os = "linux")]
+    Cordis(crate::CordisPlugin),
 }
 
 impl Verified {
@@ -198,13 +229,17 @@ impl Verified {
         match self {
             Self::ProcessV1 { .. } => Ok(()),
             Self::Builtin(code) => code.check(capability),
+            #[cfg(target_os = "linux")]
+            Self::Cordis(_) => Ok(()),
         }
     }
 
-    pub(crate) fn backend(&self) -> Backend<'_> {
+    pub(crate) fn backend(&self) -> Outcome<Backend<'_>> {
         match self {
-            Self::ProcessV1 { exe, .. } => Backend::ProcessV1(exe),
-            Self::Builtin(code) => Backend::Builtin(code),
+            Self::ProcessV1 { exe, .. } => Ok(Backend::ProcessV1(exe)),
+            Self::Builtin(code) => Ok(Backend::Builtin(code)),
+            #[cfg(target_os = "linux")]
+            Self::Cordis(_) => Err(bad("Cordis requires an approved static manifest")),
         }
     }
 }

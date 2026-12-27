@@ -53,6 +53,8 @@ impl Core {
         let trial = crate::lifecycle::Lifecycle::default();
         let executor = crate::Executor {
             lifecycle: &trial,
+            #[cfg(target_os = "linux")]
+            scripts: None,
             ..self.executor(&draft)
         };
         let check = async {

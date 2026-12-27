@@ -161,7 +161,11 @@ impl Uploads {
         let file = tempfile::tempfile_in(ctx.app.core.store().home()).map_err(storage)?;
         self.reserve(
             ctx,
-            json!({"kind":"upload"}),
+            if ctx.action.id == "plugins.package_upload" {
+                json!({"kind":"package"})
+            } else {
+                json!({"kind":"upload"})
+            },
             upload,
             Payload::Receiving {
                 file,
@@ -220,7 +224,10 @@ impl Uploads {
     ) -> Outcome<(Value, Option<File>)> {
         let mut slots = self.slots()?;
         let slot = lookup(&mut slots, ctx, id)?;
-        if slot.file.sha256 != digest || !matches!(slot.payload, Payload::Verified(_)) {
+        if slot.file.sha256 != digest
+            || slot.source["kind"] != "upload"
+            || !matches!(slot.payload, Payload::Verified(_))
+        {
             return Err(changed());
         }
         let summary = slot.describe(id);
@@ -235,6 +242,20 @@ impl Uploads {
             None
         };
         Ok((summary, file))
+    }
+
+    /// Clones share a cursor. Directory parsing uses positional reads only.
+    #[cfg(target_os = "linux")]
+    pub(super) fn package(&self, ctx: &Context<'_>, id: Uuid, digest: &str) -> Outcome<File> {
+        let mut slots = self.slots()?;
+        let slot = lookup(&mut slots, ctx, id)?;
+        if slot.file.sha256 != digest || slot.source["kind"] != "package" {
+            return Err(changed());
+        }
+        let Payload::Verified(file) = &slot.payload else {
+            return Err(changed());
+        };
+        file.try_clone().map_err(storage)
     }
 
     pub(in crate::management) fn write_chunk(

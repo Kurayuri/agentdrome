@@ -144,6 +144,7 @@ fn validate(root: &File) -> Result<Report> {
             "missing installed file"
         );
     }
+    agentdrome_core::Store::validate_recovery_packages(&db, root)?;
     let disabled_probe_plans = disarm_probes(&db)?;
     pause_delegated_collection(&db)?;
     // Restoring an archive must not revive revoked browser credentials.

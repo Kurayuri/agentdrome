@@ -2,6 +2,7 @@
 //! and pinned plugin selection are shared by all frontends and transports.
 mod backend;
 mod binding;
+mod bootstrap;
 mod builtin;
 #[cfg(target_os = "linux")]
 mod cordis;
@@ -10,11 +11,15 @@ mod lifecycle;
 mod management;
 #[cfg(target_os = "linux")]
 pub mod package;
+#[cfg(target_os = "linux")]
+mod package_control;
 #[cfg(all(test, unix))]
 mod pairing_tests;
 mod policy;
 mod process;
 mod registry;
+#[cfg(target_os = "linux")]
+mod scripts;
 mod storage;
 mod transfer;
 pub use transfer::{Transfer, TransferChecks};
@@ -34,8 +39,12 @@ pub use lifecycle::resources::{
     Cleanup as ServiceCleanup, Registration as ServiceResources, Token as ServiceToken,
 };
 pub use policy::Grants;
+#[cfg(target_os = "linux")]
+pub use registry::packages::PackageChange;
 pub use registry::{Bundled, CatalogEntry, Member, Suite, WebCandidate, WebChange, check_manifest};
 use registry::{Registry, bad};
+#[cfg(target_os = "linux")]
+pub use scripts::ScriptServices;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -88,6 +97,8 @@ pub struct Core {
     pairing: SyncMutex<Pairing>,
     store: Store,
     registry: registry::State,
+    #[cfg(target_os = "linux")]
+    scripts: scripts::Host,
     lifecycle: lifecycle::Lifecycle,
     pending: Mutex<HashMap<String, Pending>>,
     mutation: RwLock<()>,
@@ -97,38 +108,6 @@ pub struct Core {
 }
 
 impl Core {
-    pub async fn open(
-        store: Store,
-        node: Node,
-        bundled: Vec<Bundled>,
-        grants: Grants,
-    ) -> anyhow::Result<Arc<Self>> {
-        let registry = Registry::load(&store, bundled, &grants).await?;
-        store.set("identity", &node)?;
-        Ok(Self::assemble(store, node, registry, grants))
-    }
-
-    /// A stopped installation still answers authenticated supervisor requests.
-    /// Do not discover, start, load or repair any installed plugin in this mode.
-    pub fn maintenance(store: Store, node: Node) -> Arc<Self> {
-        Self::assemble(store, node, Registry::default(), Grants::default())
-    }
-
-    fn assemble(store: Store, node: Node, registry: Registry, grants: Grants) -> Arc<Self> {
-        let lifecycle = lifecycle::Lifecycle::default();
-        Arc::new(Self {
-            node,
-            pairing: SyncMutex::default(),
-            store,
-            registry: registry::State::new(registry, lifecycle.clone(), grants.clone()),
-            lifecycle,
-            pending: Mutex::new(HashMap::new()),
-            mutation: RwLock::new(()),
-            permits: Semaphore::new(32),
-            events: broadcast::channel(128).0,
-            grants,
-        })
-    }
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -305,6 +284,8 @@ impl Core {
             registry,
             grants: &self.grants,
             lifecycle: &self.lifecycle,
+            #[cfg(target_os = "linux")]
+            scripts: Some(&self.scripts),
         }
     }
     fn prepare(&self, req: &Invoke, node: &str, phase: Phase, preview: Option<Value>) -> Call {

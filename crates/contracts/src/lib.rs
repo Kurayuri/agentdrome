@@ -237,6 +237,7 @@ pub enum PluginSource {
 pub enum ExecutionKind {
     ProcessV1,
     Builtin,
+    Cordis,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

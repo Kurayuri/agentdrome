@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::json;
+#[cfg(target_os = "linux")]
+pub(crate) mod scripts;
 
 mod builtins {
     mod legacy;

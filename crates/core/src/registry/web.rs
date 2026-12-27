@@ -232,12 +232,17 @@ impl Core {
                 let bindable = !registry.direct.contains(c.id.as_str())
                     && !registry.migration_required(&c.id)
                     && !registry.builtin_only.contains_key(c.id.as_str());
-                json!({"id":c.id,"version":c.version,"visibility":c.visibility,
+                json!({"id":c.id,"version":c.version,"visibility":c.visibility,"inject":c.inject,
                     "effect":c.effect,"scope":scope,"bindable":bindable})
             }).collect::<Vec<_>>();
             let previous = registry.config.previous.get(p.id()).map(|v|
                 json!({"version":v.manifest.version,"sha256":v.hash}));
+            #[cfg(target_os = "linux")]
+            let package = registry.package_owner(p.id());
+            #[cfg(not(target_os = "linux"))]
+            let package = None::<&str>;
             json!({"id":p.id(),"name":m.name,"version":m.version,"builtin":p.is_distribution(),
+                "package":package,"source":p.info.source,"execution":p.info.execution,
                 "enabled":p.info.enabled,"status":p.info.status,"sha256":registry.installed_digest(p.id()),
                 "permissions":m.permissions,"requires":m.requires,"grants":p.info.grants,
                 "missing_grants":registry.missing_grants(p),"apps":m.apps,"instances":m.instances,

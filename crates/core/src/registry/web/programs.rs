@@ -20,6 +20,8 @@ pub struct WebCandidate(Candidate);
 impl Registry {
     fn program_report(&self, node: &str, version: &Version, rollback: bool) -> Outcome<Value> {
         let m = &version.manifest;
+        #[cfg(target_os = "linux")]
+        self.ensure_standalone_program(&m.id, &version.hash)?;
         check_manifest(m)?;
         let entry = CatalogEntry {
             source: "verified".into(),

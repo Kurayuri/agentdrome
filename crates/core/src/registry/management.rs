@@ -29,6 +29,8 @@ impl Registry {
         allow: &[String],
     ) -> Outcome<PluginInfo> {
         let manifest = candidate.manifest.clone();
+        #[cfg(target_os = "linux")]
+        self.ensure_standalone_program(&manifest.id, &candidate.hash)?;
         let hash = candidate.hash.clone();
         self.compatible(&manifest)?;
         if allow
@@ -250,6 +252,8 @@ impl Registry {
         // can fail independently, including siblings in a binding group.
         match chosen.program {
             Program::ProcessV1 { .. } => self.verify_executable(chosen)?,
+            #[cfg(target_os = "linux")]
+            Program::Cordis(_) => self.verify_executable(chosen)?,
             Program::Builtin(_) => {
                 for member in &family {
                     self.verify_service(chosen, &member.capability)?;
@@ -426,6 +430,8 @@ impl Registry {
                 let id = req.input["id"]
                     .as_str()
                     .ok_or_else(|| bad("Missing plugin ID"))?;
+                #[cfg(target_os = "linux")]
+                self.ensure_standalone_plugin(id)?;
                 let p = self.plugin(id)?;
                 if p.is_distribution()
                     || p.info.enabled

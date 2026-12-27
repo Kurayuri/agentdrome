@@ -16,17 +16,19 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(10);
 
 enum Candidate {
     Routes(Box<Registry>),
-    Program(String),
+    Programs(BTreeSet<String>),
 }
 
 impl Candidate {
     fn affects(&self, old: &Registry, grants: &Grants, key: &ServiceKey) -> bool {
         match self {
             Self::Routes(next) => old.selection_changed(next, grants, key),
-            Self::Program(id) => {
-                id == &key.plugin
+            Self::Programs(ids) => {
+                ids.contains(&key.plugin)
                     || old.any_required(grants, key, |_, view| {
-                        view.selected.as_ref().is_some_and(|k| &k.plugin == id)
+                        view.selected
+                            .as_ref()
+                            .is_some_and(|k| ids.contains(&k.plugin))
                     })
             }
         }
@@ -88,8 +90,15 @@ impl Core {
     }
 
     pub(super) async fn drain_program(&self, old: Arc<Registry>, id: &str) -> Outcome<Drain<'_>> {
-        self.drain_candidate(old, Candidate::Program(id.into()))
-            .await
+        self.drain_programs(old, BTreeSet::from([id.into()])).await
+    }
+
+    pub(crate) async fn drain_programs(
+        &self,
+        old: Arc<Registry>,
+        ids: BTreeSet<String>,
+    ) -> Outcome<Drain<'_>> {
+        self.drain_candidate(old, Candidate::Programs(ids)).await
     }
 
     /// Acquire before the writer gate. A concurrent change invalidates this
@@ -127,7 +136,7 @@ impl Core {
                     .as_str()
                     .ok_or_else(|| bad("Missing plugin ID"))?;
                 old.plugin(id)?;
-                Candidate::Program(id.into())
+                Candidate::Programs(BTreeSet::from([id.into()]))
             }
         };
         self.drain_candidate(old, candidate).await.map(Some)

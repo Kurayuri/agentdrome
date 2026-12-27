@@ -1,6 +1,8 @@
 //! ProcessV1 installation, lifecycle, suites, grants and routing are independent
 //! management operations. An installation never carries a grant or a binding.
 mod diagnostics;
+#[cfg(target_os = "linux")]
+mod packages;
 mod programs;
 #[cfg(test)]
 mod tests;
@@ -54,6 +56,46 @@ static ACTIONS: &[Action] = &[
     )
     .application(),
     privileged("plugins.upload", "暂存单文件插件", "plugins.upload"),
+    #[cfg(target_os = "linux")]
+    Action::new(
+        "plugins.packages",
+        "目录包与目标暂存目录",
+        "plugins.read",
+        Risk::Read,
+    ),
+    #[cfg(target_os = "linux")]
+    Action::new(
+        "plugins.package_info",
+        "静态核对目录包",
+        "plugins.read",
+        Risk::Read,
+    ),
+    #[cfg(target_os = "linux")]
+    privileged("plugins.package_upload", "暂存目录包", "plugins.upload"),
+    #[cfg(target_os = "linux")]
+    privileged(
+        "plugins.package_install",
+        "信任组件并安装目录包",
+        "plugins.package_install",
+    ),
+    #[cfg(target_os = "linux")]
+    privileged(
+        "plugins.package_upgrade",
+        "信任组件并更新目录包",
+        "plugins.package_upgrade",
+    ),
+    #[cfg(target_os = "linux")]
+    privileged(
+        "plugins.package_rollback",
+        "信任组件并回退目录包",
+        "plugins.package_rollback",
+    ),
+    #[cfg(target_os = "linux")]
+    privileged(
+        "plugins.package_uninstall",
+        "卸载目录包并保留数据",
+        "plugins.package_uninstall",
+    ),
     privileged(
         "plugins.discover",
         "信任程序并执行 v1 声明查询",
@@ -320,6 +362,8 @@ impl Module for Plugins {
 
     async fn query(&self, ctx: &Context<'_>, input: Value) -> Outcome<Value> {
         match ctx.action.id {
+            #[cfg(target_os = "linux")]
+            "plugins.packages" | "plugins.package_info" => packages::query(ctx, input).await,
             "plugins.list" => {
                 empty(&input)?;
                 let uploads = &ctx.app.management.uploads;
@@ -362,6 +406,10 @@ impl Module for Plugins {
     }
 
     async fn preview(&self, ctx: &Context<'_>, input: Value) -> Outcome<Plan> {
+        #[cfg(target_os = "linux")]
+        if ctx.action.id.starts_with("plugins.package_") {
+            return packages::preview(ctx, input).await;
+        }
         if program_action(ctx.action.id) {
             return programs::preview(ctx, input).await;
         }
@@ -407,6 +455,10 @@ impl Module for Plugins {
     }
 
     async fn apply(&self, ctx: &Context<'_>, input: Value, plan: Plan) -> Outcome<Value> {
+        #[cfg(target_os = "linux")]
+        if ctx.action.id.starts_with("plugins.package_") {
+            return packages::apply(ctx, input, plan).await;
+        }
         if program_action(ctx.action.id) {
             return programs::apply(ctx, input, plan).await;
         }
