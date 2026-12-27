@@ -219,7 +219,7 @@ def source(project):
         files.extend((ROOT / "tests/framework").glob("*.py"))
         files.extend((ROOT / "tests/framework/stress").glob("*.py"))
         files.extend(WEB / name for name in (
-            ".gitignore", "package.json", "package-lock.json", "index.html",
+            ".gitattributes", ".gitignore", "package.json", "package-lock.json", "index.html",
             "tsconfig.json", "vite.config.ts", "public/mark.svg",
         ))
         for section in ("src", "test"):
