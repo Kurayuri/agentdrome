@@ -2,6 +2,8 @@
 //! and pinned plugin selection are shared by all frontends and transports.
 mod backend;
 mod binding;
+#[cfg(target_os = "linux")]
+mod cordis;
 mod execute;
 mod management;
 #[cfg(all(test, unix))]
@@ -15,6 +17,8 @@ pub use transfer::{Transfer, TransferChecks};
 
 pub use agentdrome_contracts::PluginSource;
 use agentdrome_contracts::*;
+#[cfg(target_os = "linux")]
+pub use cordis::{CordisPlugin, CordisScope, CordisService, CordisSupervisor};
 use execute::Executor;
 pub use execute::Stream;
 pub use policy::Grants;

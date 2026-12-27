@@ -65,6 +65,8 @@ def run(only):
             subprocess.run(args, cwd=source, env=env, check=True)
 
         execute(sys.executable, "-B", "scripts/framework", "build", "--offline")
+        execute(sys.executable, "-B", "scripts/cordis.py", "verify",
+                "--output", source / "target/debug/runtime/cordis")
         try:
             execute("node", JOURNEY / "index.mjs", *([f"--only={only}"] if only else []))
             if not only:

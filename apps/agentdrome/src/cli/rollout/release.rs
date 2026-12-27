@@ -1,4 +1,6 @@
 //! Verify a complete offline distribution, without invoking anything in it.
+mod runtime;
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -86,13 +88,30 @@ impl Release {
             "SHA256SUMS does not match the trusted digest"
         );
         let mut manifest = parse(std::str::from_utf8(&bytes)?)?;
+        ensure!(
+            !manifest.contains_key("runtime"),
+            "expected a runtime directory"
+        );
+        let resources = manifest
+            .iter()
+            .filter_map(|(name, hash)| name.strip_prefix("runtime/").map(|path| (path, *hash)))
+            .collect();
         verify_tree(&self.dir, &self.dir, &mut manifest, uid()?, 0)?;
         ensure!(manifest.is_empty(), "missing distribution files");
-        Ok(())
+        runtime::verify(&self.dir, self.version.as_deref(), resources)
     }
 }
 
 fn parse(text: &str) -> Result<BTreeMap<&str, &str>> {
+    let entries = checksums(text)?;
+    ensure!(
+        entries.contains_key("agentdrome") && entries.contains_key("web/index.html"),
+        "expected a distribution with the host and Web UI"
+    );
+    Ok(entries)
+}
+
+fn checksums(text: &str) -> Result<BTreeMap<&str, &str>> {
     let mut entries = BTreeMap::new();
     for line in text.split_terminator('\n') {
         let (sum, name) = line
@@ -107,10 +126,6 @@ fn parse(text: &str) -> Result<BTreeMap<&str, &str>> {
             "invalid or duplicate SHA256SUMS entry"
         );
     }
-    ensure!(
-        entries.contains_key("agentdrome") && entries.contains_key("web/index.html"),
-        "expected a distribution with the host and Web UI"
-    );
     Ok(entries)
 }
 
@@ -140,6 +155,13 @@ fn verify_tree(
         }
         let meta = path.symlink_metadata()?;
         if meta.is_dir() {
+            if name == "runtime" || name.starts_with("runtime/") {
+                let prefix = format!("{name}/");
+                ensure!(
+                    entries.keys().any(|path| path.starts_with(&prefix)),
+                    "unlisted runtime directory"
+                );
+            }
             ensure!(
                 (meta.uid() == owner || meta.uid() == 0) && meta.mode() & 0o022 == 0,
                 "unsafe distribution directory"

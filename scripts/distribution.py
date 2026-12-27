@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,11 @@ def build(project, flags=(), *, env=None, target=None, verify=None):
         for path in programs.values():
             verify(path, native)
     table, items = bind(programs, native, folder)
+    if sys.platform == "linux":
+        # A native host ships the same offline tree in development and in a
+        # release. Building it never runs npm, package scripts or Node.
+        cordis = runpy.run_path(str(ROOT / "scripts/cordis.py"))
+        cordis["build"](folder / "runtime/cordis")
     env["AGENTDROME_DISTRIBUTION"] = str(table)
     programs.update(compile_bins(host, [*flags, "-p", "agentdrome", "--bin", "agentdrome"], env))
     if programs["agentdrome"].parent != folder:

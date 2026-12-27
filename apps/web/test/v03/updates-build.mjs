@@ -22,7 +22,8 @@ export function buildCandidate(version, inventory) {
   const name = 'agentdrome-w15-next'
   try {
     mkdirSync(join(draft, 'apps'), { recursive: true })
-    for (const entry of ['Cargo.toml', 'Cargo.lock', 'apps/agentdrome', 'crates', 'plugins', 'examples/minimal/rust']) {
+    for (const entry of ['Cargo.toml', 'Cargo.lock', 'apps/agentdrome', 'crates', 'plugins', 'examples/minimal/rust',
+      'runtime/cordis/SHA256SUMS']) {
       cpSync(join(root, entry), join(draft, entry), { recursive: true })
     }
     const manifest = join(draft, 'apps/agentdrome/Cargo.toml')

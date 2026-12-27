@@ -257,6 +257,9 @@ enum PluginCommand {
         #[command(subcommand)]
         command: catalog::Catalog,
     },
+    /// Check local Node.js 24 and the bundled Cordis files without loading a plugin
+    #[cfg(target_os = "linux")]
+    Runtime,
     /// Diagnose local implementations, conflicts, dependencies and pinned files
     Doctor,
     /// Explain the local route, including binding, candidates and any failure
@@ -445,6 +448,9 @@ impl Cli {
                 | Command::Rollout { .. }
                 | Command::Service { .. }
                 | Command::Plugin {
+                    command: PluginCommand::Runtime
+                }
+                | Command::Plugin {
                     command: PluginCommand::Catalog {
                         command: catalog::Catalog::List { .. }
                     }
@@ -461,6 +467,14 @@ impl Cli {
         );
         let node = &self.node;
         let value = match self.command {
+            #[cfg(target_os = "linux")]
+            Command::Plugin {
+                command: PluginCommand::Runtime,
+            } => {
+                use agentdrome_core::CordisSupervisor;
+                let node = CordisSupervisor::for_home(&dir)?.probe().await?;
+                json!({"node":node,"cordis":CordisSupervisor::VERSION})
+            }
             #[cfg(target_os = "linux")]
             Command::Plugin {
                 command: PluginCommand::Catalog { command },

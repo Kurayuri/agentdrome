@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/web"
 PY = [sys.executable, "-B"]
 DISTRIBUTION = runpy.run_path(str(ROOT / "scripts/distribution.py"))
+CORDIS = runpy.run_path(str(ROOT / "scripts/cordis.py"))
 digest = DISTRIBUTION["digest"]
 DEPENDENCIES = {
     "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
@@ -66,7 +67,7 @@ def architecture(project):
 
 def web_build():
     run(NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=WEB)
-    run(NPM, "run", "build", cwd=WEB)
+    run(NPM, "run", "build", cwd=WEB, npm_config_ignore_scripts="true")
 
 
 def portable():
@@ -86,9 +87,25 @@ def build(project, release=False):
     return programs
 
 
-def integration(binary, web, browser, examples=ROOT / "examples"):
+def cordis_tests(binary, *, packaged, require_node):
+    tests = ROOT / "tests/framework/v03"
+    node = os.getenv("AGENTDROME_NODE_BIN")
+    selected = ["--node", node] if node else []
+    flags = ["--require-node"] if require_node or packaged else []
+    run(*PY, tests / "cordis_assets.py", "-v", *selected, *flags)
+    run(*PY, tests / "cordis_distribution.py", "--bin", binary, "-v", *flags,
+        *(["--release"] if packaged else []))
+    if require_node or packaged:
+        run("cargo", "test", "--offline", "--locked", "-p", "agentdrome-core",
+            "--lib", "cordis::", "--", "--include-ignored")
+
+
+def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=False, require_node=False):
     if sys.platform != "linux":
         raise SystemExit("The native integration suite currently targets Linux")
+    # Packaging tests both explicit Node 24 detection and an empty PATH in
+    # the extracted release. Development checks may omit the positive probe.
+    cordis_tests(binary, packaged=packaged, require_node=require_node)
     for test in sorted((ROOT / "tests/framework").glob("*.py")):
         if test.name != "support.py":
             run(*PY, test, "--bin", binary, "-v", AGENTDROME_TEST_EXAMPLES=str(examples))
@@ -105,14 +122,14 @@ def integration(binary, web, browser, examples=ROOT / "examples"):
         run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
 
 
-def test(project, browser):
+def test(project, browser, require_node=False):
     run(*PY, ROOT / "tests/ci/test_distribution.py", "-v")
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
     run("cargo", "test", "--locked", "--workspace", "--no-fail-fast")
     programs = build(project)
     run(NPM, "test", cwd=WEB)
-    integration(programs["agentdrome"], WEB / "dist", browser)
+    integration(programs["agentdrome"], WEB / "dist", browser, require_node=require_node)
 
 
 def bundle_guides(folder, *, source_tree=False):
@@ -155,6 +172,7 @@ def bundle_guides(folder, *, source_tree=False):
         "- [桌面与托盘](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
         "- [导航分组与插件入口](docs/framework/navigation.md) · [隔离拓扑图](examples/topology-view/README.md)\n"
         "- [原生适配契约](docs/framework/native-adapters.md) · [平台诊断](docs/framework/platforms.md)\n"
+        "- [Cordis 离线运行时与本机检测](docs/framework/cordis-runtime.md)\n"
         "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
         "[工程验收](docs/framework/verification.md)\n"
@@ -216,6 +234,7 @@ def source(project):
             "scripts/windows-service.ps1", "tests/windows-service.ps1",
         )]
         files.extend((ROOT / "scripts/windows").glob("*.ps1"))
+        files.extend(CORDIS["source_files"]())
         files.extend((ROOT / "tests/ci").glob("*.py"))
         files.extend((ROOT / "tests/framework/macos").glob("*.py"))
         files.extend((ROOT / "crates/agent-adapter/examples").rglob("*.rs"))
@@ -250,6 +269,9 @@ def source(project):
         run(*PY, "scripts/framework", "architecture", cwd=folder)
         tar = folder.parent / (folder.name + ".tar.gz")
         archive(folder, tar)
+        # Verify the actual tar entries with no Node, npm or checkout-relative
+        # inputs. Keep temporary generated resources out of the source tar.
+        run(*PY, "tests/framework/v03/cordis_distribution.py", "--source", tar, "-v")
         finish(tar, output)
 
 
@@ -264,6 +286,29 @@ def bundle_programs(packages, programs, folder):
                 shutil.copy2(programs[tool["name"]], destination)
 
 
+def assemble(tmp, name, packages, programs):
+    """Archive a complete Linux installation and check its extracted copy."""
+    folder = tmp / name
+    folder.mkdir()
+    bundle_programs(packages, programs, folder)
+    runtime = programs["agentdrome"].parent / "runtime/cordis"
+    CORDIS["verify"](runtime)
+    shutil.copytree(runtime, folder / "runtime/cordis", symlinks=True)
+    shutil.copytree(WEB / "dist", folder / "web")
+    bundle_guides(folder)
+    sums = "".join(f"{digest(f)}  {f.relative_to(folder)}\n"
+                   for f in sorted(folder.rglob("*")) if f.is_file())
+    (folder / "SHA256SUMS").write_text(sums)
+    tar = tmp / (name + ".tar.gz")
+    archive(folder, tar)
+    check = tmp / "extracted"
+    with tarfile.open(tar, "r:gz") as bundle:
+        bundle.extractall(check, filter="data")
+    release = check / name
+    run("sha256sum", "--check", "--quiet", "SHA256SUMS", cwd=release)
+    return tar, release
+
+
 def package(project, browser):
     if sys.platform != "linux":
         raise SystemExit("The first binary bundle targets Linux")
@@ -276,25 +321,8 @@ def package(project, browser):
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
-        tmp = Path(temporary)
-        folder = tmp / name
-        folder.mkdir()
-        bundle_programs(packages, programs, folder)
-        shutil.copytree(WEB / "dist", folder / "web")
-        bundle_guides(folder)
-        sums = "".join(f"{digest(f)}  {f.relative_to(folder)}\n"
-                       for f in sorted(folder.rglob("*")) if f.is_file())
-        (folder / "SHA256SUMS").write_text(sums)
-        tar = tmp / (name + ".tar.gz")
-        archive(folder, tar)
-        # Verify a separately extracted copy. No plugin, web or native config
-        # may be resolved from the builder's normal home.
-        check = tmp / "extracted"
-        with tarfile.open(tar, "r:gz") as bundle:
-            bundle.extractall(check, filter="data")
-        release = check / name
-        run("sha256sum", "--check", "--quiet", "SHA256SUMS", cwd=release)
-        integration(release / "agentdrome", release / "web", browser, release / "examples")
+        tar, release = assemble(Path(temporary), name, packages, programs)
+        integration(release / "agentdrome", release / "web", browser, release / "examples", packaged=True)
         finish(tar, output)
 
 
@@ -303,7 +331,11 @@ def main():
     parser.add_argument("action", choices=["build", "test", "package", "source", "architecture", "portable"])
     parser.add_argument("--offline", action="store_true", help="Use only the local Cargo and npm caches")
     parser.add_argument("--browser", action="store_true", help="Also run Chromium in test/package")
+    parser.add_argument("--require-node", action="store_true",
+                        help="Require the real Node.js 24 supervisor tests in test (automatic for package)")
     args = parser.parse_args()
+    if args.require_node and args.action not in {"test", "package"}:
+        parser.error("--require-node applies to test and package")
     if args.offline:
         os.environ.update(CARGO_NET_OFFLINE="true", npm_config_offline="true")
     project = metadata()
@@ -311,7 +343,7 @@ def main():
     if args.action == "build":
         build(project)
     elif args.action == "test":
-        test(project, args.browser)
+        test(project, args.browser, args.require_node)
     elif args.action == "package":
         package(project, args.browser)
     elif args.action == "source":

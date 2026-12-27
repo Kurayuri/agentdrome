@@ -1,0 +1,269 @@
+//! Serialize lifecycle changes within a plugin, independently of other
+//! plugins. Calls share the process but hold only their own activation gate.
+use super::{
+    CordisPlugin, CordisScope,
+    bridge::{Bridge, protocol},
+    deadline,
+    runtime::Runtime,
+    unavailable,
+};
+use agentdrome_contracts::{Fault, Outcome};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    runtime::Handle,
+    sync::{Mutex, RwLock},
+    time::timeout,
+};
+
+const START: Duration = Duration::from_secs(5);
+const INVOKE: Duration = Duration::from_secs(90);
+const DISPOSE: Duration = Duration::from_secs(2);
+
+impl CordisScope {
+    fn key(&self) -> (String, String) {
+        (self.app.clone(), self.instance.clone())
+    }
+
+    fn address(&self) -> Value {
+        json!({"app":self.app,"instance":self.instance,"generation":self.generation.to_string()})
+    }
+}
+
+pub(super) fn check_capability(scope: &CordisScope, capability: &str) -> Outcome<()> {
+    if !scope.capabilities.iter().any(|c| c == capability) {
+        return Err(Fault::new(
+            "forbidden",
+            "Capability outside the mounted scope",
+        ));
+    }
+    Ok(())
+}
+
+fn stale() -> Fault {
+    Fault::new(
+        "cordis_stale_generation",
+        "Cordis activation is no longer current",
+    )
+}
+
+struct Activation {
+    scope: CordisScope,
+    gate: RwLock<()>,
+}
+
+struct Worker {
+    plugin: CordisPlugin,
+    bridge: Arc<Bridge>,
+    active: HashMap<(String, String), Arc<Activation>>,
+}
+
+impl Worker {
+    async fn start(runtime: &Runtime, plugin: &CordisPlugin, mode: &str) -> Outcome<Self> {
+        let (command, snapshot) = runtime.prepare(plugin).await?;
+        let bridge = Arc::new(Bridge::start(command, snapshot)?);
+        let mut hello =
+            json!({"plugin":plugin.id, "sha256":plugin.sha256, "protocol":1, "mode":mode});
+        let reply = bridge.request("hello", hello.clone(), START).await;
+        hello["node_major"] = json!(24);
+        hello["cordis"] = json!(super::CordisSupervisor::VERSION);
+        if reply.as_ref().ok() != Some(&hello) {
+            bridge.abort();
+            let _ = bridge.close().await;
+            return Err(reply.err().unwrap_or_else(protocol));
+        }
+        Ok(Self {
+            plugin: plugin.clone(),
+            bridge,
+            active: HashMap::new(),
+        })
+    }
+
+    async fn ready(&self, scope: &CordisScope) -> Outcome<()> {
+        let mut mount = scope.address();
+        mount["capabilities"] = json!(scope.capabilities);
+        mount["entry"] = json!(self.bridge.entry);
+        let reply = self.bridge.request("mount", mount, START).await?;
+        let mut expected = scope.address();
+        expected["capabilities"] = json!(scope.capabilities);
+        expected["status"] = json!("ready");
+        expected["plugin"] = json!(self.plugin.id);
+        expected["sha256"] = json!(self.plugin.sha256);
+        if reply != expected {
+            self.bridge.abort();
+            return Err(protocol());
+        }
+        Ok(())
+    }
+
+    async fn dispose(&self, activation: &Activation) -> Outcome<()> {
+        let _drained = timeout(DISPOSE, activation.gate.write())
+            .await
+            .map_err(|_| deadline())?;
+        let mut expected = activation.scope.address();
+        let reply = self
+            .bridge
+            .request("unmount", expected.clone(), DISPOSE)
+            .await?;
+        expected["status"] = json!("disposed");
+        expected["plugin"] = json!(self.plugin.id);
+        if reply != expected {
+            return Err(protocol());
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Slot {
+    state: Mutex<Option<Worker>>,
+    closed: AtomicBool,
+    executor: Handle,
+}
+
+impl Slot {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            executor: Handle::current(),
+        }
+    }
+
+    pub async fn mount(
+        self: Arc<Self>,
+        runtime: &Runtime,
+        plugin: &CordisPlugin,
+        scope: CordisScope,
+        mode: &str,
+    ) -> Outcome<CordisService> {
+        let mut state = self.state.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        let worker = match state.as_mut() {
+            Some(worker) => worker,
+            None => state.insert(Worker::start(runtime, plugin, mode).await?),
+        };
+        if worker.plugin != *plugin || worker.active.contains_key(&scope.key()) {
+            return Err(stale());
+        }
+        if let Err(error) = worker.ready(&scope).await {
+            if worker.active.is_empty() || error.code == "cordis_cleanup_failed" {
+                let _ = worker.bridge.close().await;
+                *state = None;
+            }
+            return Err(error);
+        }
+        let activation = Arc::new(Activation {
+            scope,
+            gate: RwLock::new(()),
+        });
+        worker
+            .active
+            .insert(activation.scope.key(), activation.clone());
+        drop(state);
+        Ok(CordisService {
+            slot: self,
+            activation,
+        })
+    }
+
+    async fn unmount(&self, activation: &Arc<Activation>) -> Outcome<()> {
+        let mut state = self.state.lock().await;
+        let Some(worker) = state.as_mut() else {
+            return Ok(());
+        };
+        let key = activation.scope.key();
+        if !worker
+            .active
+            .get(&key)
+            .is_some_and(|a| Arc::ptr_eq(a, activation))
+        {
+            return Ok(());
+        }
+        let result = worker.dispose(activation).await;
+        worker.active.remove(&key);
+        if result.is_err() {
+            // No evidence of disposal. Leave no timer alive in this process.
+            worker.bridge.abort();
+        }
+        if worker.active.is_empty() || result.is_err() {
+            let closed = worker.bridge.close().await;
+            *state = None;
+            result?;
+            return closed;
+        }
+        result
+    }
+
+    pub async fn close(&self) -> Outcome<()> {
+        self.closed.store(true, Ordering::Release);
+        let mut state = self.state.lock().await;
+        if let Some(worker) = state.take() {
+            worker.bridge.close().await?;
+        }
+        Ok(())
+    }
+
+    pub fn retire(self: Arc<Self>) {
+        self.closed.store(true, Ordering::Release);
+        let executor = self.executor.clone();
+        executor.spawn(async move {
+            let _ = self.close().await;
+        });
+    }
+}
+
+/// Opaque proof of a specific successful mount. Even identical app and
+/// instance names cannot make a previously detached handle active again.
+pub struct CordisService {
+    slot: Arc<Slot>,
+    activation: Arc<Activation>,
+}
+
+impl CordisService {
+    pub async fn invoke(&self, capability: &str, input: Value) -> Outcome<Value> {
+        let scope = &self.activation.scope;
+        check_capability(scope, capability)?;
+        let state = self.slot.state.lock().await;
+        let worker = state.as_ref().ok_or_else(stale)?;
+        if self.slot.closed.load(Ordering::Acquire)
+            || !worker
+                .active
+                .get(&scope.key())
+                .is_some_and(|a| Arc::ptr_eq(a, &self.activation))
+        {
+            return Err(stale());
+        }
+        let _active = self.activation.gate.read().await;
+        let bridge = worker.bridge.clone();
+        drop(state);
+        let mut params = scope.address();
+        params["input"] = input;
+        params["capability"] = json!(capability);
+        bridge.request("invoke", params, INVOKE).await
+    }
+
+    pub async fn unmount(&self) -> Outcome<()> {
+        self.slot.unmount(&self.activation).await
+    }
+}
+
+impl Drop for CordisService {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.activation) > 1 {
+            let slot = self.slot.clone();
+            let activation = self.activation.clone();
+            self.slot.executor.spawn(async move {
+                let _ = slot.unmount(&activation).await;
+            });
+        }
+    }
+}

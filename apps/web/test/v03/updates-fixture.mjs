@@ -1,14 +1,15 @@
 // Genuine disposable distributions signed by an ephemeral test publisher.
 // Release files, backup keys, account homes and OS adapters are all isolated.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
   chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assets, buildCandidate, plugins, readVersion, source } from './updates-build.mjs'
+import { assets, buildCandidate, plugins, readVersion, root, source } from './updates-build.mjs'
 import { copyPlugins, copyProgram, digest, distribution } from './distribution-fixture.mjs'
 import { button, loginAdmin } from './identity-fixture.mjs'
 import { management, review } from './pairing-fixture.mjs'
@@ -53,6 +54,11 @@ export async function buildReleases({ faults = false } = {}) {
       if (id === 'base') {
         mkdirSync(directory, { mode: 0o700 })
         copyPlugins(inventory.table, plugins, directory)
+        // The development host still reports 0.2.1. Both signed variants
+        // carry the actual locked runtime, unlike the archived 0.2.1.
+        const runtime = join(directory, 'runtime/cordis')
+        cpSync(join(dirname(source), 'runtime/cordis'), runtime, { recursive: true })
+        execFileSync('python3', ['-B', join(root, 'scripts/cordis.py'), 'verify', '--output', runtime])
         cpSync(assets, join(directory, 'web'), { recursive: true })
         // The developer's umask may be group-writable. Pack immutable inputs.
       } else {

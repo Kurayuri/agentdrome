@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import socketserver
 import sqlite3
 import subprocess
@@ -113,6 +114,9 @@ def packages(root, plugins):
         (folder / "web").mkdir(parents=True)
         (folder / "web/index.html").write_text(title)
         copy_release(folder, plugins)
+        # Both installations use the current build even while it shares
+        # 0.2.1's version string. Legacy packages are tested separately.
+        shutil.copytree(BIN.parent / "runtime/cordis", folder / "runtime/cordis")
     return old, new, manifest(old), manifest(new)
 
 
@@ -186,6 +190,31 @@ class LegacyService(ManagedNode):
 
 
 class NodeRollout(ManagedNode):
+    def test_runtime_inventory_checked_before_stopping_even_with_new_outer_digest(self):
+        h = self.host
+        runtime = self.new / "runtime/cordis"
+
+        def switch(version):
+            return (*self.switch[:-3], manifest(self.new), "--version", version)
+
+        self.preview(*switch(self.version))
+        extra = runtime / "unexpected.mjs"
+        extra.write_text("throw new Error()")
+        h.run(*switch(self.version), fail=True)
+        extra.unlink()
+        entry = runtime / "bootstrap.mjs"
+        entry.write_text("// replaced")
+        h.run(*switch(self.version), fail=True)
+        entry.unlink()
+        h.run(*switch(self.version), fail=True)
+        (self.new / "runtime").rename(h.root / "runtime")
+        h.run(*switch("0.2.2"), fail=True)
+        # A complete pre-Cordis layout remains a valid legacy preview.
+        self.preview(*switch("0.2.1"))
+        self.assertNotIn("stop", self.manager.calls)
+        self.assertFalse(self.record.exists())
+        self.assertTrue(self.manager.enabled)
+
     def test_untrusted_release_or_changed_service_never_stops(self):
         h = self.host
         h.run("--node", h.id, *self.switch, fail=True)
