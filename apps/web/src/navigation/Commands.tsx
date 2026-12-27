@@ -5,7 +5,7 @@ import { useDashboard } from '../dashboard'
 import { Empty, Modal, translate } from '../ui'
 import { Icon } from './Icon'
 import type { Page } from './catalog'
-import type { Section } from './layout'
+import type { TitledSection } from './layout'
 
 type Choice = { action: Action } | { page: Page; group: string }
 
@@ -40,7 +40,7 @@ function Result({ choice }: { choice: Choice }) {
   </>
 }
 
-export function Commands({ sections, onClose }: { sections: Section[]; onClose: () => void }) {
+export function Commands({ sections, onClose }: { sections: TitledSection[]; onClose: () => void }) {
   const { actions, launch, snapshot: { node } } = useDashboard()
   const [term, setTerm] = useState('')
   const [index, setIndex] = useState(0)
@@ -48,7 +48,7 @@ export function Commands({ sections, onClose }: { sections: Section[]; onClose: 
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const choices: Choice[] = pages
-    ? sections.flatMap(group => group.pages.map(page => ({ page, group: group.label })))
+    ? sections.flatMap(group => group.pages.map(page => ({ page, group: group.title })))
     : actions.map(action => ({ action }))
   const hits = choices.filter(choice => matches(choice, term))
   const selected = index < hits.length ? index : 0

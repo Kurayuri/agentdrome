@@ -108,6 +108,65 @@ afterEach(() => {
   saveToken('')
 })
 
+it('renames an unsorted custom group in an older navigation layout and keeps its slot after reload', async () => {
+  mockApi()
+  sessionStorage.setItem(tokenKey, 'test-token')
+  const key = layoutKey(home.id, home.id)
+  // Version 1 initially had no collapsed field.
+  localStorage.setItem(key, JSON.stringify({
+    version: 1, order: [], hidden: ['audit'],
+    names: [{ id: 'u/one', label: '常用' }, { id: 'u/two', label: '其他' }],
+    positions: [{ id: 'usage', group: 'u/one' }, { id: 'accounts', group: 'u/two' }],
+  }))
+  const user = userEvent.setup()
+  const app = render(<App />)
+  await user.click(await screen.findByRole('button', { name: '整理导航' }))
+  const editor = within(await screen.findByRole('dialog'))
+  await user.click(editor.getByRole('button', { name: /常用/ }))
+  await user.click(editor.getByRole('button', { name: '重命名分组' }))
+  const name = editor.getByLabelText('分组名称')
+  await user.clear(name)
+  await user.type(name, '统计')
+  await user.click(editor.getByRole('button', { name: '确定' }))
+  await user.click(editor.getByRole('button', { name: '保存导航' }))
+  app.unmount()
+  render(<App />)
+  const rail = within(await screen.findByRole('navigation', { name: '主导航' }))
+  const groups = rail.getAllByRole('group').slice(-2)
+  expect(groups.map(g => g.getAttribute('aria-label'))).toEqual(['统计', '其他'])
+  expect(within(groups[0]).getByRole('link', { name: '用量与配额' })).toBeTruthy()
+  expect(rail.queryByRole('link', { name: '操作记录' })).toBeNull()
+})
+
+it('distinguishes colliding group names in the menu and move targets without renaming them', async () => {
+  const navigation = ['first', 'second'].map(id => ({
+    id, group: id, group_label: '数据', version: 1, label: '插件入口 ' + id,
+    icon: 'chart', order: 3, capabilities: ['runtime.start'],
+  }))
+  const plugin = { ...sample.plugins[0], manifest: { ...sample.plugins[0].manifest, navigation } }
+  mockApi({ ...sample, plugins: [plugin] })
+  sessionStorage.setItem(tokenKey, 'test-token')
+  const user = userEvent.setup()
+  render(<App />)
+  const rail = within(await screen.findByRole('navigation'))
+  const titles = ['数据 · 宿主', '数据 · 插件 test/first', '数据 · 插件 test/second']
+  for (const name of titles) expect(rail.getByRole('group', { name })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '整理导航' }))
+  const editor = within(await screen.findByRole('dialog'))
+  const targets = within(editor.getByLabelText('概览的分组'))
+  for (const name of titles) expect(targets.getByRole('option', { name })).toBeTruthy()
+  await user.click(editor.getByRole('button', { name: /插件 test\/second/ }))
+  await user.click(editor.getByRole('button', { name: '重命名分组' }))
+  const input = editor.getByLabelText('分组名称') as HTMLInputElement
+  expect(input.value).toBe('数据')
+  await user.clear(input)
+  await user.type(input, '对账')
+  await user.click(editor.getByRole('button', { name: '确定' }))
+  await user.click(editor.getByRole('button', { name: '保存导航' }))
+  expect(rail.getByRole('group', { name: '对账' })).toBeTruthy()
+  expect(localStorage.getItem(layoutKey(home.id, home.id))).not.toContain(' · ')
+})
+
 it('searches visible pages by plugin and user group without invoking a plugin action', async () => {
   const navigation = [
     { id: 'start', version: 1, label: '设备启动器', group: 'devices', icon: 'cpu', order: 3, capabilities: ['runtime.start'] },

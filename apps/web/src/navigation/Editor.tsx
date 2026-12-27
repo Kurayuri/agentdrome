@@ -2,7 +2,7 @@ import { useState, type DragEvent, type FormEvent } from 'react'
 import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { Modal, Notice } from '../ui'
 import { plainLabel, type Catalog } from './catalog'
-import { custom, emptyLayout, move, remove, rename, reorder, sections, toggle, type Layout } from './layout'
+import { custom, emptyLayout, groupTitles, move, remove, rename, reorder, sections, toggle, type Layout } from './layout'
 import { Icon } from './Icon'
 
 type Drag = { kind: 'page' | 'group'; id: string }
@@ -22,7 +22,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
   const [over, highlight] = useState('')
   const [editing, changeName] = useState<{ id?: string; name: string }>()
   const [error, warn] = useState('')
-  const groups = sections(catalog, draft)
+  const groups = groupTitles(sections(catalog, draft))
   const current = groups.find(g => g.id === selected) ?? groups[0]
   const index = groups.indexOf(current)
   const hiddenIds = new Set(draft.hidden)
@@ -97,7 +97,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
                 <button key={group.id} aria-pressed={group.id === current.id}
                   onClick={() => show(group.id)} {...dragHandle({ kind: 'group', id: group.id })}
                   {...dropTarget(group.id)}>
-                  <GripVertical size={14} /><span>{group.label}</span><small>{group.pages.length}</small>
+                  <GripVertical size={14} /><span>{group.title}</span><small>{group.pages.length}</small>
                 </button>
               ))}
             </div>
@@ -112,7 +112,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
               </form>
             ) : (
               <div className="nav-caption">
-                <strong>{current.label}</strong>
+                <strong>{current.title}</strong>
                 <button className="icon-btn" title="上移分组" aria-label="上移分组" disabled={!index}
                   onClick={() => edit(reorder(draft, groups, current.id, groups[index - 1]?.id))}><ArrowUp size={16} /></button>
                 <button className="icon-btn" title="下移分组" aria-label="下移分组" disabled={index === groups.length - 1}
@@ -121,7 +121,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
                   warn(''); changeName({ id: current.id, name: current.label })
                 }}><Pencil size={15} /></button>
                 {custom(current.id) && <button className="icon-btn" aria-label="删除分组" title="删除分组并将入口放回推荐位置"
-                  onClick={() => { edit(remove(draft, current.id)); show('') }}><Trash2 size={15} /></button>}
+                  onClick={() => { edit(remove(draft, current.id, catalog)); show('') }}><Trash2 size={15} /></button>}
               </div>
             )}
             {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
@@ -139,7 +139,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
                       edit(move(draft, groups, page.id, e.target.value))
                       show(e.target.value)
                     }}>
-                      {groups.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}
+                      {groups.map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
                     </select>
                     <button className="icon-btn" title="上移" aria-label={'上移' + page.label} disabled={!i}
                       onClick={() => edit(move(draft, groups, page.id, current.id, current.pages[i - 1]?.id))}><ArrowUp size={15} /></button>

@@ -4,7 +4,7 @@ import { roleName } from '../contracts'
 import { useDashboard } from '../dashboard'
 import { Brand } from '../ui'
 import { catalog, type Page } from './catalog'
-import { fold, layoutKey, parseLayout, sections, type Layout } from './layout'
+import { fold, groupTitles, layoutKey, parseLayout, sections, type Layout } from './layout'
 import { Icon } from './Icon'
 import './navigation.css'
 
@@ -58,7 +58,8 @@ export function useNavigation() {
   const requested = hash.slice(1)
   const current = menu.pages.find(p => p.id === requested)
   const missing = !current && (requested.startsWith('p/') || ['reader', 'projects', 'jobs'].includes(requested))
-  return { current: current ?? menu.pages.find(p => p.id === 'overview')!, missing, visible, menu, layout,
+  return { current: current ?? menu.pages.find(p => p.id === 'overview')!, missing,
+    visible: groupTitles(visible), menu, layout,
     collapsed: display.collapsed ?? [], toggleGroup, save }
 }
 
@@ -90,15 +91,15 @@ export function Navigation({ nav, close, organize, logout }: {
     <>
       <a href="#overview" onClick={close}><Brand /></a>
       <nav aria-label="主导航">
-        {nav.visible.map(({ id, label, pages }) => {
+        {nav.visible.map(({ id, title, pages }) => {
           const collapsed = nav.collapsed.includes(id)
           const active = !nav.missing && pages.some(page => page.id === nav.current.id)
           return (
-            <div key={id} className="nav-section" role="group" aria-label={label}>
-              <button className="nav-group" aria-expanded={!collapsed} title={label}
+            <div key={id} className="nav-section" role="group" aria-label={title}>
+              <button className="nav-group" aria-expanded={!collapsed} title={title}
                 data-active={collapsed && active || undefined}
                 onClick={() => nav.toggleGroup(id)}>
-                <span>{label}</span><ChevronDown size={13} aria-hidden />
+                <span>{title}</span><ChevronDown size={13} aria-hidden />
               </button>
               {!collapsed && pages.map(page => <Link key={page.id} page={page}
                 active={!nav.missing && page.id === nav.current.id} close={close} />)}

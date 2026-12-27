@@ -37,10 +37,10 @@ const action = (name: string) => modal().getByRole('button', { name })
 
 function open(app: 'codex' | 'agy', {
   desktop = false, remote = false, legacy = false, revision = 4, status = 'authenticated',
-  login: command, mismatch = false,
+  login: command, mismatch = false, configured,
 }: {
   desktop?: boolean; remote?: boolean; legacy?: boolean; revision?: number
-  status?: string; login?: string; mismatch?: boolean
+  status?: string; login?: string; mismatch?: boolean; configured?: boolean
 } = {}) {
   const owner = app === 'codex' ? 'codex' : 'antigravity'
   const snapshot: Snapshot = {
@@ -67,7 +67,8 @@ function open(app: 'codex' | 'agy', {
         instance: 'default', mode: 'native', source: 'cli',
         warnings: app === 'agy' ? ['system_keyring_may_be_shared'] : [] },
       'account.login': { app, status: 'action_required', scope: 'current_login', instance: 'default',
-        command: command ?? (app === 'agy' ? 'agy' : 'codex login'), message: '请使用本机终端。' },
+        command: command ?? (app === 'agy' ? 'agy' : 'codex login'), configured,
+        message: configured === false ? '请配置客户端并重启节点。' : '请使用本机终端。' },
       'account.verify': {
         app, status: selected && status === 'authenticated' ? 'verified' : status, instance: 'default',
         scope: selected ? 'managed_cli' : 'current_login', verified: selected && status === 'authenticated',
@@ -120,6 +121,7 @@ it.each(['agy', 'codex'] as const)('verifies only the local default client on a 
   await user.click(screen.getByText('登录指引'))
   await user.click(action('查询'))
   await modal().findByText(app === 'agy' ? 'agy' : 'codex login')
+  expect(modal().getByText(/请使用已配置的程序/)).toBeTruthy()
   await user.click(action('我已完成，核实登录'))
   await modal().findByText(/本机核实时间/)
   for (const c of calls) {
@@ -129,6 +131,16 @@ it.each(['agy', 'codex'] as const)('verifies only the local default client on a 
   }
   expect(calls.filter((c) => c.capability === 'account.verify')).toHaveLength(2)
   expect(client.getQueryCache().getAll().some((q) => q.queryKey.includes('account.verify'))).toBe(false)
+})
+
+it.each(['agy', 'codex'] as const)('asks for setup before offering a missing desktop %s client', async app => {
+  const { user, calls } = open(app, { desktop: true, configured: false })
+  await user.click(await screen.findByText('登录指引'))
+  await user.click(action('查询'))
+  await modal().findByText('请配置客户端并重启节点。')
+  expect(modal().queryByText(app === 'agy' ? 'agy' : 'codex login')).toBeNull()
+  expect(modal().queryByText('我已完成，核实登录')).toBeNull()
+  expect(calls.some(c => c.capability === 'account.verify')).toBe(false)
 })
 
 it('pins managed verification to the account revision, with no login or upstream read', async () => {

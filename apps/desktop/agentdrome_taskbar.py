@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from desktop_labels import group_note, lines
 from desktop_look import icon, palette
 from desktop_model import Report
-from desktop_connect import Source, choose, local_source, once, settings
+from desktop_connect import ConnectionPicker, Source, local_source, once, settings
 from desktop_dashboard import Dashboard
 from desktop_wire import MIN_PERIOD, SharedReport, fresh
 
@@ -43,12 +43,15 @@ def task_state(jobs):
 
 
 class Taskbar:
-    def __init__(self, root, start, interval, label="本机"):
+    def __init__(self, root, start, interval, label="本机", *, picker=None):
         import tkinter as tk
         from tkinter import font, ttk
 
         self.root, self.start, self.interval = root, start, interval
-        self.label, self.reconnect = label, False
+        self.label, self.reconnect, self.closed = label, None, False
+        self.picker = picker or ConnectionPicker()
+        if isinstance(start, Source):
+            self.picker.remember(start)
         self.shared = isinstance(start, Source) and start.shared
         self.tray = None
         self.dashboard = Dashboard(start.native if isinstance(start, Source) else None)
@@ -219,6 +222,8 @@ class Taskbar:
             self.note.configure(text=f"将在 {delay} 秒后重试")
 
     def tick(self):
+        if self.closed:
+            return
         now = int(time.time())
         if self.expires is not None and self.expires <= now:
             self.show(Report("expired", 0))
@@ -236,10 +241,26 @@ class Taskbar:
         self.timer = self.root.after(200 if self.probe else 1000, self.tick)
 
     def change(self):
-        self.reconnect = True
-        self.close()
+        import tkinter as tk
+
+        if self.closed:
+            return
+        # Tk's modal loop keeps the existing reader, expiry checks and tray
+        # alive. A tray quit can destroy the root while wait_window is running.
+        try:
+            selected = self.picker.pick(self.root, self.close)
+        except tk.TclError:
+            if not self.closed:
+                raise
+            return
+        if selected is not None and not self.closed:
+            self.reconnect = selected
+            self.close()
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
         self.start = None
         self.retrying = False
         self.dashboard.close()
@@ -273,6 +294,7 @@ def run(parser, args):
         import tkinter as tk
     except ImportError:
         parser.error("需要带 Tcl/Tk 的 Python")
+    picker = ConnectionPicker(args.server)
     while True:
         try:
             root = tk.Tk()
@@ -280,17 +302,18 @@ def run(parser, args):
             parser.error("需要图形桌面，或使用 --once")
         root.withdraw()
         if source is None:
-            source = choose(root, args.server)
+            source = picker.pick(root)
         if source is None:
             root.destroy()
             return 0
-        window = Taskbar(root, source, args.interval, source.label)
+        window = Taskbar(root, source, args.interval, source.label, picker=picker)
         if args.tray:
             window.attach_tray(args.notify)
         source = None
         root.deiconify()
         root.mainloop()
-        if not window.reconnect:
+        source, window.reconnect = window.reconnect, None
+        if source is None:
             return 0
         del window
 

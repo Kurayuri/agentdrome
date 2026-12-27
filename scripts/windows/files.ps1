@@ -37,7 +37,9 @@ function Assert-AgentdromePermissions($Item, [string] $Sid, [string] $Role) {
             if ($rule.FileSystemRights -ne 'FullControl' -or [int]$rule.InheritanceFlags -ne $inherit -or
                 [int]$rule.PropagationFlags -ne 0) { throw 'Unexpected private node access rule.' }
             if ($who -eq $Sid) { $userAccess = $true }
-        } elseif ($who -notin $trusted -and ([int]$rule.FileSystemRights -band $unsafe)) {
+        # The owner was verified above. OWNER RIGHTS is that same owner
+        # for this object only, never a replacement for a private node SID.
+        } elseif ($who -ne 'S-1-3-4' -and $who -notin $trusted -and ([int]$rule.FileSystemRights -band $unsafe)) {
             throw 'The installation or an ancestor can be changed by another user.'
         }
     }

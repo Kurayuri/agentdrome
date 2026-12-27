@@ -49,6 +49,39 @@ fn protected_parent_inherits_to_files_and_folders_and_stays_pinned() -> Result<(
 }
 
 #[test]
+fn owner_rights_apply_only_to_ancestors_with_trusted_owners() -> Result<()> {
+    let user = current_user().unwrap();
+    let sid = permissions::sid_string(&user)?;
+    // A Windows directory created with Python 3.13's mode 0700.
+    let sd = Descriptor::from_sddl(&format!(
+        "O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+    ))?;
+    verify(&sd, &user, Kind::Ancestor)?;
+    let temp = tempfile::tempdir()?;
+    let directory = temp.path().join("parent");
+    create(&directory, &sd)?;
+    drop(prepare(&directory.join("node"))?);
+    assert!(prepare(&directory).is_err());
+    for owner in ["WD", "OW"] {
+        let other = Descriptor::from_sddl(&format!("O:{owner}D:P(A;OICI;FA;;;OW)"))?;
+        assert!(verify(&other, &user, Kind::Ancestor).is_err());
+    }
+    let shared = Descriptor::from_sddl(&format!("O:{sid}D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;WD)"))?;
+    assert!(verify(&shared, &user, Kind::Ancestor).is_err());
+    for (kind, flags) in [
+        (Kind::Home, "OICI"),
+        (Kind::Directory, "OICI"),
+        (Kind::File, ""),
+    ] {
+        let private = Descriptor::from_sddl(&format!(
+            "O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;OW)"
+        ))?;
+        assert!(verify(&private, &user, kind).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn refuses_underspecified_or_shared_grants() -> Result<()> {
     let user = current_user().unwrap();
     let sid = permissions::sid_string(&user)?;

@@ -19,7 +19,8 @@ use windows_sys::Win32::{
         GetSidLengthRequired, INHERIT_ONLY_ACE, INHERITED_ACE, IsValidAcl,
         IsValidSecurityDescriptor, IsValidSid, IsWellKnownSid, NO_PROPAGATE_INHERIT_ACE,
         OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-        SE_DACL_PROTECTED, SID, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        SE_DACL_PROTECTED, SID, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
+        WinLocalSystemSid,
     },
     Storage::FileSystem::FILE_ALL_ACCESS,
     System::SystemServices::ACCESS_ALLOWED_ACE_TYPE,
@@ -129,6 +130,7 @@ pub(crate) enum Trustee {
     User,
     System,
     Administrators,
+    OwnerRights,
     Other,
 }
 
@@ -143,6 +145,8 @@ pub(crate) unsafe fn trustee(sid: PSID, user: PSID) -> Trustee {
             Trustee::System
         } else if IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0 {
             Trustee::Administrators
+        } else if IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0 {
+            Trustee::OwnerRights
         } else {
             Trustee::Other
         }
