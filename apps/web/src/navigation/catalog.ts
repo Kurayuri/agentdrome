@@ -1,4 +1,5 @@
 import { views } from '../analysis/views'
+import { available as canCompare } from '../analysis/simulation/access'
 import { hasWorkspace } from '../projects/access'
 import { readerVersion } from '../reader/protocol'
 import { record, type Action, type Snapshot } from '../contracts'
@@ -127,6 +128,10 @@ export function catalog(snapshot: Snapshot, actions: Action[], local: boolean): 
         contribution.native = trusted.find(t => t.route === id &&
           selected.some(a => a.capability.id === t.capability && a.capability.effect === 'read'))?.native
         if (contribution.native && contribution.native !== 'models' && !local) continue
+        if (contribution.native === 'simulation') {
+          const ctx = { snapshot, actions, local: snapshot.node }
+          if (!canCompare(ctx, 'codex') && !canCompare(ctx, 'agy')) continue
+        }
       }
       let group = item.group
       if (item.group_label !== undefined) {

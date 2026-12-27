@@ -46,11 +46,28 @@ export async function verifyNavigation({ page, nav, capture, modal, button }) {
   assert.deepEqual(await pinned.getByRole('link').allTextContents(), ['分析看板', '本机代理'])
   await capture('navigation-organized')
   await page.setViewportSize({ width: 360, height: 780 })
+  // A 32-character unbroken plugin title must leave the refresh control reachable.
+  const heading = page.getByRole('heading', { level: 1 })
+  const overflow = await heading.evaluate(el => {
+    const title = el.textContent
+    try {
+      el.textContent = 'W'.repeat(32)
+      const refresh = el.parentElement.querySelector('button')
+      return document.documentElement.scrollWidth > innerWidth || refresh.getBoundingClientRect().right > innerWidth
+    } finally {
+      el.textContent = title
+    }
+  })
+  assert.equal(overflow, false)
   await button('打开导航').click()
   await modal.getByRole('link', { name: '本机代理' }).waitFor()
   await button('整理导航', modal).click()
   await group('常用功能').click()
   await capture('mobile-navigation-editor')
+  assert(await modal.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await button('重命名分组', modal).click()
+  await modal.getByLabel('分组名称').fill('W'.repeat(32))
+  await button('确定', modal).click()
   assert(await modal.evaluate(el => el.scrollWidth <= el.clientWidth))
   await button('恢复默认', modal).click()
   await button('保存导航', modal).click()

@@ -34,6 +34,8 @@
 }
 .nav-caption, .nav-editor form.nav-rename { min-height: 39px; margin-bottom: 8px; }
 .nav-caption strong { margin-right: auto; }
+.nav-caption strong, .nav-entry-name, .nav-category-list button span { min-width: 0; overflow-wrap: anywhere; }
+.nav-category-list button { min-width: 0; max-width: 100%; }
 .nav-editor .link { font-size: 13px; }
 .nav-category-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 3px; }
 .nav-category-list button {

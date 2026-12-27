@@ -123,6 +123,8 @@ small { font-size: 12px; color: var(--muted); }
 .menu-btn { display: none; }
 .content { max-width: 1520px; margin: 0 auto; padding: 29px var(--pad) 46px; display: flex; flex-direction: column; gap: 20px; }
 .page-title { justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+.page-title h1, .panel-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.page-title > div { flex-shrink: 0; }
 .panel, .metrics { min-width: 0; border: 1px solid var(--line); background: white; border-radius: 13px; box-shadow: var(--shadow); overflow: hidden; }
 .panel-head { justify-content: space-between; gap: 12px; padding: 17px 21px; min-height: 61px; flex-wrap: wrap; }
 .panel-note { font-size: 12px; color: var(--muted); padding: 13px 21px; border-top: 1px solid var(--line); }

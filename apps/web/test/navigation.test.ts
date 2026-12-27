@@ -112,6 +112,20 @@ describe('navigation recommendations', () => {
     expect(routes(s)[0].contribution?.actions).toHaveLength(2)
   })
 
+  it('opens the simulation shortcut only if that node can show the comparison page', () => {
+    const action = { ...cap, id: 'simulation.compare' }
+    const owner = plugin('simulation', [{ ...entry, id: 'compare', capabilities: [action.id] }])
+    owner.builtin = true
+    owner.manifest.apps = ['agy']
+    owner.manifest.capabilities = [action]
+    const current = { ...snap([owner]), supports_expected_plugin: true }
+    expect(routes(current)[0].contribution?.native).toBe('simulation')
+    expect(routes(snap([owner]))).toEqual([])
+    expect(routes(current, false)).toEqual([])
+    owner.manifest.apps = ['unsupported']
+    expect(routes(current)).toEqual([])
+  })
+
   it('rejects malformed or inactive destinations without losing public pages', () => {
     for (const patch of [
       { id: '#settings' }, { version: 2 }, { label: 'a\u202eb' }, { icon: 'https://example.invalid' },
