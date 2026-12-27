@@ -16,17 +16,18 @@ from desktop_wire import Probe, encode
 class Source:
     """Start a bounded single-use reader. Never put a grant in argv or the environment."""
 
-    def __init__(self, label, args, code=None):
+    def __init__(self, label, args, code=None, *, native=False):
         self.label = label
         self.args = args
         self._code = code
+        self._native = native
 
     @property
     def shared(self):
         return self._code is not None
 
     def __call__(self):
-        return Probe(self.args, code=self._code)
+        return Probe(self.args, code=self._code, native=self._native)
 
 
 def native_paths(binary, home):
@@ -54,7 +55,7 @@ def local_source(binary, home):
     args = reader_args() + ("--bin", str(binary))
     if home is not None:
         args += ("--home", str(home))
-    return Source("本机", args)
+    return Source("本机", args, native=True)
 
 
 def remote_source(server, code):

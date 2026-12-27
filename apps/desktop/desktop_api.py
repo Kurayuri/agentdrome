@@ -10,6 +10,7 @@ import sys
 import time
 
 from desktop_model import Jobs, Peers, Report, Usage, local_day, require, schedule
+from desktop_wire import reader_environment
 
 SUMMARY = "telemetry.summary"
 MAX_BODY = 8 * 1024 * 1024
@@ -57,10 +58,7 @@ def default_home():
 
 
 def endpoint(binary, home):
-    env = {key: os.environ[key] for key in ("HOME", "XDG_STATE_HOME", "SystemRoot", "USERPROFILE",
-                                            "LOCALAPPDATA", "TEMP", "TMP") if key in os.environ}
-    if os.name != "nt":
-        env.update(PATH="/usr/bin:/bin", LANG="C.UTF-8")
+    env = reader_environment(native=True)
 
     def query(*args):
         return subprocess.run(

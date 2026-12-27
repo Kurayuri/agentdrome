@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import zipfile
 
@@ -26,7 +27,7 @@ if "--bin" in sys.argv:
         APP = directory / "apps/desktop"
 sys.path.insert(0, str(APP))
 from desktop_api import endpoint
-from desktop_connect import remote_source
+from desktop_connect import Source, local_source, remote_source
 from desktop_model import Jobs, Peers, Report, Usage
 from desktop_remote import ROUTE, SCHEME, address, read, valid_code
 from desktop_share import Bridge
@@ -129,6 +130,25 @@ class ReadOnlySummary(unittest.TestCase):
             encode(report) + b"\n" + encode(report), b" " * LIMIT + encode(report),
         ]:
             self.assertEqual(decode(raw, None, now, shared=True), Report("invalid", 0))
+
+    def test_windows_gui_matches_once_for_legacy_home_checks_only_on_native(self):
+        base = {"SystemRoot": r"C:\Windows", "USERPROFILE": r"C:\Users\Test",
+                "LOCALAPPDATA": r"C:\Users\Test\AppData\Local", "TEMP": r"C:\Temp", "TMP": r"C:\Tmp"}
+        native = {**base, "HOME": r"C:\Legacy", "XDG_STATE_HOME": r"C:\State"}
+        windows = SimpleNamespace(name="nt", environ={**native, "WSLENV": "HOME", "TEST_SECRET": "private"})
+        with patch("desktop_wire.os", windows), patch("desktop_api.os", windows), \
+                patch("desktop_api.subprocess.run") as run, patch("desktop_wire.subprocess.Popen") as start, \
+                patch("desktop_wire.threading.Thread"), patch("desktop_connect.native_paths", return_value=("binary", None)):
+            run.return_value.stdout = b'{"version":1,"host":"enabled","state":{"status":"blocked"}}'
+            with self.assertRaises(ValueError):
+                endpoint("binary", None)
+            self.assertEqual(run.call_args.kwargs["env"], native)
+            local_source(None, None)()
+            self.assertEqual(start.call_args.kwargs["env"], run.call_args.kwargs["env"])
+            Source("WSL", ("wsl.exe",))()
+            self.assertEqual(start.call_args.kwargs["env"], base)
+            remote_source(self.url, self.code)()
+            self.assertEqual(start.call_args.kwargs["env"], base)
 
     def test_native_resolution_cannot_fall_back_to_another_profile(self):
         with tempfile.TemporaryDirectory() as temp:

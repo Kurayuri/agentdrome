@@ -87,18 +87,24 @@ def decode(raw, code, now, *, shared=False):
         return Report("invalid", 0)
 
 
+def reader_environment(*, native):
+    # Only native readers must see the same legacy locations as the host.
+    # Never pass WSLENV, caller-supplied tokens or proxy settings.
+    keys = ("SystemRoot", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP")
+    if native:
+        keys += ("HOME", "XDG_STATE_HOME")
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    if os.name != "nt":
+        env.update(PATH="/usr/bin:/bin", LANG="C.UTF-8")
+    return env
+
+
 class Probe:
     """The UI only polls. The reader drains at most one small report."""
-    def __init__(self, argv, *, code=None):
+    def __init__(self, argv, *, code=None, native=False):
         self.deadline = time.monotonic() + TIMEOUT
         self.shared = code is not None
-        # In particular, do not forward WSLENV or caller-supplied tokens.
-        env = {key: os.environ[key] for key in ("SystemRoot", "USERPROFILE", "LOCALAPPDATA",
-                                               "TEMP", "TMP") if key in os.environ}
-        if os.name != "nt":
-            env.update(PATH="/usr/bin:/bin", LANG="C.UTF-8")
-        if not self.shared and os.name != "nt":
-            env.update({key: os.environ[key] for key in ("HOME", "XDG_STATE_HOME") if key in os.environ})
+        env = reader_environment(native=native and not self.shared)
         self.process = subprocess.Popen(
             argv, cwd=Path(argv[0]).parent, env=env, shell=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
