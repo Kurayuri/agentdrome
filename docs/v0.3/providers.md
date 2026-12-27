@@ -49,9 +49,12 @@ npm --prefix apps/web run build
 cargo test --locked -p agentdrome --bin agentdrome -- management::providers proxy::managed_tests
 node apps/web/test/v03/providers.mjs
 node apps/web/test/v03/providers-remote.mjs
+node apps/web/test/v03/caller-verification.mjs
+node apps/web/test/v03/caller-verification.mjs --expiry
 ```
 
 - 本机脚本检查普通会话、窄屏布局、取消登记、两次独立授权的 GET、模型回退、候选权重和实际请求路径。一次成功和一次上游读完请求后断线，各只出现一次 POST。撤销调用方后无新增上游请求，停止并普通启动恢复原账号目录和模型。另核对进程参数、临时目录、账号密文、请求记录和审计。
 - 三节点脚本从中心配对空白目标和只读目标，检查委托边界、目标重新提供密钥、指定调用方、按次启动和一次授权 POST。目标单独收回代理启动授权，空闲进程退出并清理临时目录。中心及只读节点未创建目标的代理授权或凭据库。
+- 调用方回归连续核对 50 次限额登记与撤销，逐次比较提交次数、操作 ID、响应、数据库与页面。在 `--expiry` 模式下，最后一次撤销跨过五分钟的验证有效期。重新核验前不得发送确认，重新核验后只提交一次。
 
 本机另以空白目录对 Codex CLI 0.177.4 执行过初始化与配置回读，核对协议、环境变量名和关闭重试的字段。真实客户端的计费请求未执行，网络成功、断线和撤销结果均来自上述模拟场景。
