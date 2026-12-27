@@ -1,5 +1,6 @@
 """Build the native node archive and test a fresh extraction on its target OS."""
 from pathlib import Path
+import os
 import re
 import runpy
 import shutil
@@ -36,10 +37,24 @@ def guide(target, version, executable, desktop_example):
     }""" if windows else "shasum -a 256 SHA256SUMS\n    shasum -a 256 -c SHA256SUMS"
     home, desktop_commands = desktop_example
     cmd = f'{prefix}{executable} --home {home}'
+    preview = (
+        f'& .\\scripts\\windows-service.ps1 -Action Install -DataDirectory {home} '
+        '-Release (Get-Location).Path -ManifestSha256 "<已核对的清单摘要>"'
+        if windows else
+        f'python3 -I -B ./scripts/macos-service install --home {home} '
+        '--release "$PWD" --sha256 "<已核对的清单摘要>" --port 7840'
+    )
+    location = (
+        "在 PowerShell 中操作，发行目录放在当前用户的 LOCALAPPDATA 下，避免使用共享目录或联接。"
+        if windows else
+        "先在终端执行 umask 077，在个人主目录内解压，避免使用软链接或他人可写的上级目录。"
+    )
     return f"""# Agentdrome {version} · {target}
 
 用于隔离试用的原生节点构建，未签名。使用普通用户权限，遵守系统签名检查。
 请先从可信渠道核对压缩包及 SHA256SUMS 自身的摘要，保留宿主、插件与 web 目录的相对位置。
+{location}
+只看本机账本无需配置官方客户端。需要核实登录或查额度时，先按下文设置启动环境。
 核对包内文件并确认示例数据目录尚不存在，然后在解压目录中进行操作。
 
     {verify}
@@ -55,6 +70,27 @@ Codex 和 Antigravity 的默认实例提供本机状态、登录、账号验证�
 这些操作需要对应的本机客户端，实际可用性取决于客户端版本和登录状态。此包不含托管实例。
 不要直接覆盖已有节点的程序文件或状态目录。
 
+## 可选客户端与配额
+
+在执行 serve 的终端设置所需应用的环境变量，再启动节点。只指定可信的原生程序绝对路径，
+Windows 选择 .exe。不要填入脚本、快捷方式、参数或凭据。使用非默认配置时填写已有目录。
+
+| 客户端 | 程序路径 | 可选配置目录 | 本机终端登录 |
+| --- | --- | --- | --- |
+| Codex | AGENTDROME_CODEX_BIN | AGENTDROME_CODEX_HOME 对应 CODEX_HOME | codex login |
+| Antigravity | AGENTDROME_AGY_BIN | AGENTDROME_AGY_HOME 对应 GEMINI_CLI_HOME | agy |
+
+请用上表所选的同一程序和配置登录。授权过程在官方客户端中完成。下面以 Codex 为例，
+查询当前登录状态并预览额度操作。检查 Antigravity 时将 --app 后的值换成 agy。
+如果客户端缺少核实指令，状态保留未知，请在客户端内确认当前账号。
+
+    {cmd} invoke account.verify --app codex
+    {cmd} invoke quota.collect --app codex
+
+只有确认后才查询配额，可能联网。后台同步还需在启动环境为所选应用单独设置
+AGENTDROME_CODEX_QUOTA=1 或 AGENTDROME_AGY_QUOTA=1，定时采集还需在本机设置中单独开启。
+临时终端变量不会自动传给新登录会话中的用户服务。
+
 ## 可选桌面摘要
 
 需要 Python 3.10 或更新版本。保留 serve 终端，另开交互终端进入同一解压目录。
@@ -68,6 +104,14 @@ Codex 和 Antigravity 的默认实例提供本机状态、登录、账号验证�
 摘要码持有者在有效期内可反复查看用量、费用、采集计划、近期任务和配对节点在线数。
 仅交给受信任的查看者，勿保存至脚本或日志。在分享终端按 Ctrl+C 结束本次分享，节点继续运行。
 仅本机查看时无需开启分享，也无需 WSL。
+
+## 用户服务安装预览
+
+确认前台节点已停止，数据目录与长期保留的发行目录相互独立。把下方占位符替换成
+从可信来源核对过的 SHA256SUMS 文件本身的 SHA-256，可对照归档旁的 .manifest.sha256。
+以下命令只显示计划，不注册或启动服务。升级前保留旧发行目录并验证停机备份。
+
+    {preview}
 """.encode("utf-8")
 
 
@@ -149,8 +193,15 @@ def publish(folder, executable, output, smoke):
             bundle.extractall(extracted)
     else:
         FRAMEWORK["archive"](folder, archive)
-        with tarfile.open(archive, "r:gz") as bundle:
-            bundle.extractall(extracted, filter="data")
+        # tarfile's data filter creates directories with the unpacker's
+        # umask. Match the macOS service guide even on a shared build host.
+        previous = os.umask(0o077) if os.name == "posix" else None
+        try:
+            with tarfile.open(archive, "r:gz") as bundle:
+                bundle.extractall(extracted, filter="data")
+        finally:
+            if previous is not None:
+                os.umask(previous)
     root = extracted / name
     check_files(root, expected)
     smoke(root / executable)

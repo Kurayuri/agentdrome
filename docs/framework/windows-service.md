@@ -9,7 +9,7 @@ Windows x64 的原生节点包包含 `agentdrome.exe`、配套插件、`web` 和
 3. 指定未创建的末级目录，应用会在创建时设置受保护、可继承的当前用户和 SYSTEM 权限。程序逐级核对路径，拒绝有风险的上级权限、未知授权规则、重解析点、共享文件或非私有的已有状态。遇到拒绝时保留现有文件，用新目录演练。程序不会接管共享目录或修改它的权限。
 
 ```powershell
-$release = "$env:LOCALAPPDATA\Apps\Agentdrome\v0.2.0"
+$release = "$env:LOCALAPPDATA\Apps\Agentdrome\v0.2.1"
 $data = "$env:LOCALAPPDATA\Agentdrome-Lab"
 $service = "$release\scripts\windows-service.ps1"
 $manifest = '<从可信渠道独立取得的清单摘要>'
