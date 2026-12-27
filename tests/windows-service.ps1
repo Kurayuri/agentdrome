@@ -24,12 +24,37 @@ function Assert-Rejected([scriptblock] $Command, [string] $Pattern) {
 
 # Invalid syntax must be rejected before any disk is inspected.
 foreach ($bad in 'relative', 'C:relative', '\\server\share', '\\?\C:\app', 'C:\app\..\path',
-                 'C:\app.', 'C:\app\', 'C:\data:stream', 'C:\%TEMP%', 'C:\arg" --port 1') {
+                 'C:\NUL\path', 'C:\app\com1.txt', 'C:\app.', 'C:\app\', 'C:\data:stream', 'C:\%TEMP%', 'C:\arg" --port 1') {
     Assert-Rejected { Resolve-AgentdromeDirectory $bad 'S-1-5-111' 'Home' } 'canonical'
 }
 Assert-Rejected { New-AgentdromeArguments 'dir' 0 '' } 'Web port'
 Assert-Rejected { New-AgentdromeArguments 'dir' 7840 '--web-dir extra' } 'peer listener'
 Assert-True ((New-AgentdromeArguments 'node dir' 7840 '') -ceq '--home "node dir" serve --port 7840') 'one quoted directory'
+
+# Exercise the same acceptance rules on non-Windows test hosts as well.
+& {
+    $sid = 'S-1-5-21-101'
+    $node = [pscustomobject]@{ FullName='fixture'; PSIsContainer=$true }
+    $rule = [pscustomobject]@{
+        IdentityReference=[pscustomobject]@{ Value=$sid }; AccessControlType='Allow'
+        FileSystemRights=[Security.AccessControl.FileSystemRights]::FullControl
+        InheritanceFlags=3; PropagationFlags=0
+    }
+    $fixture = [pscustomobject]@{ AreAccessRulesProtected=$true }
+    $fixture | Add-Member ScriptMethod GetOwner { return [pscustomobject]@{ Value=$sid } }
+    $fixture | Add-Member ScriptMethod GetAccessRules { return $rule }
+    function Get-Acl($LiteralPath, $ErrorAction) { return $fixture }
+    Assert-AgentdromePermissions $node $sid Home
+    $rule.InheritanceFlags = 0
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Home } 'private node access rule'
+    $node.PSIsContainer = $false
+    Assert-AgentdromePermissions $node $sid Private
+    $rule.IdentityReference.Value = 'S-1-5-18'
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Private } 'Missing private node user access'
+    $rule.IdentityReference.Value = 'S-1-1-0'
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Private } 'Shared node state'
+    Write-Output 'PASS only private full-control grants on node directories and files'
+}
 
 # Construct Windows CIM objects in memory. This does not contact the task
 # registration API and does not start or register anything.
@@ -52,6 +77,42 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $definition.Settings.ExecutionTimeLimit -eq 'PT0S' -and
         $definition.Settings.MultipleInstances -eq 'IgnoreNew') 'disabled and single-instance'
     Write-Output 'PASS in-memory Windows task definition only'
+
+    # Use a new empty test directory only. No scheduler calls or changes to
+    # the inherited permissions of any existing user or runner directory.
+    $sample = [IO.Path]::Combine($base, 'agentdrome acl ' + [guid]::NewGuid().ToString('N'))
+    try {
+        [void][IO.Directory]::CreateDirectory($sample)
+        $acl = Get-Acl -LiteralPath $sample
+        $acl.SetSecurityDescriptorSddlForm("O:${currentSid}D:P(A;;FA;;;${currentSid})")
+        Set-Acl -LiteralPath $sample -AclObject $acl
+        Assert-Rejected { Resolve-AgentdromeDirectory $sample $currentSid 'Home' } 'private node access rule'
+        $acl = Get-Acl -LiteralPath $sample
+        $private = "O:${currentSid}D:P(A;OICI;FA;;;${currentSid})(A;OICI;FA;;;SY)"
+        $acl.SetSecurityDescriptorSddlForm($private)
+        Set-Acl -LiteralPath $sample -AclObject $acl
+        Assert-True ((Resolve-AgentdromeDirectory $sample $currentSid 'Home') -ceq $sample) 'protected Windows home'
+        $database = [IO.Path]::Combine($sample, 'data', 'test')
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($database))
+        [IO.File]::WriteAllText($database, 'fixture')
+        $lockFile = [IO.Path]::Combine($sample, 'host.lock')
+        [IO.File]::WriteAllText($lockFile, '')
+        $busy = [IO.File]::Open($lockFile, 'Open', 'ReadWrite', 'ReadWrite')
+        try {
+            Assert-True (!(Test-AgentdromeTransition Stop $sample $currentSid -1)) 'held Windows lock'
+            Assert-True (!(Test-AgentdromeTransition Start $sample $currentSid -1)) 'unpublished endpoint'
+            [IO.File]::WriteAllText([IO.Path]::Combine($sample, 'endpoint.json'), '{}')
+            Assert-True (Test-AgentdromeTransition Start $sample $currentSid -1) 'published endpoint and held lock'
+        } finally { $busy.Dispose() }
+        Assert-True (Test-AgentdromeTransition Stop $sample $currentSid -1) 'released Windows lock'
+        $cold = [IO.File]::Open($lockFile, 'Open', 'Read', 'None')
+        try {
+            Assert-True ((Get-AgentdromeColdDigest $sample $currentSid) -cmatch '^[a-f0-9]{64}$') 'inherited Windows ACL'
+        } finally { $cold.Dispose() }
+    } finally {
+        if ([IO.Directory]::Exists($sample)) { [IO.Directory]::Delete($sample, $true) }
+    }
+    Write-Output 'PASS Windows ACL inheritance, path validation, host locks and endpoint publication'
 }
 
 # Use mock ACL checks and isolated path resolution for non-Windows runners.
