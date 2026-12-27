@@ -102,7 +102,7 @@ def stage(folder, target, version, binaries, web, script, notice, desktop):
     entry.chmod(0o755)
     modules = runpy.run_path(str(source_file(desktop / "package_desktop.py")))["FILES"]
     for name in (*modules, "desktop_share.py"):
-        if not re.fullmatch(r"(?:desktop_[a-z_]+|agentdrome_taskbar)\.py", name):
+        if not re.fullmatch(r"(?:desktop_[a-z][a-z0-9_]*|agentdrome_taskbar)\.py", name):
             raise SystemExit(f"Unexpected desktop file: {name}")
         shutil.copyfile(source_file(desktop / name), app / name)
     shutil.copyfile(source_file(notice), folder / "NOTICE")

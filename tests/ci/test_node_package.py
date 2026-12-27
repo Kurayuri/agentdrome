@@ -35,7 +35,8 @@ class NodeArchive(unittest.TestCase):
         self.desktop.mkdir()
         (self.desktop / "agentdrome-desktop").write_bytes(b"example")
         (self.desktop / "desktop_api.py").write_bytes(b"example module")
-        (self.desktop / "package_desktop.py").write_bytes(b"FILES = ('desktop_api.py',)")
+        (self.desktop / "desktop_win32.py").write_bytes(b"example notification module")
+        (self.desktop / "package_desktop.py").write_bytes(b"FILES = ('desktop_api.py', 'desktop_win32.py')")
         (self.desktop / "desktop_share.py").write_bytes(b"example share module")
         (self.desktop / "desktop_local.py").write_bytes(b"not shipped")
         (self.root / "windows/local.ps1").write_bytes(b"not shipped")
@@ -61,10 +62,11 @@ class NodeArchive(unittest.TestCase):
                 manifest = folder / "SHA256SUMS"
                 files = [row[66:] for row in manifest.read_text().splitlines()]
                 self.assertEqual(files, sorted(files))
-                self.assertEqual(len(files), 12 if windows else 10)
+                self.assertEqual(len(files), 13 if windows else 11)
                 self.assertIn("apps/desktop/agentdrome-desktop", files)
                 self.assertIn("apps/desktop/desktop_api.py", files)
                 self.assertIn("apps/desktop/desktop_share.py", files)
+                self.assertIn("apps/desktop/desktop_win32.py", files)
                 self.assertNotIn("apps/desktop/package_desktop.py", files)
                 self.assertNotIn("apps/desktop/desktop_local.py", files)
                 self.assertNotIn("scripts/windows/local.ps1", files)
@@ -93,8 +95,11 @@ class NodeArchive(unittest.TestCase):
         stray.write_text("unwanted")
         with self.assertRaisesRegex(SystemExit, "Unexpected web asset"):
             self.build(self.folder("extras"), False)
-        self.helper.unlink()
         stray.unlink()
+        (self.desktop / "package_desktop.py").write_bytes(b"FILES = ('../desktop_win32.py',)")
+        with self.assertRaisesRegex(SystemExit, "Unexpected desktop"):
+            self.build(self.folder("path"), False)
+        self.helper.unlink()
         with self.assertRaisesRegex(SystemExit, r"tasks\.ps1"):
             self.build(self.folder("missing"), True)
 
