@@ -4,6 +4,7 @@ mod drain;
 pub(crate) mod events;
 pub(crate) use drain::Drain;
 pub(crate) mod graph;
+mod invalidations;
 mod owners;
 pub(crate) mod resources;
 use crate::{Grants, registry::Registry};
@@ -84,6 +85,7 @@ pub(crate) struct Lifecycle {
     calls: Arc<Mutex<drain::Admission>>,
     graph: Arc<Mutex<Graph>>,
     changes: broadcast::Sender<Change>,
+    invalidations: invalidations::Invalidations,
     owners: owners::Owners,
 }
 
@@ -93,6 +95,7 @@ impl Default for Lifecycle {
             calls: Arc::default(),
             graph: Arc::default(),
             changes: broadcast::channel(256).0,
+            invalidations: invalidations::Invalidations::default(),
             owners: owners::Owners::default(),
         }
     }

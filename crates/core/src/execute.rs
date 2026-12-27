@@ -158,7 +158,7 @@ impl Executor<'_> {
         let verified = self.registry.verified(plugin)?;
         verified.check(&cap.id)?;
         context.check(self.registry)?;
-        let _activity = self.lifecycle.enter(
+        let activity = self.lifecycle.enter(
             key,
             generation,
             self.registry,
@@ -229,6 +229,16 @@ impl Executor<'_> {
                 "plugin_protocol",
                 "Plugin result does not match the capability schema",
             ));
+        }
+        if call.phase == Phase::Apply {
+            context.check(self.registry)?;
+            activity.committed(
+                self.grants,
+                context.generation,
+                &context.lease,
+                call,
+                &value,
+            )?;
         }
         Ok(value)
     }

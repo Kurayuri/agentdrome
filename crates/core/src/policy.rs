@@ -1,5 +1,12 @@
 pub(crate) use agentdrome_contracts::BindingScope as Scope;
-use agentdrome_contracts::Manifest;
+use agentdrome_contracts::{Call, Manifest};
+use serde_json::Value;
+
+#[derive(Clone)]
+struct Invalidation {
+    writes: &'static [&'static str],
+    changed: fn(&Call, &Value) -> bool,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Group {
@@ -52,6 +59,7 @@ pub struct Grants {
     pub(crate) protected_global: Vec<&'static [&'static str]>,
     pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
     pub(crate) stream_callbacks: std::collections::BTreeMap<&'static str, (&'static str, usize)>,
+    invalidations: std::collections::BTreeMap<&'static str, Invalidation>,
     diagnostics: Vec<(&'static str, &'static str, &'static str)>,
     interactive: Vec<(&'static str, &'static str)>,
     parallel: Vec<(&'static str, &'static str, usize)>,
@@ -61,6 +69,35 @@ pub struct Grants {
     pub(crate) builtin_only: std::collections::BTreeMap<&'static str, &'static str>,
 }
 impl Grants {
+    /// Map successful writes to a read on the same provider and target.
+    /// The distribution may suppress no-ops using its reviewed contract.
+    /// This rule does not grant the consumer permission to read or subscribe.
+    pub fn invalidates(
+        mut self,
+        read: &'static str,
+        writes: &'static [&'static str],
+        changed: fn(&Call, &Value) -> bool,
+    ) -> Self {
+        self.invalidations
+            .insert(read, Invalidation { writes, changed });
+        self
+    }
+
+    pub fn invalidation_target(&self, read: &str) -> bool {
+        self.invalidations.contains_key(read)
+    }
+
+    pub(crate) fn changed_reads(
+        &self,
+        call: &Call,
+        result: &Value,
+    ) -> impl Iterator<Item = &'static str> {
+        self.invalidations.iter().filter_map(move |(&read, rule)| {
+            (rule.writes.contains(&call.capability.as_str()) && (rule.changed)(call, result))
+                .then_some(read)
+        })
+    }
+
     /// A read-only inventory or diagnostic must not start legacy programs
     /// merely because their installation predates cached manifests.
     pub fn cached_manifests_only(mut self) -> Self {

@@ -124,6 +124,8 @@ def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=Fa
     cordis_tests(binary, packaged=packaged, require_node=require_node)
     fixtures = {"AGENTDROME_TEST_EXAMPLES": str(examples),
                 "AGENTDROME_TEST_PROGRAMS": str(references or binary.parent)}
+    run("cargo", "test", "--offline", "--locked", "-p", "agentdrome", "--bin", "agentdrome",
+        "--", "distribution::invalidations", "--include-ignored", **fixtures)
     for test in sorted((ROOT / "tests/framework").glob("*.py")):
         if test.name != "support.py":
             run(*PY, test, "--bin", binary, "-v", **fixtures)

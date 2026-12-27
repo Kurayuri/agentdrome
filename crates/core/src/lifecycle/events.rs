@@ -3,6 +3,7 @@
 use super::{
     ServiceKey,
     graph::{Address, Change, Graph},
+    invalidations::Listener,
     resources::Token,
 };
 use crate::{
@@ -17,6 +18,9 @@ use tokio::sync::broadcast;
 pub enum ServiceEvent {
     Ready,
     Lost,
+    /// The currently selected read may have changed. Re-query using the
+    /// ordinary permission checks. This event carries no data or receipt.
+    Invalidated,
 }
 
 struct Watch {
@@ -45,6 +49,7 @@ pub struct ServiceEvents {
     target: Address,
     lease: Lease,
     changes: broadcast::Receiver<Change>,
+    invalidations: Option<Listener>,
     current: Option<(ServiceKey, u64)>,
 }
 
@@ -110,7 +115,7 @@ impl Core {
             return Err(Fault::new("forbidden", "Service notifications unavailable"));
         }
         let life = &self.lifecycle;
-        let (changes, current, watch) = {
+        let (changes, current, watch, publisher, invalidations) = {
             let mut graph = life.graph.lock().unwrap();
             if !graph.ready(&caller, generation) {
                 return Err(closed());
@@ -126,9 +131,21 @@ impl Core {
                 graph: Arc::downgrade(&life.graph),
                 address: target.clone(),
             };
-            (life.changes.subscribe(), current, watch)
+            let (publisher, invalidations) = self
+                .grants
+                .invalidation_target(dependency)
+                .then(|| life.invalidations.watch(&target))
+                .unzip();
+            (
+                life.changes.subscribe(),
+                current,
+                watch,
+                publisher,
+                invalidations,
+            )
         };
         let token = resources.subscription(dependency, move || {
+            drop(publisher);
             drop(watch);
             Ok(())
         })?;
@@ -139,6 +156,7 @@ impl Core {
             target,
             lease: registry.lease(expected),
             changes,
+            invalidations,
             current,
         })
     }
@@ -157,15 +175,20 @@ impl ServiceEvents {
             if !self.active() {
                 return Err(closed());
             }
-            let result = tokio::select! {
+            tokio::select! {
                 biased;
                 _ = self.lease.revoked() => return Err(closed()),
-                signal = self.changes.recv() => signal,
-            };
-            match result {
-                Err(broadcast::error::RecvError::Closed) => return Err(closed()),
-                Ok(change) if change.key.address() != self.target => continue,
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                dirty = async {
+                    match &mut self.invalidations {
+                        Some(listener) => listener.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => dirty.map_err(|_| closed())?,
+                signal = self.changes.recv() => match signal {
+                    Err(broadcast::error::RecvError::Closed) => return Err(closed()),
+                    Ok(change) if change.key.address() != self.target => continue,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                },
             }
             let host = self.host.upgrade().ok_or_else(closed)?;
             let registry = host.registry.read().await;
@@ -181,6 +204,11 @@ impl ServiceEvents {
                 } else {
                     ServiceEvent::Lost
                 });
+            }
+            if let Some(generation) = self.invalidations.as_mut().and_then(Listener::take)
+                && self.current.as_ref().is_some_and(|(_, g)| *g == generation)
+            {
+                return Ok(ServiceEvent::Invalidated);
             }
         }
     }

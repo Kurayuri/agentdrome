@@ -1,6 +1,8 @@
 //! The distribution chooses a plugin set, the default grants and the
 //! capability families that share state. The kernel has no product names.
 mod builtins;
+#[cfg(all(test, target_os = "linux"))]
+mod invalidations;
 mod state;
 mod suites;
 use agentdrome_core::{Bundled, Grants};
@@ -157,8 +159,40 @@ const CALLERS: &[&str] = &[
     "caller.finish",
 ];
 
+// Successful calls can still be previews in a disposable database, replayed
+// batches or intermediate staging pages. Only committed changes dirty reads.
+fn ledger_changed(call: &agentdrome_contracts::Call, result: &serde_json::Value) -> bool {
+    let positive = |key: &str| result[key].as_u64().is_some_and(|n| n > 0);
+    match call.capability.as_str() {
+        "telemetry.ingest" => positive("inserted") || positive("updated"),
+        "telemetry.import" => {
+            call.input["dry_run"] != true
+                && result["dry_run"] != true
+                && (positive("inserted")
+                    || positive("updated")
+                    || result["excluded_before"] != result["excluded"])
+        }
+        "telemetry.reprice" => positive("repriced"),
+        "telemetry.maintain" | "telemetry.recover" => result["verified"] == true,
+        "telemetry.restore" => result["complete"] == true,
+        _ => false,
+    }
+}
+
 pub fn grants(new_home: bool) -> Grants {
     let grants = state::policy(Grants::default())
+        .invalidates(
+            "telemetry.summary",
+            &[
+                "telemetry.ingest",
+                "telemetry.import",
+                "telemetry.reprice",
+                "telemetry.maintain",
+                "telemetry.recover",
+                "telemetry.restore",
+            ],
+            ledger_changed,
+        )
         .diagnostic(
             "providers",
             "provider.get",
