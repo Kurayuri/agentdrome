@@ -25,7 +25,8 @@ export function Editor({ catalog, initial, close, save }: Props) {
   const groups = sections(catalog, draft)
   const current = groups.find(g => g.id === selected) ?? groups[0]
   const index = groups.indexOf(current)
-  const count = catalog.pages.filter(p => draft.hidden.includes(p.id)).length
+  const hiddenIds = new Set(draft.hidden)
+  const count = catalog.pages.filter(p => hiddenIds.has(p.id)).length
   function show(group: string) {
     select(group)
     changeName(undefined)
@@ -127,7 +128,7 @@ export function Editor({ catalog, initial, close, save }: Props) {
               : error && <Notice>{error}</Notice>}
             <div className="nav-entries" {...dropTarget(current.id)}>
               {current.pages.map((page, i) => {
-                const hidden = draft.hidden.includes(page.id)
+                const hidden = hiddenIds.has(page.id)
                 const visibility = (hidden ? '显示' : '隐藏') + page.label
                 return (
                   <div key={page.id} className="nav-entry" data-hidden={hidden}

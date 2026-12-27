@@ -51,8 +51,9 @@ export function useNavigation() {
     const draft = fold(display, id)
     if (!save(draft)) setTemporary({ base: layout, draft })
   }
+  const hidden = new Set(layout.hidden)
   const visible = sections(menu, layout)
-    .map(group => ({ ...group, pages: group.pages.filter(p => !layout.hidden.includes(p.id)) }))
+    .map(group => ({ ...group, pages: group.pages.filter(p => !hidden.has(p.id)) }))
     .filter(group => group.pages.length)
   const requested = hash.slice(1)
   const current = menu.pages.find(p => p.id === requested)

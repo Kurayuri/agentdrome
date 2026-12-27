@@ -24,11 +24,11 @@ const groupId = (id: unknown): id is string =>
   pageId(id) || (typeof id === 'string' && custom(id) && identifier(id.slice(2)))
 
 export function parseLayout(raw: string | null): Layout {
-  if (!raw || raw.length > 192_000) return emptyLayout()
+  if (!raw || raw.length > 1_048_576) return emptyLayout()
   try {
     const data = JSON.parse(raw)
     const list = (v: unknown, validate: (x: unknown) => boolean) =>
-      Array.isArray(v) && v.length <= 512 && v.every(validate) &&
+      Array.isArray(v) && v.length <= 4096 && v.every(validate) &&
         new Set(v.map(item => record(item) ? item.id : item)).size === v.length
     if (record(data) && data.version === 1 && list(data.order, groupId) &&
       list(data.names, item => record(item) && groupId(item.id) && plainLabel(item.label)) &&
@@ -48,7 +48,7 @@ export function sections(catalog: Catalog, layout: Layout): Section[] {
   const pages = new Map(catalog.pages.map(p => [p.id, p]))
   for (const { id, group } of layout.positions) {
     const page = pages.get(id)
-    const destination = byId.get(group)
+    const destination = byId.get(group) ?? (page && byId.get(page.group))
     if (page && destination) {
       destination.pages.push(page)
       pages.delete(id)
@@ -73,20 +73,17 @@ export function reorder(layout: Layout, groups: Section[], id: string, before?: 
 export function move(layout: Layout, groups: Section[], id: string, group: string, before?: string): Layout {
   const target = groups.find(g => g.id === group)
   if (id === before || !target || !groups.some(g => g.pages.some(p => p.id === id))) return layout
-  // Pages belonging to an absent group are shown in their default group for
-  // now. Moving a different page must not overwrite that saved destination.
-  const active = new Set(groups.map(g => g.id))
-  const temporary = new Set(layout.positions.filter(p => !active.has(p.group)).map(p => p.id))
-  // Record only the destination's order, retaining placeholders for inactive plugins.
-  const ids = [...new Set([
-    ...layout.positions.filter(item => item.group === group).map(p => p.id),
-    ...target.pages.map(p => p.id).filter(key => !temporary.has(key)),
-  ])].filter(key => key !== id)
-  const order = insert(ids, id, before)
-  return { ...layout, positions: [
-    ...layout.positions.filter(p => !order.includes(p.id)),
-    ...order.map(id => ({ id, group })),
-  ] }
+  if (before !== undefined && !target.pages.some(p => p.id === before)) return layout
+  // Keep a single sequence. Sections project it onto the currently available
+  // groups, so a temporary fallback remains a valid drop target without
+  // overwriting its preferred group or moving other inactive entries.
+  const positions = layout.positions.filter(p => p.id !== id)
+  const recorded = new Set(layout.positions.map(p => p.id))
+  for (const page of target.pages) {
+    if (page.id !== id && !recorded.has(page.id)) positions.push({ id: page.id, group })
+  }
+  const anchor = before === undefined ? undefined : positions.find(p => p.id === before)
+  return { ...layout, positions: insert(positions, { id, group }, anchor) }
 }
 
 export function rename(layout: Layout, id: string, label: string) {

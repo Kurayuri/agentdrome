@@ -60,6 +60,24 @@ describe('navigation recommendations', () => {
     expect(data?.pages.map(p => p.id)).toEqual(['p/sample/show', 'usage', 'analysis'])
   })
 
+  it('keeps valid links from later plugins in a large catalog, regardless of install order', () => {
+    const plugins = Array.from({ length: 33 }, (_, i) => {
+      const action = { ...cap, id: 'sample.info' + i }
+      const owner = plugin('sample' + i, Array.from({ length: 16 }, (_, n) => ({
+        ...entry, id: 'item' + n, capabilities: [action.id],
+      })))
+      owner.manifest.capabilities = [action]
+      return owner
+    })
+    const result = menu(snap(plugins))
+    const ids = result.pages.filter(p => p.contribution).map(p => p.id)
+    expect(ids).toHaveLength(528)
+    expect(ids).toEqual(routes(snap([...plugins].reverse())).map(p => p.id))
+    const layout = move(emptyLayout(), sections(result, emptyLayout()), 'p/sample32/item15', 'data', ids[0])
+    const reloaded = sections(result, parseLayout(JSON.stringify(layout)))
+    expect(reloaded.find(g => g.id === 'data')?.pages[0].id).toBe('p/sample32/item15')
+  })
+
   it('honors grants, binding ownership, visibility, protocol, role and disabled entries', () => {
     expect(routes(sample, false)).toHaveLength(0)
     for (const p of [
@@ -162,6 +180,22 @@ describe('per browser and per node navigation', () => {
     expect(active.find(g => g.id === 'data')?.pages.map(p => p.id)).toContain('audit')
     layout = move(layout, sections(inactive, layout), 'usage', 'home')
     expect(sections(items, layout).find(g => g.id === 'home')?.pages.map(p => p.id)).toContain('usage')
+  })
+  it('allows sorting around temporary links in either direction without changing the absent group', () => {
+    const items = menu(snap([plugin('sample', [{ ...entry, group_label: '示例' }])]))
+    const inactive = menu(snap([]))
+    let layout = move(emptyLayout(), sections(items, emptyLayout()), 'usage', 'p/sample/data')
+    const ids = (catalog = inactive, group = 'data') =>
+      sections(catalog, parseLayout(JSON.stringify(layout))).find(g => g.id === group)?.pages.map(p => p.id)
+    expect(ids()).toEqual(['usage', 'analysis'])
+    layout = move(layout, sections(inactive, layout), 'analysis', 'data', 'usage')
+    expect(ids()).toEqual(['analysis', 'usage'])
+    layout = move(layout, sections(inactive, layout), 'analysis', 'data')
+    expect(ids()).toEqual(['usage', 'analysis'])
+    layout = move(layout, sections(inactive, layout), 'audit', 'data', 'usage')
+    expect(ids()).toEqual(['audit', 'usage', 'analysis'])
+    expect(ids(items)).toEqual(['audit', 'analysis'])
+    expect(ids(items, 'p/sample/data')).toEqual(['p/sample/show', 'usage'])
   })
   it('discards damaged storage, rejects fake routes and keeps the host catalog intact', () => {
     for (const raw of ['null', '{', JSON.stringify({ ...emptyLayout(), version: 2 }),
