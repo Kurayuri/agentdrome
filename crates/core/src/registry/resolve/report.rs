@@ -18,6 +18,48 @@ struct Query {
 }
 
 impl Core {
+    /// For the local embedding host only. No RPC exposes this handle.
+    /// The caller must supply the exact plugin and service generation from
+    /// the resolved target. This never grants permission to invoke a service.
+    pub async fn service_resources(
+        &self,
+        request: &Invoke,
+        expected: &str,
+        generation: u64,
+    ) -> Outcome<crate::ServiceResources> {
+        if (!request.node.is_empty() && request.node != self.node.id)
+            || request
+                .expected_plugin
+                .as_deref()
+                .is_some_and(|id| id != expected)
+            || generation == 0
+        {
+            return Err(bad("Invalid service activation target"));
+        }
+        let snapshot = self.registry.pin().await;
+        let service = snapshot.resolve(request, 1)?;
+        if service.provider.id() != expected {
+            return Err(bad("Unexpected service owner"));
+        }
+        snapshot.verify_service(service.provider, &request.capability)?;
+        snapshot
+            .check_injected(
+                &self.grants,
+                Target {
+                    node: &self.node.id,
+                    app: &request.app,
+                    instance: &request.instance,
+                },
+                service.provider,
+                service.capability,
+                &[],
+                None,
+            )
+            .map_err(|_| bad("Required service unavailable"))?;
+        let key = ServiceKey::for_request(&self.node.id, request, expected, 1);
+        self.lifecycle.registration(&key, generation).await
+    }
+
     pub async fn explain_resolution(&self, params: Value) -> Outcome<Value> {
         let query: Query =
             serde_json::from_value(params).map_err(|_| bad("Invalid resolution query"))?;

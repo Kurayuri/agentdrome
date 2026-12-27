@@ -77,6 +77,9 @@ pub(crate) struct Change {
 #[derive(Default)]
 pub(super) struct Graph {
     roots: VecDeque<Address>,
+    // A read-only diagnostic may rotate the observation cache but must
+    // never evict a resident subscription, task or worker with it.
+    resident: BTreeSet<Address>,
     vertices: Vertices,
     parents: Links,
     epoch: u64,
@@ -86,6 +89,18 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    pub fn retain(&mut self, key: &ServiceKey) {
+        self.resident.insert(key.address());
+    }
+
+    pub fn ready(&self, key: &ServiceKey, generation: u64) -> bool {
+        self.vertices.get(&key.address()).is_some_and(|vertex| {
+            vertex.ready
+                && vertex.generation == generation
+                && vertex.view.selected.as_ref() == Some(key)
+        })
+    }
+
     pub fn generation(&self, key: &ServiceKey, epoch: u64) -> Option<u64> {
         let vertex = self.vertices.get(&key.address())?;
         (epoch == self.epoch
@@ -174,6 +189,7 @@ impl Graph {
         // and newly reached dependencies consult the resolver.
         let mut next = Vertices::new();
         let mut queue = self.roots.clone();
+        queue.extend(self.resident.iter().cloned());
         let mut edges = 0usize;
         while let Some(addr) = queue.pop_front() {
             if next.contains_key(&addr) {
@@ -257,6 +273,7 @@ impl Graph {
                     .is_none_or(|v| !v.ready || changed.contains(addr))
             {
                 changes.push(old.change(false));
+                self.resident.remove(addr);
             }
         }
         for addr in activation {

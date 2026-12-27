@@ -1,6 +1,8 @@
 //! Execution state belongs to the host, never to the persisted intent or to
 //! a cloned registry. One-shot processes only hold a slot while they run.
 pub(crate) mod graph;
+mod owners;
+pub(crate) mod resources;
 use crate::{Grants, registry::Registry};
 use agentdrome_contracts::{Call, Invoke};
 use graph::{Change, Graph};
@@ -79,6 +81,7 @@ pub(crate) struct Lifecycle {
     calls: Arc<Mutex<Counts>>,
     graph: Arc<Mutex<Graph>>,
     changes: broadcast::Sender<Change>,
+    owners: owners::Owners,
 }
 
 impl Default for Lifecycle {
@@ -87,6 +90,7 @@ impl Default for Lifecycle {
             calls: Arc::default(),
             graph: Arc::default(),
             changes: broadcast::channel(256).0,
+            owners: owners::Owners::default(),
         }
     }
 }
@@ -101,11 +105,9 @@ pub(crate) struct Activity<'a> {
 impl Lifecycle {
     pub fn observe(&self, registry: &Registry, grants: &Grants, key: &ServiceKey) -> u64 {
         let mut graph = self.graph.lock().unwrap();
-        for change in graph.observe(key.address(), registry.generation, |addr| {
+        self.publish(graph.observe(key.address(), registry.generation, |addr| {
             registry.projection(grants, addr)
-        }) {
-            let _ = self.changes.send(change);
-        }
+        }));
         // Zero has no published resources. An older process snapshot can
         // finish a native call without regaining a live activation.
         graph
@@ -115,11 +117,9 @@ impl Lifecycle {
 
     pub fn reconcile(&self, old: &Registry, new: &Registry, grants: &Grants) {
         let mut graph = self.graph.lock().unwrap();
-        for change in graph.update(new.generation, new.affected(old), |addr| {
+        self.publish(graph.update(new.generation, new.affected(old), |addr| {
             new.projection(grants, addr)
-        }) {
-            let _ = self.changes.send(change);
-        }
+        }));
     }
 
     pub fn enter(&self, key: ServiceKey, generation: u64) -> Activity<'_> {

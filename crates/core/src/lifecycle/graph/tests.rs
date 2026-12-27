@@ -204,3 +204,22 @@ fn excessive_projection_does_not_teardown_an_unrelated_service() {
     assert_eq!(changes(result), ["-oversized"]);
     assert!(graph.vertices[&scope("help")].ready);
 }
+
+#[test]
+fn rotating_diagnostics_never_withdraw_resident_scopes() {
+    let mut graph = Graph::default();
+    let live = scope("active");
+    let resolve = |addr: &Address| service(addr, &[]);
+    let change = graph.observe(live.clone(), 1, resolve).remove(0);
+    graph.retain(&change.key);
+    // Fill the remaining observation cache without testing the cost of
+    // 500 redundant publications.
+    for n in 1..MAX_ROOTS {
+        graph.roots.push_back(scope(&format!("diagnostic{n}")));
+    }
+    graph.observe(scope("another"), 1, resolve);
+    assert!(graph.ready(&change.key, change.generation));
+    let dropped = graph.update(2, |addr, _| addr == &live, |_| Projection::default());
+    assert_eq!(changes(dropped), ["-active"]);
+    assert!(graph.resident.is_empty());
+}
