@@ -1,22 +1,28 @@
 //! One serial configuration lane per plugin. Each application and instance
 //! keeps its own acknowledged proxy set and can be released independently.
+use super::recovery::Recovery;
 use super::{
     plan::{Services, Target},
     *,
 };
 use agentdrome_contracts::Manifest;
+use std::collections::BTreeSet;
+use tokio::time::Instant;
 
 struct Mounted {
     service: Arc<CordisService>,
     generation: u64,
     revision: u64,
     providers: Services,
+    updating: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Worker {
     identity: Option<(CordisPlugin, Manifest)>,
     scopes: BTreeMap<Target, Mounted>,
+    resume: BTreeSet<Target>,
+    pub recovery: Recovery,
 }
 
 impl Mounted {
@@ -62,44 +68,129 @@ impl Mounted {
 
 impl Worker {
     pub fn targets(&self) -> impl Iterator<Item = &Target> {
-        self.scopes.keys()
+        self.scopes.keys().chain(self.resume.iter())
+    }
+
+    pub fn len(&self) -> usize {
+        self.scopes.len()
+    }
+
+    pub fn dead(&self) -> bool {
+        self.scopes
+            .values()
+            .any(|scope| scope.service.ready().is_err())
+    }
+
+    pub fn has_ready_capability(&self) -> bool {
+        self.scopes
+            .values()
+            .any(|scope| scope.service.ready().is_ok_and(|ready| !ready.is_empty()))
+    }
+
+    pub fn due(&mut self, now: Instant) -> bool {
+        self.dead() || self.scopes.values().any(|scope| scope.updating) || self.recovery.tick(now)
     }
 
     pub async fn remove(&mut self, target: &Target) -> Outcome<()> {
-        if let Some(old) = self.scopes.remove(target) {
-            old.service.unmount().await?;
+        self.resume.remove(target);
+        self.dispose(target).await
+    }
+
+    async fn dispose(&mut self, target: &Target) -> Outcome<()> {
+        if let Some(old) = self.scopes.get_mut(target) {
+            old.updating = true;
+            // The slot owns completion, so even a cancelled waiter leaves a
+            // handle for its successor to join before it can remount.
+            let result = old.service.unmount().await;
+            self.scopes.remove(target);
+            result?;
         }
         Ok(())
     }
 
-    pub async fn close(&mut self) -> Outcome<()> {
+    pub async fn retire(&mut self) -> Outcome<()> {
         let mut result = Ok(());
-        for (_, mounted) in std::mem::take(&mut self.scopes) {
-            result = result.and(mounted.service.unmount().await);
+        while let Some(target) = self.scopes.keys().next().cloned() {
+            result = result.and(self.dispose(&target).await);
         }
-        self.identity = None;
         result
     }
 
+    pub async fn close(&mut self) -> Outcome<()> {
+        let result = self.retire().await;
+        self.identity = None;
+        self.resume.clear();
+        self.recovery = Recovery::default();
+        result
+    }
+
+    pub fn remember(&mut self, targets: BTreeSet<Target>) {
+        self.resume = targets;
+    }
+
+    pub async fn failed(&mut self, epoch: u64, error: &Fault) {
+        self.resume.extend(self.scopes.keys().cloned());
+        self.recovery.fail(epoch, &error.code, Instant::now());
+        // Disposal of a dead bridge normally fails. Preserve the initiating
+        // fault and never let this failure bypass its remaining delay.
+        let _ = self.retire().await;
+    }
+
+    /// A user request may discover a failure before the service monitor.
+    /// Neither that invocation nor its successors can force an early restart.
+    pub async fn serve(&mut self, host: &Host, home: &Path, plan: Plan) -> Outcome<Session> {
+        let epoch = plan.epoch;
+        host.current(epoch)?;
+        self.recovery.admit()?;
+        if self.dead() {
+            let error = Fault::new("cordis_unavailable", "Cordis worker exited");
+            self.failed(epoch, &error).await;
+            return Err(error);
+        }
+        let target = plan.target.clone();
+        let result = self.acquire(host, home, plan).await;
+        match &result {
+            Ok(_) => {
+                self.recovery.ready(epoch, Instant::now());
+            }
+            Err(error) if !matches!(error.code.as_str(), "busy" | "conflict") => {
+                self.resume.insert(target);
+                self.failed(epoch, error).await;
+            }
+            _ => {}
+        }
+        result
+    }
+
+    /// Also used for a staged candidate. It must be able to prove readiness
+    /// independently of the old release's recovery budget.
     pub async fn acquire(&mut self, host: &Host, home: &Path, plan: Plan) -> Outcome<Session> {
         host.current(plan.epoch)?;
         if self
             .identity
             .as_ref()
-            .is_none_or(|(script, manifest)| script != &plan.plugin || manifest != &plan.manifest)
+            .is_some_and(|(script, manifest)| script != &plan.plugin || manifest != &plan.manifest)
         {
             self.close().await?;
             host.current(plan.epoch)?;
+        }
+        if self.identity.is_none() {
             self.identity = Some((plan.plugin.clone(), plan.manifest.clone()));
         }
-        // A cancelled reconciliation must not leave an unacknowledged proxy
-        // set in the live map. Dropping its last handle starts disposal.
-        let mounted = if let Some(mut scope) = self.scopes.remove(&plan.target) {
+        // An interrupted update cannot be reused with a partially published
+        // set of proxies. Join the old scope's disposal before replacing it.
+        if self.scopes.get(&plan.target).is_some_and(|s| s.updating) {
+            self.dispose(&plan.target).await?;
+            host.current(plan.epoch)?;
+        }
+        let session = if let Some(scope) = self.scopes.get_mut(&plan.target) {
+            scope.updating = true;
             if let Err(error) = scope.update(plan.providers).await {
-                let _ = scope.service.unmount().await;
+                let _ = self.dispose(&plan.target).await;
                 return Err(error);
             }
-            scope
+            scope.updating = false;
+            scope.handle()
         } else {
             if self.scopes.len() >= MAX_SCOPES {
                 return Err(busy());
@@ -109,18 +200,20 @@ impl Worker {
                 .supervisor(home)?
                 .mount_with_events(&plan.plugin, plan.scope(generation), plan.activation())
                 .await?;
-            Mounted {
+            let scope = Mounted {
                 service: Arc::new(service),
                 generation,
                 revision: 1,
                 providers: plan.providers,
-            }
+                updating: false,
+            };
+            let session = scope.handle();
+            self.scopes.insert(plan.target.clone(), scope);
+            session
         };
-        let session = mounted.handle();
-        // A publication can overtake a slow mount. Keep its exact handle
-        // for the next reconciliation to reuse or drain under this lane.
-        // Never send the obsolete request to it.
-        self.scopes.insert(plan.target, mounted);
+        self.resume.remove(&plan.target);
+        // A concurrent publication must not receive the result, but the next
+        // reconciliation still owns this handle and can revise or drain it.
         host.current(plan.epoch)?;
         Ok(session)
     }

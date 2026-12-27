@@ -1,16 +1,27 @@
-//! Start only for a serving host. The monitor waits for durable changes,
-//! and never holds a registry lock over a process launch or shutdown.
-use super::{plan::Target, *};
-use crate::registry::{Registry, Verified};
+//! Service mode only. Sleep on the publication watch when no scripts exist.
+//! Each plugin owns one serial lane. A blocked mount or shutdown cannot hold
+//! the monitor across the recovery of an unrelated worker.
+mod reconcile;
+use super::{plan::Target, recovery::Recovery, *};
 use agentdrome_contracts::ExecutionKind;
 use futures_util::{StreamExt, stream};
+pub(super) use reconcile::targets;
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Weak};
-use tokio::task::JoinHandle;
+use tokio::{
+    runtime::Handle,
+    task::{JoinHandle, JoinSet},
+    time::{Duration, Instant, MissedTickBehavior, interval},
+};
+
+const PARALLEL: usize = 8;
+const CHECK: Duration = Duration::from_millis(250);
 
 #[must_use]
 pub struct ScriptServices {
     core: Weak<Core>,
     monitor: Option<JoinHandle<()>>,
+    runtime: Handle,
 }
 
 impl Core {
@@ -25,31 +36,86 @@ impl Core {
         ScriptServices {
             core: weak,
             monitor,
+            runtime: Handle::current(),
         }
+    }
+
+    /// A local snapshot, with no Node probe, registry mutation or lane wait.
+    pub fn script_status(&self) -> Value {
+        let host = &self.scripts;
+        let generation = *host.changes.borrow();
+        let mode = match host.mode.load(Ordering::Acquire) {
+            CLI => "cli",
+            SERVER => "service",
+            _ => "stopped",
+        };
+        let mut plugins = Vec::new();
+        if mode == "service" {
+            let lanes = host.workers.lock().unwrap().clone();
+            let now = Instant::now();
+            for (id, lane) in lanes {
+                if let Ok(worker) = lane.try_lock()
+                    && worker.recovery.generation == generation
+                {
+                    plugins.push(worker.recovery.status(&id, worker.len(), now));
+                } else {
+                    let mut pending = Recovery::default();
+                    pending.generation = generation;
+                    plugins.push(pending.status(&id, 0, now));
+                }
+            }
+        }
+        json!({"mode":mode, "generation":generation, "plugins":plugins})
+    }
+
+    /// Retry just one enabled service. The caller supplies the authority
+    /// check to repeat at admission, after the lane and verified plan exist.
+    pub async fn retry_script(
+        &self,
+        id: &str,
+        expected_generation: u64,
+        admit: impl Fn() -> Outcome<()> + Send + Sync,
+    ) -> Outcome<Value> {
+        let registry = self.registry.pin().await;
+        if self.scripts.mode.load(Ordering::Acquire) != SERVER
+            || registry.generation != expected_generation
+        {
+            return Err(stale());
+        }
+        reconcile::one(self, &registry, id, Some(&admit)).await
     }
 }
 
 impl ScriptServices {
-    fn stop(&mut self) -> Option<Arc<Core>> {
-        self.monitor.take()?.abort();
+    fn stop(&mut self) -> Option<JoinHandle<Outcome<()>>> {
+        let monitor = self.monitor.take()?;
         let core = self.core.upgrade()?;
         core.scripts.mode.store(STOPPED, Ordering::Release);
-        Some(core)
-    }
-
-    pub async fn shutdown(mut self) -> Outcome<()> {
-        if let Some(core) = self.stop() {
+        monitor.abort();
+        // A dropped server handle or cancelled shutdown waiter must still
+        // retire Node timers and subscriptions while the Core remains live.
+        Some(self.runtime.spawn(async move {
+            let _ = monitor.await;
             let workers = std::mem::take(&mut *core.scripts.workers.lock().unwrap());
+            let mut results = stream::iter(workers.into_values())
+                .map(|worker| async move { worker.lock().await.close().await })
+                .buffer_unordered(PARALLEL);
             let mut result = Ok(());
-            for (_, worker) in workers {
-                result = result.and(worker.lock().await.close().await);
+            while let Some(closed) = results.next().await {
+                result = result.and(closed);
             }
             if let Some(Ok(runtime)) = core.scripts.runtime.get() {
                 result = result.and(runtime.shutdown().await);
             }
-            return result;
+            result
+        }))
+    }
+
+    pub async fn shutdown(mut self) -> Outcome<()> {
+        match self.stop() {
+            Some(done) => done.await.map_err(|_| stale())?,
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -60,117 +126,71 @@ impl Drop for ScriptServices {
 }
 
 async fn run(owner: Weak<Core>, mut changes: watch::Receiver<u64>) {
+    let mut jobs = JoinSet::new();
+    let mut running = BTreeMap::new();
+    let mut pending = BTreeSet::new();
+    let mut refresh = true;
+    let mut clock = interval(CHECK);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        changes.borrow_and_update();
         let Some(core) = owner.upgrade() else { break };
-        reconcile_enabled(&core).await;
-        drop(core);
-        if changes.changed().await.is_err() {
-            break;
+        if refresh {
+            changes.borrow_and_update();
+            let snapshot = core.registry.pin().await;
+            pending.clear();
+            pending.extend(core.scripts.workers.lock().unwrap().keys().cloned());
+            pending.extend(
+                snapshot
+                    .plugins
+                    .values()
+                    .filter(|p| p.info.enabled && p.info.execution == Some(ExecutionKind::Cordis))
+                    .take(MAX_PLUGINS)
+                    .map(|p| p.id().to_owned()),
+            );
+            refresh = false;
         }
-    }
-}
-
-async fn reconcile_enabled(core: &Core) {
-    let registry = core.registry.pin().await;
-    let mut ids: BTreeSet<_> = core
-        .scripts
-        .workers
-        .lock()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    ids.extend(
-        registry
-            .plugins
-            .iter()
-            .filter(|(_, p)| p.info.enabled && p.info.execution == Some(ExecutionKind::Cordis))
-            .map(|(id, _)| id.clone()),
-    );
-    let registry = &*registry;
-    stream::iter(ids)
-        .for_each_concurrent(8, |id| async move {
-            let _ = reconcile(core, registry, &id).await;
-        })
-        .await;
-}
-
-async fn reconcile(core: &Core, registry: &Registry, id: &str) -> Outcome<()> {
-    let host = &core.scripts;
-    host.current(registry.generation)?;
-    let lane = host.worker(id)?;
-    let mut worker = lane.lock().await;
-    host.current(registry.generation)?;
-    let selected = registry
-        .plugin(id)
-        .ok()
-        .filter(|p| {
-            p.info.enabled
-                && p.info.status == "ready"
-                && p.info.execution == Some(ExecutionKind::Cordis)
-        })
-        .and_then(|p| match registry.verified(p) {
-            Ok(Verified::Cordis(script)) => Some((p, script)),
-            _ => None,
-        });
-    let Some((plugin, script)) = selected else {
-        let result = worker.close().await;
-        // A re-enable may have been published while disposal was awaiting
-        // effects. A request already queued on this lane must never race a
-        // second lane for the same plugin and process.
-        let mut lanes = host.workers.lock().unwrap();
-        if Arc::strong_count(&lane) == 2 && host.current(registry.generation).is_ok() {
-            lanes.remove(id);
-        }
-        return result;
-    };
-    let targets = targets(&plugin.info.manifest, &worker);
-    let resolver = Resolver {
-        registry,
-        grants: &core.grants,
-        lifecycle: &core.lifecycle,
-        node: &core.node.id,
-    };
-    for target in targets {
-        host.current(registry.generation)?;
-        match resolver.plan(plugin, &script, &target.app, &target.instance) {
-            Ok(plan) => {
-                worker.acquire(host, core.store.home(), plan).await?;
-            }
-            Err(_) => worker.remove(&target).await?,
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn targets(
-    manifest: &agentdrome_contracts::Manifest,
-    worker: &Worker,
-) -> BTreeSet<Target> {
-    // Keep requested wildcard targets live. Only explicitly declared scopes
-    // and the default scope are started speculatively, with a hard limit.
-    let mut targets: BTreeSet<_> = worker.targets().cloned().collect();
-    let apps = if manifest.apps.is_empty() {
-        &[String::new()][..]
-    } else {
-        &manifest.apps
-    };
-    let instances = if manifest.instances.is_empty() {
-        &["default".into()][..]
-    } else {
-        &manifest.instances
-    };
-    'scopes: for app in apps {
-        for instance in instances {
-            if targets.len() >= MAX_SCOPES {
-                break 'scopes;
-            }
-            targets.insert(Target {
-                app: app.clone(),
-                instance: instance.clone(),
+        while jobs.len() < PARALLEL {
+            let Some(id) = pending
+                .iter()
+                .find(|id| !running.values().any(|v| v == *id))
+                .cloned()
+            else {
+                break;
+            };
+            pending.remove(&id);
+            let task = jobs.spawn({
+                let core = core.clone();
+                let id = id.clone();
+                async move {
+                    let registry = core.registry.pin().await;
+                    let _ = reconcile::one(&core, &registry, &id, None).await;
+                }
             });
+            running.insert(task.id(), id);
+        }
+        let watch_workers = !core.scripts.workers.lock().unwrap().is_empty();
+        drop(core);
+        tokio::select! {
+            change = changes.changed() => {
+                if change.is_err() { break; }
+                refresh = true;
+            }
+            Some(result) = jobs.join_next_with_id(), if !jobs.is_empty() => {
+                let id = match result {
+                    Ok((id, ())) => id,
+                    Err(error) => error.id(),
+                };
+                running.remove(&id);
+            }
+            _ = clock.tick(), if watch_workers => {
+                let Some(core) = owner.upgrade() else { break };
+                let now = Instant::now();
+                for (id, lane) in &*core.scripts.workers.lock().unwrap() {
+                    if let Ok(mut worker) = lane.try_lock() && worker.due(now) {
+                        pending.insert(id.clone());
+                    }
+                }
+            }
         }
     }
-    targets
 }

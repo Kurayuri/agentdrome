@@ -233,9 +233,15 @@ impl Core {
     }
     pub async fn diagnose(&self) -> Outcome<Value> {
         let registry = self.registry.pin().await;
-        tokio::task::spawn_blocking(move || registry.diagnostics())
+        let mut report = tokio::task::spawn_blocking(move || registry.diagnostics())
             .await
-            .map_err(internal_error)
+            .map_err(internal_error)?;
+        report["metrics"] = self.runtime_metrics();
+        #[cfg(target_os = "linux")]
+        {
+            report["scripts"] = self.script_status();
+        }
+        Ok(report)
     }
     pub async fn inspect(&self, exe: &Path) -> Outcome<Value> {
         self.registry.pin().await.inspect(&self.store, exe).await

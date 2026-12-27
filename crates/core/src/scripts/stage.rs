@@ -82,7 +82,12 @@ impl Core {
                 host.current(old.generation)?;
                 admit()?;
                 let targets = next.map(|p| services::targets(&p.info.manifest, &live));
-                let pending = std::mem::take(&mut *live);
+                let mut pending = std::mem::take(&mut *live);
+                // A failed upgrade must not buy additional attempts or
+                // implicitly resume a paused component. Preserve wildcard
+                // targets in the still-committed lane as well.
+                live.recovery = std::mem::take(&mut pending.recovery);
+                live.remember(pending.targets().cloned().collect());
                 stages.replacements.push((live, pending));
                 let (_, pending) = stages.replacements.last_mut().expect("reserved lane");
                 pending.close().await?;

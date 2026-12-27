@@ -1,6 +1,7 @@
 //! Each node home has one supervisor. A CLI call owns a temporary scope.
 //! The HTTP host additionally reconciles enabled scopes after publication.
 mod plan;
+mod recovery;
 mod services;
 mod stage;
 mod worker;
@@ -117,6 +118,6 @@ impl Host {
         // Serialize changes only within this plugin. No host lock is held
         // when plugin code can make a callback into the routing graph.
         let worker = self.worker(&plan.plugin.id)?;
-        worker.lock().await.acquire(self, home, plan).await
+        worker.lock().await.serve(self, home, plan).await
     }
 }

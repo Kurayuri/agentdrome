@@ -94,7 +94,7 @@ impl Executor<'_> {
         stream: Option<Stream>,
         dispatched: Option<&'a mut bool>,
     ) -> Pin<Box<dyn Future<Output = Outcome<Value>> + Send + 'a>> {
-        Box::pin(async move {
+        Box::pin(self.lifecycle.metrics.measure(context.plugin, context.lease.clone(), async move {
             context.check(self.registry)?;
             // Dropping this future cancels the outstanding backend operation
             // together with its descendants. No scope can extend its parent.
@@ -127,7 +127,7 @@ impl Executor<'_> {
                     error
                 }
             })
-        })
+        }))
     }
 
     async fn execute(

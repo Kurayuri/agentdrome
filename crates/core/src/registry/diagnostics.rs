@@ -5,6 +5,19 @@ use agentdrome_contracts::{BindingScope, ExecutionKind, Invoke};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+impl Plugin {
+    pub(crate) fn execution_kind(&self) -> ExecutionKind {
+        self.program.kind()
+    }
+}
+
+impl crate::Core {
+    /// In-memory counters only. Does not resolve services or run plugin code.
+    pub fn runtime_metrics(&self) -> Value {
+        self.lifecycle.metrics.snapshot()
+    }
+}
+
 impl Registry {
     pub(crate) fn diagnostics(&self) -> Value {
         let mut issues = Vec::new();

@@ -5,6 +5,7 @@ pub(crate) mod events;
 pub(crate) use drain::Drain;
 pub(crate) mod graph;
 mod invalidations;
+pub(crate) mod metrics;
 mod owners;
 pub(crate) mod resources;
 use crate::{Grants, registry::Registry};
@@ -82,6 +83,7 @@ type Counts = BTreeMap<ServiceKey, BTreeMap<u64, usize>>;
 
 #[derive(Clone)]
 pub(crate) struct Lifecycle {
+    pub(crate) metrics: metrics::Metrics,
     calls: Arc<Mutex<drain::Admission>>,
     graph: Arc<Mutex<Graph>>,
     changes: broadcast::Sender<Change>,
@@ -96,6 +98,7 @@ impl Default for Lifecycle {
             graph: Arc::default(),
             changes: broadcast::channel(256).0,
             invalidations: invalidations::Invalidations::default(),
+            metrics: Default::default(),
             owners: owners::Owners::default(),
         }
     }
