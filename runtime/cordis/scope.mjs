@@ -1,3 +1,4 @@
+import { Events } from './events.mjs'
 import { Context } from '@deepseek-ai/cordis'
 import { check, Fault, validId } from './protocol.mjs'
 
@@ -84,10 +85,11 @@ function injections(root, plan) {
 
 // isolate() alone shares the event bus. An application/instance owns a full
 // root, and a disposable plugin fiber below it. The root's dispose() restarts it.
-export async function mountScope(apply, metadata, capabilities, plan) {
+export async function mountScope(apply, metadata, capabilities, plan, runningEvents) {
   const root = new Context()
   root.logger.bufferSize = 0
   const services = injections(root, plan)
+  const events = runningEvents && plan ? new Events(runningEvents) : undefined
   const handlers = new Map()
   const declared = new Set(capabilities)
   let accepting = true
@@ -116,6 +118,7 @@ export async function mountScope(apply, metadata, capabilities, plan) {
     apply: async ctx => {
       const ad = Object.freeze({
         ...metadata,
+        ...(events ? { on: events.bind(ctx) } : {}),
         capabilities: Object.freeze([...capabilities]),
         handle(capability, handler, { inject = [] } = {}) {
           check(accepting && declared.has(capability) && !handlers.has(capability)
@@ -146,6 +149,7 @@ export async function mountScope(apply, metadata, capabilities, plan) {
   async function close() {
     if (closing) return
     closing = true
+    await events?.retire()
     await owner.dispose()
     await services.close()
     handlers.clear()
@@ -153,7 +157,7 @@ export async function mountScope(apply, metadata, capabilities, plan) {
   }
 
   const scope = {
-    generation: metadata.generation, close, invoke,
+    generation: metadata.generation, close, invoke, events,
     required: id => handlers.get(id)?.inject,
     async reconcile(next, revision) {
       scope.ready = await services.ready(handlers, capabilities, next)

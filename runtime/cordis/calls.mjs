@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { performance } from 'node:perf_hooks'
 import { check, encode, Fault, fields, validId } from './protocol.mjs'
 
@@ -9,7 +10,7 @@ export function validGeneration(value) {
     && BigInt(value) <= 0xffff_ffff_ffff_ffffn
 }
 
-function validParent(value) {
+export function validUuid(value) {
   return typeof value === 'string' && uuid.test(value)
 }
 
@@ -21,6 +22,7 @@ function remember(window, id, value = true) {
 // Only the private host can grant a service on this invocation. Neither the
 // parent handle nor a way to choose another target is exposed to handlers.
 export class Calls {
+  #context = new AsyncLocalStorage()
   #sequence = 0
   #encoding = false
   #parents = new Map()
@@ -30,7 +32,7 @@ export class Calls {
 
   async invoke(params, scope, enqueue) {
     const { call_id: id, generation, services, phase, remaining_ms: budget, capability } = params
-    check(validParent(id) && !this.#parents.has(id) && !this.#retired.has(id)
+    check(validUuid(id) && !this.#parents.has(id) && !this.#retired.has(id)
       && phase === 'query' && Number.isInteger(budget) && budget > 0 && budget <= 90_000)
     check(services !== null && typeof services === 'object' && !Array.isArray(services))
     const names = Object.keys(services)
@@ -40,14 +42,15 @@ export class Calls {
     const done = Promise.withResolvers()
     const parent = {
       id, generation, scope, enqueue, controller, deadline: performance.now() + budget,
-      grants: new Set(names), used: new Set(scope.required(capability)),
+      token: Symbol(), grants: new Set(names), used: new Set(scope.required(capability)),
       count: 0, pending: new Set(), status: null, done: done.promise,
     }
     this.#parents.set(id, parent)
     const timer = setTimeout(() => this.#abort(parent, 'timeout'), budget)
     try {
       const send = (name, input) => this.#call(parent, name, input)
-      return await scope.invoke(capability, params.input, { phase, signal: controller.signal }, names, send)
+      return await this.#context.run(parent.token, () =>
+        scope.invoke(capability, params.input, { phase, signal: controller.signal }, names, send))
     } finally {
       clearTimeout(timer)
       this.#expire(parent)
@@ -70,7 +73,9 @@ export class Calls {
     deferred.promise.catch(() => {})
     try {
       this.#expire(parent)
-      check(!parent.status && parent.grants.has(capability), 'cancelled')
+      // A listener, or another live invocation, cannot borrow this proxy.
+      check(this.#context.getStore() === parent.token && !parent.status
+        && parent.grants.has(capability), 'cancelled')
       parent.used.add(capability)
       check(++parent.count <= 256 && parent.pending.size < 16 && this.#pending.size < 64, 'busy')
       check(!this.#encoding && Number.isSafeInteger(this.#sequence + 1), 'busy')
@@ -137,7 +142,7 @@ export class Calls {
 
   cancel(params) {
     fields(params, ['call_id', 'generation'], 'invalid_request')
-    check(validParent(params.call_id) && validGeneration(params.generation), 'invalid_request')
+    check(validUuid(params.call_id) && validGeneration(params.generation), 'invalid_request')
     const parent = this.#parents.get(params.call_id)
     // A valid notification can cross a completed response on the other pipe.
     if (parent?.generation === params.generation) this.#abort(parent, 'cancelled')

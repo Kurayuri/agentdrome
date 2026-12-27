@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import cordis from '@deepseek-ai/cordis/package.json' with { type: 'json' }
 import { Calls, validGeneration } from './calls.mjs'
+import { dispatch, eventFields } from './events.mjs'
 import { check, Fault, fields, validId } from './protocol.mjs'
 import { mountScope } from './scope.mjs'
 
@@ -60,6 +61,7 @@ async function entryURL(entry, digest) {
 export class Runtime {
   calls = new Calls()
   #identity
+  #runningEvents
   #entry
   #scopes = new Map()
   #retired = new Map()
@@ -68,6 +70,11 @@ export class Runtime {
   async request(method, params, enqueue) {
     if (method === 'hello') return this.#hello(params)
     check(this.#identity, 'invalid_state')
+    if (eventFields.has(method)) {
+      check(this.#runningEvents, 'invalid_state')
+      const key = scopeKey(params, eventFields.get(method))
+      return dispatch(method, params, this.#identity.plugin, this.#scopes.get(key), this.#changing.has(key))
+    }
     const versioned = params != null && Object.hasOwn(params, 'revision')
     if (method === 'invoke') {
       const key = scopeKey(params, versioned ? [...invoke, 'revision'] : invoke)
@@ -98,7 +105,7 @@ export class Runtime {
   async #retire(key, scope) {
     this.#scopes.delete(key)
     this.#retired.set(key, BigInt(scope.generation))
-    await this.calls.stop(scope)
+    await Promise.all([scope.events?.retire(), this.calls.stop(scope)])
     await scope.close()
   }
 
@@ -109,7 +116,7 @@ export class Runtime {
     check(BigInt(revision) > BigInt(scope.revision), 'stale_generation')
     const next = dependencies(params.services)
     const removed = scope.services.difference(next)
-    await this.calls.stop(scope, removed)
+    await Promise.all([scope.events?.retire(), this.calls.stop(scope, removed)])
     try {
       await scope.reconcile(next, revision)
     } catch {
@@ -125,11 +132,13 @@ export class Runtime {
     fields(params, ['protocol', 'plugin', 'sha256', 'mode', 'features'])
     const { plugin, sha256, mode, features } = params
     const nodeMajor = Number(process.versions.node.split('.')[0])
+    const events = mode === 'service' && features?.length === 3 && features[2] === 'events'
     check(params.protocol === 1 && nodeMajor === 24 && cordis.version === '4.3.0'
-      && Array.isArray(features) && features.length === 2 && features[0] === 'call'
-      && features[1] === 'cancel', 'incompatible_runtime')
+      && Array.isArray(features) && features[0] === 'call' && features[1] === 'cancel'
+      && (features.length === 2 || events), 'incompatible_runtime')
     check(validId(plugin) && typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
       && ['service', 'cli'].includes(mode), 'identity_mismatch')
+    if (events) this.#runningEvents = new Set()
     this.#identity = Object.freeze({ plugin, sha256, mode })
     return { protocol: 1, node_major: nodeMajor, cordis: cordis.version, features, ...this.#identity }
   }
@@ -161,11 +170,16 @@ export class Runtime {
       throw new Fault('startup_failed')
     }
     check(typeof entry.apply === 'function', 'startup_failed')
-    const scope = await mountScope(entry.apply, { plugin, app, instance, generation, mode }, capabilities, plan)
+    const metadata = { plugin, app, instance, generation, mode }
+    const scope = await mountScope(entry.apply, metadata, capabilities, plan, this.#runningEvents)
     this.#scopes.set(key, scope)
     const receipt = { status: 'ready', plugin, sha256, app, instance, generation, capabilities }
     if (plan) Object.assign(receipt, { revision: scope.revision, ready: scope.ready })
     return receipt
+  }
+
+  async stop() {
+    await Promise.all([this.calls.stop(), ...[...this.#scopes.values()].map(scope => scope.events?.retire())])
   }
 
   async close() {

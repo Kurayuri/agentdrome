@@ -175,7 +175,7 @@ export async function serve(input, send, runtime) {
         continue
       }
       const task = respond(frame, size)
-      if (method !== 'invoke' && !pending.size) {
+      if (method !== 'invoke' && method !== 'event' && !pending.size) {
         await task
       } else {
         pending.add(task)
@@ -188,7 +188,7 @@ export async function serve(input, send, runtime) {
     if (error instanceof Fault) await enqueue(failure(null, error))
     throw error
   } finally {
-    await runtime.calls.stop()
+    await runtime.stop()
     await Promise.allSettled(pending)
     await flush()
   }

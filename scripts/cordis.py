@@ -15,7 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "runtime/cordis"
 SUMS = "SHA256SUMS"
-FILES = ("bootstrap.mjs", "calls.mjs", "protocol.mjs", "runtime.mjs", "scope.mjs",
+FILES = ("bootstrap.mjs", "calls.mjs", "events.mjs", "protocol.mjs", "runtime.mjs", "scope.mjs",
          "package.json", "package-lock.json", "NOTICES.md")
 PACKAGES = {
     "@deepseek-ai/cordis": "4.3.0",
@@ -25,6 +25,7 @@ PACKAGES = {
 # Only the builder may replace an older, fully verified file layout. Pin the
 # inventory itself, then check every entry and reject extras before staging.
 PREVIOUS_LAYOUTS = frozenset({
+    "13f315e85762fb1623bc98e592f4153db315e41f94ed43bb448400e41c81c2e7",  # C02
     "f685da57fab02a1429cb721d57b676af53df111c9a91d2c162c0cb7a45d58483",  # J01
 })
 

@@ -102,12 +102,18 @@ class Assets(Isolated):
         self.assertFalse(self.output.exists())
 
     def test_only_the_builder_can_replace_a_pinned_previous_layout(self):
+        for missing in [("events.mjs",), ("events.mjs", "calls.mjs")]:
+            with self.subTest(missing=missing):
+                self.check_previous_layout(missing)
+
+    def check_previous_layout(self, missing):
         API["build"](self.output)
         # A self-consistent smaller tree is not enough. Exercise the layout
         # pin independently of repository history in unpacked source releases.
         old = API["checksums"](API["assets"]())
-        del old["calls.mjs"]
-        (self.output / "calls.mjs").unlink()
+        for resource in missing:
+            del old[resource]
+            (self.output / resource).unlink()
         inventory = API["encode"](old)
         (self.output / "SHA256SUMS").write_bytes(inventory)
         with self.assertRaises(ValueError):
@@ -123,7 +129,7 @@ class Assets(Isolated):
                 API["build"](self.output)
             bootstrap.write_bytes(original)
             API["build"](self.output)
-        self.assertIn("calls.mjs", API["verify"](self.output))
+        self.assertTrue(set(missing) <= API["verify"](self.output).keys())
 
 
 ADDRESS = {"app": "demo", "instance": "default", "generation": "1"}
