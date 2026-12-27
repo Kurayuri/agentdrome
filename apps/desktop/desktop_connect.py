@@ -64,7 +64,7 @@ def remote_source(server, code):
     return Source("共享摘要", reader_args() + ("--server", server, "--code-stdin"), code)
 
 
-def settings(argv=None):
+def settings(argv=None, *, sharing_options=None):
     parser = argparse.ArgumentParser(
         description="Agentdrome 只读小窗。直接连接共享摘要，或读取已启动的本机宿主。",
         allow_abbrev=False)
@@ -79,6 +79,8 @@ def settings(argv=None):
     parser.add_argument("--tray", action="store_true", help="启用 Windows 通知区域或 macOS 菜单栏")
     parser.add_argument("--notify", action="store_true", help="允许托盘在断线时发送通用通知")
     parser.add_argument("--code-stdin", action="store_true", help="仅限 --once --server，从标准输入读取摘要码")
+    if sharing_options is not None:
+        sharing_options(parser.add_argument_group("在本机分享摘要（--home 需与 serve 一致）"))
     args = parser.parse_args(argv)
     if args.notify and not args.tray:
         parser.error("--notify 需同时开启 --tray")

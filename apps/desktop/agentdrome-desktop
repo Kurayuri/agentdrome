@@ -13,19 +13,18 @@ from desktop_api import default_binary, default_home, refresh
 from desktop_wire import MAX_GRANT, encode
 
 
-def main():
-    if sys.platform in ("win32", "darwin") and not any(
-            arg == "--share" or arg.startswith("--share=") for arg in sys.argv[1:]):
-        from agentdrome_taskbar import main as taskbar
-        return taskbar()
+def sharing_options(group):
+    group.add_argument("--share", type=int, metavar="PORT", help="在回环端口临时分享只读摘要，0 自动选择")
+    group.add_argument("--minutes", type=int, help="摘要码有效期，1 至 1440 分钟，默认 60 分钟")
+    group.add_argument("--all-nodes", action="store_true", help="中心分享时包含账本上的所有节点用量")
+
+
+def linux_settings():
     parser = argparse.ArgumentParser(description="本机 Agentdrome 轻量视图（Linux）")
-    parser.add_argument("--bin", type=Path, default=default_binary(), help="可信的 agentdrome 程序路径")
+    parser.add_argument("--bin", type=Path, help="可信的 agentdrome 程序路径")
     parser.add_argument("--home", type=Path, help="已运行宿主的数据目录")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--once", action="store_true", help="仅输出一次本机摘要 JSON，无需图形桌面")
-    mode.add_argument("--share", type=int, metavar="PORT", help="在回环端口临时分享只读摘要，0 自动选择")
-    parser.add_argument("--minutes", type=int, help="摘要码有效期，1 至 1440 分钟，默认 60 分钟")
-    parser.add_argument("--all-nodes", action="store_true", help="中心分享时包含账本上的所有节点用量")
+    parser.add_argument("--once", action="store_true", help="仅输出一次本机摘要 JSON，无需图形桌面")
+    sharing_options(parser)
     parser.add_argument("--interval", type=int, default=60, help="刷新间隔，15 至 3600 秒，默认 60 秒")
     parser.add_argument("--tray", action="store_true", help="在支持 StatusNotifierItem 的桌面启用托盘")
     parser.add_argument("--notify", action="store_true", help="允许本次运行发送通用状态通知")
@@ -34,17 +33,32 @@ def main():
         parser.error("刷新间隔需在 15 至 3600 秒之间")
     if args.once and (args.tray or args.notify):
         parser.error("--once 不连接桌面，请去掉 --tray 和 --notify")
+    return parser, args
+
+
+def main():
+    native = sys.platform in ("win32", "darwin")
+    if native:
+        from desktop_connect import settings
+        parser, args = settings(sharing_options=sharing_options)
+    else:
+        parser, args = linux_settings()
     if args.share is not None:
-        if not 0 <= args.share <= 65535 or args.tray or args.notify:
-            parser.error("--share 需要有效端口，不能同时指定托盘或通知")
+        if not 0 <= args.share <= 65535 or args.once or args.tray or args.notify:
+            parser.error("--share 需要有效端口，不能同时指定 --once、托盘或通知")
+        if native and (args.server is not None or args.distribution is not None):
+            parser.error("--share 只能分享本机节点")
         if args.minutes is not None and not 1 <= args.minutes <= MAX_GRANT // 60:
             parser.error("--minutes 需在 1 至 1440 之间")
     elif args.all_nodes or args.minutes is not None:
         parser.error("--all-nodes 和 --minutes 仅适用于 --share")
-    binary = args.bin.absolute()
+    elif native:
+        from agentdrome_taskbar import run
+        return run(parser, args)
+    binary = Path(args.bin).absolute() if args.bin else default_binary()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("找不到可执行的 agentdrome，请用 --bin 指定可信程序")
-    home = args.home.absolute() if args.home else default_home()
+    home = Path(args.home).absolute() if args.home else default_home()
     if args.share is not None:
         from desktop_share import share
         return share(binary, home, args.share, args.minutes or 60, args.all_nodes)

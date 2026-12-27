@@ -226,8 +226,7 @@ class Taskbar:
         self.root.destroy()
 
 
-def main():
-    parser, args = settings()
+def run(parser, args):
     if args.once:
         return once(parser, args)
     source = None
@@ -271,4 +270,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run(*settings()))
