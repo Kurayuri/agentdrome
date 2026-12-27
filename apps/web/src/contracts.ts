@@ -54,6 +54,8 @@ export interface Plugin {
     apps: string[]
     instances: string[]
     capabilities: Capability[]
+    /** Optional, untrusted hints. Validated against the selected actions at render time. */
+    navigation?: unknown
     requires: string[]
     permissions: string[]
   }

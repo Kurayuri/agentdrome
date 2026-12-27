@@ -1,28 +1,15 @@
 import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity,
   ArrowRight,
-  Boxes,
-  BookOpen,
-  ChartColumn,
-  ChartNoAxesCombined,
   Check,
   ChevronDown,
-  Cpu,
-  FolderKanban,
-  History,
   KeyRound,
-  LayoutDashboard,
-  LogOut,
   Menu,
   Monitor,
-  Network,
   RefreshCw,
   Search,
   Server,
-  Settings2,
-  UsersRound,
 } from 'lucide-react'
 import {
   apiClient,
@@ -36,38 +23,17 @@ import {
   type Api,
 } from './api'
 import { consoleDiscovery } from './native/actions'
-import { actionKey, roleName, scope, type Action, type Host, type Request } from './contracts'
+import { actionKey, scope, type Action, type Host, type Request } from './contracts'
 import { Workspace, useDashboard } from './dashboard'
-import { Agents, AuditLog, Nodes, Overview } from './Overview'
-import { CollectionGuide, LocalSettings } from './LocalSettings'
+import { Navigation, useNavigation } from './navigation/Navigation'
+import { Route } from './navigation/Route'
+import { Editor as NavigationEditor } from './navigation/Editor'
+import { CollectionGuide } from './LocalSettings'
 import { BrowserLogin, revokeRemembered } from './local'
 import { NotificationListener } from './Notifications'
 import { Badge, Brand, Empty, Modal, Notice, Pending, time, translate } from './ui'
 
-const Analysis = lazy(() => import('./analysis/Analysis'))
 const ActionDialog = lazy(() => import('./ActionDialog').then(({ ActionDialog }) => ({ default: ActionDialog })))
-const Projects = lazy(() => import('./projects/Projects'))
-const Accounts = lazy(() => import('./Accounts').then(({ Accounts }) => ({ default: Accounts })))
-const Plugins = lazy(() => import('./Plugins').then(({ Plugins }) => ({ default: Plugins })))
-const Usage = lazy(() => import('./Usage').then(({ Usage }) => ({ default: Usage })))
-const Reader = lazy(() => import('./reader/Reader'))
-const pages = [
-  { id: 'overview', label: '概览', title: '运行概览', icon: LayoutDashboard, view: Overview },
-  { id: 'nodes', label: '节点管理', title: '节点管理', icon: Network, view: Nodes },
-  { id: 'agents', label: 'Agent 实例', title: 'Agent 实例', icon: Cpu, view: Agents },
-  { id: 'accounts', label: '账号与供应商', title: '账号与供应商', icon: UsersRound, view: Accounts },
-  { id: 'projects', label: '项目配置', title: '项目配置', icon: FolderKanban, view: Projects },
-  { id: 'usage', label: '用量与配额', title: '用量与配额', icon: ChartNoAxesCombined, view: Usage },
-  { id: 'analysis', label: '分析看板', title: '分析看板', icon: ChartColumn, view: Analysis },
-  { id: 'reader', label: '会话阅读器', title: '会话阅读器', icon: BookOpen, view: Reader },
-  { id: 'plugins', label: '插件管理', title: '插件管理', icon: Boxes, view: Plugins },
-  { id: 'audit', label: '操作记录', title: '操作记录', icon: History, view: AuditLog },
-  { id: 'settings', label: '本机设置', title: '本机设置', icon: Settings2, view: LocalSettings },
-]
-
-function pageFromHash() {
-  return pages.find((page) => location.hash === '#' + page.id) ?? pages[0]
-}
 
 function Login({ connect, expired }: { connect: (token: string) => void; expired: boolean }) {
   function submit(e: FormEvent<HTMLFormElement>) {
@@ -101,49 +67,6 @@ function Login({ connect, expired }: { connect: (token: string) => void; expired
         </button>
       </form>
     </main>
-  )
-}
-
-function Navigation({ current, close, logout }: { current: string; close: () => void; logout: () => void }) {
-  const {
-    snapshot: { node },
-    local,
-  } = useDashboard()
-  return (
-    <>
-      <a href="#overview" onClick={close}>
-        <Brand />
-      </a>
-      <nav aria-label="主导航">
-        {pages.map(({ id, label, icon: Icon }) => (
-          <div key={id}>
-            {(id === 'overview' || id === 'plugins') && (
-              <div className="nav-group">{id === 'overview' ? '工作区' : '系统'}</div>
-            )}
-            <a href={'#' + id} aria-current={id === current ? 'page' : undefined} onClick={close}>
-              <Icon size={18} />
-              {label}
-            </a>
-          </div>
-        ))}
-      </nav>
-      <div className="rail-foot">
-        <a href="#nodes" onClick={close}>
-          <span className="rail-status">
-            <Activity size={18} />
-          </span>
-          <span className="stack">
-            <strong>{node.name}</strong>
-            <small>
-              {node.id === local.id ? '本机' : '远程'} · {roleName(node.role)}模式
-            </small>
-          </span>
-        </a>
-        <button type="button" onClick={logout} title="断开连接" aria-label="断开连接">
-          <LogOut size={17} />
-        </button>
-      </div>
-    </>
   )
 }
 
@@ -261,7 +184,7 @@ function SwitchNode({ onClose }: { onClose: () => void }) {
   )
 }
 
-type Overlay = 'menu' | 'commands' | 'switch' | null
+type Overlay = 'organize' | 'menu' | 'commands' | 'switch' | null
 
 // A faulty third-party result must leave navigation and plugin controls usable.
 class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -288,12 +211,12 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
   } = useDashboard()
   const client = useQueryClient()
   const [refreshing, setRefreshing] = useState(false)
-  const [current, setCurrent] = useState(pageFromHash)
+  const nav = useNavigation()
+  const { current, missing } = nav
+  const title = missing ? '入口不可用' : current.title
   const [overlay, setOverlay] = useState<Overlay>(null)
-  const Page = current.view
   useEffect(() => {
     function change() {
-      setCurrent(pageFromHash())
       setOverlay(null)
     }
     function shortcut(event: KeyboardEvent) {
@@ -310,12 +233,12 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
     }
   }, [])
   useEffect(() => {
-    document.title = current.title + ' · Agentdrome'
-  }, [current])
+    document.title = title + ' · Agentdrome'
+  }, [title])
   function close() {
     setOverlay(null)
   }
-  const navigation = <Navigation current={current.id} close={close} logout={logout} />
+  const navigation = <Navigation nav={nav} close={close} organize={() => setOverlay('organize')} logout={logout} />
   return (
     <div className="shell">
       <aside className="rail">{navigation}</aside>
@@ -342,7 +265,7 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
         </header>
         <main className="content">
           <div className="page-title">
-            <h1>{current.title}</h1>
+            <h1>{title}</h1>
             <div className="flex items-center gap-3">
               <small>更新于 {time(updated / 1000, false)}</small>
               <button
@@ -362,14 +285,17 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
               </button>
             </div>
           </div>
-          <PageBoundary key={node.id + current.id}>
-            {current.id === 'overview' && <CollectionGuide />}
+          <PageBoundary key={missing ? 'missing' : current.id}>
+            {!missing && current.id === 'overview' && <CollectionGuide />}
             <Suspense fallback={<Pending />}>
-              <Page />
+              <Route page={current} missing={missing} />
             </Suspense>
           </PageBoundary>
         </main>
       </div>
+      {overlay === 'organize' && (
+        <NavigationEditor catalog={nav.menu} initial={nav.layout} close={close} save={nav.save} />
+      )}
       {overlay === 'commands' && <Commands onClose={close} />}
       {overlay === 'switch' && <SwitchNode onClose={close} />}
       {overlay === 'menu' && (
@@ -458,7 +384,7 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
         switchTo,
       }}
     >
-      <Shell logout={logout} updated={current.dataUpdatedAt} />
+      <Shell key={JSON.stringify([home.id, snapshot.node.id])} logout={logout} updated={current.dataUpdatedAt} />
       {request && (
         <Suspense fallback={<Pending />}>
           <ActionDialog request={request} onClose={() => setRequest(null)} />

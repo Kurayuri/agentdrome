@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest'
+import type { Capability, Plugin, Snapshot } from '../src/contracts'
+import { consoleDiscovery } from '../src/native/actions'
+import { catalog } from '../src/navigation/catalog'
+import { emptyLayout, layoutKey, move, parseLayout, remove, rename, reorder, sections, toggle } from '../src/navigation/layout'
+
+const cap: Capability = {
+  id: 'sample.info', title: '信息', description: '', version: 1, effect: 'read',
+  visibility: 'local', resource: '', input_schema: {}, output_schema: {}, presentation: '',
+}
+const entry = { version: 1, id: 'show', label: '简介', group: 'data', icon: 'chart', order: 9, capabilities: ['sample.info'] }
+function plugin(id = 'sample', navigation: unknown = [entry]): Plugin {
+  return {
+    enabled: true, status: 'ready', builtin: false,
+    manifest: { name: 'Test', protocol: 1, version: '1', description: '', id, apps: ['one', 'two'],
+      instances: ['default'], permissions: [], requires: [], capabilities: [cap], navigation },
+  }
+}
+const snap = (plugins: Plugin[], bindings: Snapshot['bindings'] = []): Snapshot => ({
+  node: { name: 'Test', id: 'local', role: 'standalone', online: true, last_seen: 123 },
+  nodes: [], plugins, bindings,
+})
+function menu(s: Snapshot, local = true) {
+  return catalog(s, consoleDiscovery(s, local).actions, local)
+}
+const routes = (s: Snapshot, local = true) => menu(s, local).pages.filter(p => p.contribution)
+const sample = snap([plugin()])
+
+describe('navigation recommendations', () => {
+  it('adopts a plugin recommendation without a host route change', () => {
+    const result = routes(sample)
+    expect(result.map(p => p.id)).toEqual(['p/sample/show'])
+    expect(result[0]).toMatchObject({ label: '简介', group: 'data', order: 9, icon: 'chart' })
+    expect(result[0].contribution?.actions.map(a => a.app)).toEqual(['one', 'two'])
+    expect(result[0].contribution?.native).toBeUndefined()
+    const data = sections(menu(sample), emptyLayout()).find(g => g.id === 'data')
+    expect(data?.pages.map(p => p.id)).toEqual(['p/sample/show', 'usage', 'analysis'])
+  })
+
+  it('honors grants, binding ownership, visibility, protocol, role and disabled entries', () => {
+    expect(routes(sample, false)).toHaveLength(0)
+    for (const p of [
+      { ...plugin(), enabled: false }, { ...plugin(), missing_grants: ['demo'] },
+      ...(['disabled', 'pending', 'failed'] as const).map(status => ({ ...plugin(), status })),
+    ]) expect(routes(snap([p]))).toHaveLength(0)
+    for (const capability of [
+      { ...cap, visibility: 'private' as const }, { ...cap, version: 2 },
+      { ...cap, input_schema: { 'x-host-roles': ['hub'] } },
+    ]) {
+      const p = plugin()
+      p.manifest.capabilities = [capability]
+      expect(routes(snap([p]))).toHaveLength(0)
+    }
+    const s = snap([plugin(), plugin('other')])
+    expect(routes(s)).toHaveLength(0)
+    s.bindings.push({ app: 'one', instance: '', plugin: 'other', capability: cap.id })
+    expect(routes(s).map(p => p.id)).toEqual(['p/other/show'])
+    expect(routes(s)[0].contribution?.actions).toHaveLength(1)
+  })
+
+  it('requires every action on one common target', () => {
+    const p = plugin('sample', [{ ...entry, capabilities: [cap.id, 'sample.more'] }])
+    const other = plugin('other', [])
+    for (const owner of [p, other]) owner.manifest.capabilities = [cap, { ...cap, id: 'sample.more' }]
+    const s = snap([p, other], [
+      { app: 'one', instance: '', plugin: 'sample', capability: cap.id },
+      { app: 'two', instance: '', plugin: 'sample', capability: 'sample.more' },
+    ])
+    expect(routes(s)).toEqual([])
+    s.bindings[1].app = 'one'
+    expect(routes(s)[0].contribution?.actions).toHaveLength(2)
+  })
+
+  it('rejects malformed or inactive destinations without losing public pages', () => {
+    for (const patch of [
+      { id: '#settings' }, { version: 2 }, { label: 'a\u202eb' }, { icon: 'https://example.invalid' },
+      { capabilities: [] }, { capabilities: [cap.id, cap.id] }, { order: -1 },
+      { view: 'nonexistent' }, { href: '#audit' }, { group_label: '\r' }, { group: 'p/demo' },
+    ]) {
+      const s = snap([plugin('sample', [{ ...entry, ...patch }])])
+      expect(routes(s)).toHaveLength(0)
+      expect(menu(s).pages.some(p => p.id === 'plugins')).toBe(true)
+    }
+    const s = snap([plugin('proxy', [{ ...entry, id: 'local', group: 'system' }])])
+    expect(routes(s)[0].group).toBe('extensions')
+    expect(routes(s)[0].contribution?.native).toBeUndefined()
+  })
+
+  it('does not merge arbitrary plugin groups or let them replace system links', () => {
+    const s = snap([plugin('local', [{ ...entry, id: 'settings', group: 'system', group_label: '服务' }])])
+    const result = menu(s)
+    expect(result.groups).toContainEqual({ id: 'p/local/system', label: '服务' })
+    expect(result.pages.filter(p => p.id.endsWith('settings'))).toHaveLength(2)
+  })
+})
+
+describe('per browser and per node navigation', () => {
+  it('persists moves, visibility and order through plugin disable and reinstall', () => {
+    const items = menu(sample)
+    const id = 'p/sample/show'
+    let layout = rename(emptyLayout(), 'u/new', '常用')
+    layout = move(layout, sections(items, layout), 'usage', 'u/new')
+    layout = move(layout, sections(items, layout), id, 'u/new', 'usage')
+    layout = reorder(layout, sections(items, layout), 'u/new', 'home')
+    layout = parseLayout(JSON.stringify(toggle(layout, id)))
+    expect(layout.hidden).toEqual([id])
+    expect(sections(menu(snap([])), layout)[0].pages.map(p => p.id)).toEqual(['usage'])
+    expect(sections(items, layout)[0].pages.map(p => p.id)).toEqual([id, 'usage'])
+    layout = remove(layout, 'u/new')
+    expect(sections(items, layout)).toEqual(sections(items, emptyLayout()))
+    expect(layoutKey('a', 'b')).not.toBe(layoutKey('b', 'a'))
+    expect(layoutKey('a', 'b')).not.toBe(layoutKey('a', 'c'))
+  })
+  it('never drops a public link moved to a missing plugin group', () => {
+    const items = menu(snap([plugin('sample', [{ ...entry, group_label: '示例' }])]))
+    const layout = move(emptyLayout(), sections(items, emptyLayout()), 'plugins', 'p/sample/data')
+    const current = sections(menu(snap([])), layout)
+    expect(current.find(g => g.id === 'system')?.pages.map(p => p.id)).toContain('plugins')
+  })
+  it('discards damaged storage, rejects fake routes and keeps the host catalog intact', () => {
+    for (const raw of ['null', '{', JSON.stringify({ ...emptyLayout(), version: 2 }),
+      JSON.stringify({ ...emptyLayout(), names: [{ id: 'u/test', label: '\t' }] }),
+      JSON.stringify({ ...emptyLayout(), hidden: ['settings', 'settings'] }),
+      JSON.stringify({ ...emptyLayout(), positions: [{ id: 'javascript:foo', group: 'data' }] })])
+      expect(parseLayout(raw)).toEqual(emptyLayout())
+    const forged = { ...emptyLayout(), positions: [{ id: 'fake', group: 'data' }] }
+    expect(sections(menu(sample), forged)).toEqual(sections(menu(sample), emptyLayout()))
+  })
+})

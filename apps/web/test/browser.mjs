@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyProjects } from './projects-browser.mjs'
+import { verifyNavigation } from './navigation-browser.mjs'
 import { verifyCollectorBinding, verifyExtraUsage, verifySingleUsage } from './extra-usage-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyNodeLedger, verifyProxy } from './proxy-browser.mjs'
@@ -263,10 +264,13 @@ async function verify() {
   await button('进入实例', fleetPeer).click()
   await button('切换节点，当前 ' + node.name).waitFor()
   await page.getByRole('heading', { name: 'Agent 实例' }).waitFor()
+  assert.equal(await page.getByRole('navigation').getByRole('link', { name: '本机代理' }).count(), 0)
   await button('切换节点，当前 ' + node.name).click()
   await modal.getByRole('button', { name: /Studio/ }).click()
   await button('切换节点，当前 ' + hub.name).waitFor()
   await nav('概览')
+  checkpoint('Reorganize navigation, reload browser preferences and open independent plugin pages')
+  await verifyNavigation({ page, nav, capture, modal, button })
   await fleetPeer.getByText('实时', { exact: true }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await verifyMobileTables()
