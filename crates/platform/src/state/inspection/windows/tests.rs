@@ -1,32 +1,14 @@
 //! Decode in-memory descriptors made from well-known trustees. Never create
 //! accounts or set permissions on files, processes or system objects.
 use super::*;
-use windows_sys::Win32::Security::{
-    Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-    WinLocalServiceSid,
-};
+use windows_sys::Win32::Security::{IsWellKnownSid, WinLocalServiceSid};
 
 fn inspect(text: &str) -> Inspection {
-    let sddl: Vec<_> = text.encode_utf16().chain([0]).collect();
-    let mut raw = null_mut();
-    // SAFETY: the string is terminated and the allocated descriptor is
-    // adopted by the same owner used for the GetSecurityInfo result.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut raw,
-            null_mut(),
-        )
-    };
-    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
-    assert!(!raw.is_null());
-    Descriptor(raw)
-        .inspect(|owner| {
-            // SAFETY: inspect validates owner before invoking this callback.
-            Some(unsafe { IsWellKnownSid(owner, WinLocalServiceSid) } != 0)
-        })
-        .unwrap()
+    classify(&Descriptor::from_sddl(text).unwrap(), |owner| {
+        // SAFETY: classify validates owner before invoking this callback.
+        Some(unsafe { IsWellKnownSid(owner, WinLocalServiceSid) } != 0)
+    })
+    .unwrap()
 }
 
 #[test]
