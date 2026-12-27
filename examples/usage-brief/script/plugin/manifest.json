@@ -1,0 +1,61 @@
+{
+  "id": "usage-brief-ts",
+  "name": "用量简报",
+  "version": "1.0.0",
+  "protocol": 1,
+  "requires": [
+    "telemetry.summary",
+    "telemetry.quota"
+  ],
+  "capabilities": [
+    {
+      "id": "brief.show",
+      "title": "查看已保存的用量与配额",
+      "effect": "read",
+      "inject": [
+        "telemetry.summary"
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "quota_percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "requests",
+          "quota_percent"
+        ]
+      }
+    },
+    {
+      "id": "brief.help",
+      "title": "了解简报数据来源",
+      "effect": "read",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    }
+  ]
+}

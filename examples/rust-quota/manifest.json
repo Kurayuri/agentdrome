@@ -1,0 +1,41 @@
+{
+  "id": "example-offline-quota",
+  "name": "离线额度试算",
+  "description": "只根据输入试算，用量不会记账。",
+  "version": "1.0.0",
+  "protocol": 1,
+  "apps": [],
+  "instances": [],
+  "permissions": [],
+  "requires": [],
+  "capabilities": [
+    {
+      "id": "quota.check",
+      "title": "试算本次用量是否在额度内",
+      "description": "available 是申请前的剩余额度，allowed 表示本次是否在额度内。",
+      "version": 1,
+      "effect": "read",
+      "visibility": "public",
+      "resource": "",
+      "presentation": "",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "used": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "requested": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "required": ["limit", "used", "requested"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "available": { "type": "integer", "minimum": 0 },
+          "allowed": { "type": "boolean" }
+        },
+        "required": ["available", "allowed"]
+      }
+    }
+  ]
+}

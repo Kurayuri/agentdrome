@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "usage-brief-rust"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[dependencies]
+agentdrome-plugin-sdk = { path = "../../crates/plugin-sdk" }
+anyhow = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true

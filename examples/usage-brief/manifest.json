@@ -1,0 +1,34 @@
+{
+  "id": "usage-brief-rust",
+  "name": "简报阅读器",
+  "description": "通过宿主读取用量简报，生成文字摘要。",
+  "version": "1.0.0",
+  "protocol": 1,
+  "apps": [],
+  "instances": [],
+  "permissions": [],
+  "requires": ["brief.show"],
+  "capabilities": [
+    {
+      "id": "brief.report",
+      "title": "阅读用量简报",
+      "description": "配额读数未知时仍显示已保存的请求数。",
+      "version": 1,
+      "effect": "read",
+      "visibility": "public",
+      "resource": "",
+      "presentation": "",
+      "inject": ["brief.show"],
+      "input_schema": { "type": "object", "additionalProperties": false },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "requests": { "type": "integer", "minimum": 0 },
+          "quota_percent": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+          "message": { "type": "string" }
+        },
+        "required": ["requests", "quota_percent", "message"]
+      }
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "extends": "../../cordis-minimal/tsconfig.json",
+  "files": ["index.mts"]
+}
