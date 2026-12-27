@@ -4,6 +4,7 @@ mod authority;
 mod collection;
 mod contract;
 mod delegation;
+mod instances;
 mod journal;
 mod login;
 mod pairing;
@@ -34,6 +35,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &delegation::Delegates,
         &pairing::Pairing,
         &login::Login,
+        &instances::Instances,
         &plugins::Plugins,
     ]
 }
@@ -66,6 +68,7 @@ pub struct Management {
     journal: Mutex<Journal>,
     pairing: pairing::State,
     login: login::Sessions,
+    instances: instances::Runtime,
     uploads: plugins::Uploads,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
@@ -80,6 +83,7 @@ impl Management {
             journal: Mutex::new(Journal::open(store)?),
             pairing: Default::default(),
             login: Default::default(),
+            instances: Default::default(),
             uploads: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),

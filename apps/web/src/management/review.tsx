@@ -35,6 +35,8 @@ const names: Record<string, string> = {
   sha256: 'SHA-256 摘要', scope: '作用范围', binding: '能力绑定', capability: '能力', allow: '允许',
   registry: '插件登记', requested: '申请', implementation: '实现', catalog: '目录', stages: '阶段',
   stage: '阶段', filters: '过滤器', generation: '代际', instance_id: '实例标识', global: '全局',
+  service: '服务', mode: '运行模式', workspace_id: '工作目录', workspace_name: '工作目录名称',
+  program: '程序', run_id: '进程标识', directory: '目录', pid: '进程号', exit_code: '退出码',
   warning: '提示', grants: '授权', added: '新增', removed: '移除', retained: '保留',
 }
 

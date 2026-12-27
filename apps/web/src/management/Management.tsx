@@ -21,10 +21,12 @@ const History = lazy(() => import('./History').then(({ History }) => ({ default:
 const Pairing = lazy(() => import('./pairing/Pairing').then(({ Pairing }) => ({ default: Pairing })))
 const Login = lazy(() => import('./login/Login').then(({ Login }) => ({ default: Login })))
 const Plugins = lazy(() => import('./plugins/Plugins').then(({ Plugins }) => ({ default: Plugins })))
+const Instances = lazy(() => import('./instances/Instances').then(({ Instances }) => ({ default: Instances })))
 const panels = {
   collection: ['采集计划', Collection],
   pairing: ['配对与委托', Pairing],
   login: ['官方登录', Login],
+  instances: ['受管实例', Instances],
   plugins: ['插件与套件', Plugins],
   history: ['操作记录', History],
 } as const
@@ -68,6 +70,7 @@ export function Console({ close, initialPanel = 'collection' }: { close: () => v
     retry: false, staleTime: 0, refetchOnWindowFocus: false, refetchInterval: 30_000,
   })
   const actions = discovery.data?.actions ?? none
+  const scopes = discovery.data?.delegation?.scopes
   const allowed = useCallback((id: string) => actions.some(a => a.id === id && a.allowed), [actions])
   const refresh = useCallback(() => {
     update(old => old + 1)
@@ -105,8 +108,8 @@ export function Console({ close, initialPanel = 'collection' }: { close: () => v
     }
   }, [actions, node.id, request])
   const context = useMemo<Control>(() => ({
-    node, local, actions, epoch, allowed, request, query, preview, refresh,
-  }), [node, local, actions, epoch, allowed, request, query, preview, refresh])
+    node, local, actions, scopes, epoch, allowed, request, query, preview, refresh,
+  }), [node, local, actions, scopes, epoch, allowed, request, query, preview, refresh])
   const View = panels[panel][1]
   return (
     <ControlContext.Provider value={context}>

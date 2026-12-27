@@ -30,6 +30,7 @@ export interface Control {
   node: Host
   local: Host
   actions: Action[]
+  scopes?: string[]
   epoch: number
   allowed(id: string): boolean
   request<T>(command: Fields, signal?: AbortSignal): Promise<T>

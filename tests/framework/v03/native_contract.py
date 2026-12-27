@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import selectors
+import re
 import shutil
 import subprocess
 import tempfile
@@ -15,9 +16,18 @@ import time
 from pathlib import Path
 
 
-def server(program, root, env):
+def server(program, root, env, instances=False):
     arguments = [program, 'app-server', '--listen', 'stdio://',
                  '-c', 'cli_auth_credentials_store="file"']
+    if instances:
+        launch = Path(__file__).resolve().parents[3] / 'apps/agentdrome/src/management/instances/launch.rs'
+        disabled = launch.read_text().split('const DISABLED: &[&str] = &[', 1)[1].split('];', 1)[0]
+        flags = re.findall(r'"([a-z_]+)"', disabled)
+        assert {'shell_tool', 'unified_exec', 'hooks'} <= set(flags)
+        arguments.extend(['-c', 'approval_policy="never"', '-c', 'sandbox_mode="read-only"',
+                          '-c', 'web_search="disabled"'])
+        for flag in flags:
+            arguments.extend(['--disable', flag])
     process = subprocess.Popen(arguments, cwd=root, env=env, bufsize=0,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL)
@@ -60,6 +70,14 @@ def server(program, root, env):
             account = message('account/read', {'refreshToken': False}, identifier)
             assert account.get('account', False) is None
         assert not (root / 'auth.json').exists()
+        if instances:
+            config = message('config/read', {'cwd': str(root)}, 5)['config']
+            for key, value in [('approval_policy', 'never'), ('sandbox_mode', 'read-only'),
+                               ('web_search', 'disabled'), ('mcp_servers', {})]:
+                assert config.get(key) == value, 'Unexpected policy for ' + key
+            assert config.get('hooks') is None and config.get('notify') is None
+            assert all(config['features'].get(flag) is False for flag in flags)
+            print('Isolated instance policy, tool flags and stdio configuration passed')
     finally:
         selector.close()
         process.stdin.close()
@@ -71,7 +89,7 @@ def server(program, root, env):
         process.stdout.close()
 
 
-def check(root, program, agy):
+def check(root, program, agy, instances):
     home = root / 'home'
     home.mkdir(mode=0o700)
     (root / 'tmp').mkdir(mode=0o700)
@@ -99,7 +117,7 @@ def check(root, program, agy):
     assert {'workspaceRouting', 'userId', 'account', 'requiresOpenaiAuth'} <= set(readback['properties'])
     assert 'chatgptAccountId' in json.dumps(readback)
     assert 'loginId' in schema('v2/CancelLoginAccountParams')['properties']
-    server(program, home, env)
+    server(program, home, env, instances)
     print(cli(program, '--version').strip(), 'schema, isolated profile and signed-out readback passed')
     if agy:
         commands = cli(agy, 'help').split('Available subcommands:')[-1]
@@ -109,10 +127,11 @@ def check(root, program, agy):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--instances', action='store_true')
     parser.add_argument('--codex', type=Path, default=shutil.which('codex'))
     parser.add_argument('--agy', type=Path, default=shutil.which('agy'))
     args = parser.parse_args()
     if not args.codex:
         parser.error('Use --codex to select an installed client.')
     with tempfile.TemporaryDirectory(prefix='ad-v03-contract-') as directory:
-        check(Path(directory), args.codex.absolute(), args.agy.absolute() if args.agy else None)
+        check(Path(directory), args.codex.absolute(), args.agy.absolute() if args.agy else None, args.instances)
