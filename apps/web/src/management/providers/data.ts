@@ -84,3 +84,20 @@ export function validAddress(value: string) {
     return false
   }
 }
+
+interface Preset { name: string; protocol: string; app: App; base_url: string }
+export function usePresets(app: App) {
+  return useRead<{ presets: Preset[] }>('exchange.presets', { app }, result =>
+    Array.isArray(result?.presets) && result.presets.every(p => p?.app === app && typeof p.name === 'string' &&
+      (p.protocol === 'native' ? p.base_url === '' : protocols(app).includes(p.protocol) && validAddress(p.base_url))))
+}
+
+export interface Models {
+  models: { model_id: string; source: string; checked_at?: number; alias?: string }[]
+  has_more: boolean
+}
+export function useModels(provider: Provider) {
+  return useRead<Models>('providers.models', target(provider), data => Array.isArray(data?.models) &&
+    data.models.every(m => typeof m.model_id === 'string' && typeof m.source === 'string' &&
+      (m.alias === undefined || typeof m.alias === 'string')))
+}

@@ -107,6 +107,19 @@ async fn request(
     selection: &Selection,
     generation: u64,
 ) -> Outcome<(Write<'static>, NamedTempFile)> {
+    target::require(ctx, generation, "accounts", "account.list", Effect::Read).await?;
+    target::require(ctx, generation, "accounts", "account.import", Effect::Write).await?;
+    if matches!(selection.source, Source::CcSwitch) {
+        target::require(ctx, generation, "providers", "provider.list", Effect::Read).await?;
+        target::require(
+            ctx,
+            generation,
+            "providers",
+            "catalog.import",
+            Effect::Write,
+        )
+        .await?;
+    }
     let file = ctx
         .app
         .management
@@ -133,7 +146,7 @@ async fn request(
 }
 
 fn summary(draft: &Value) -> Value {
-    fields(
+    let mut report = fields(
         draft,
         &[
             "matched",
@@ -144,12 +157,16 @@ fn summary(draft: &Value) -> Value {
             "resume_placeholders",
             "verified",
             "snapshot_revision",
-            "target_revision",
-            "before",
-            "expected_after",
-            "after",
         ],
-    )
+    );
+    // The v1 retired identifiers and their digest cover *all* applications.
+    // Keep them only in the private guard, not in the review or the receipt.
+    for key in ["before", "expected_after", "after"] {
+        if let Some(counts) = draft.get(key) {
+            report[key] = fields(counts, &["accounts", "providers"]);
+        }
+    }
+    report
 }
 
 pub(super) async fn preview(ctx: &Context<'_>, input: Value, generation: u64) -> Outcome<Plan> {
@@ -215,7 +232,11 @@ pub(super) async fn apply(
         "catalog.import" => {
             let selected: Selection = decode(input)?;
             let (write, _tmp) = request(ctx, &selected, generation).await?;
-            let result = write.apply(ctx, &plan.guard).await?;
+            let result = write
+                .apply_checked(ctx, &plan.guard, || {
+                    slots.snapshot(ctx, selected.id, &selected.sha256).map(drop)
+                })
+                .await?;
             if result["status"] != "applied"
                 || result["snapshot_revision"] != plan.guard["snapshot_revision"]
                 || result["after"] != plan.guard["expected_after"]
@@ -223,9 +244,8 @@ pub(super) async fn apply(
             {
                 return Err(uncertain());
             }
-            slots
-                .discard(ctx, selected.id, true)
-                .map_err(|_| uncertain())?;
+            // Natural expiry can remove the slot after the verified import.
+            let _ = slots.discard(ctx, selected.id, true);
             Ok(summary(&result))
         }
         _ => Err(invalid()),
@@ -235,6 +255,18 @@ pub(super) async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_summary_excludes_unscoped_retirements_and_revisions() {
+        let counts =
+            json!({"accounts":1,"providers":2,"retired_accounts":42,"retired_providers":55});
+        let draft = json!({"target_revision":"global","before":counts,"after":counts,"expected_after":counts});
+        let summary = summary(&draft);
+        assert!(summary.get("target_revision").is_none());
+        for key in ["before", "expected_after", "after"] {
+            assert_eq!(summary[key], json!({"accounts":1,"providers":2}));
+        }
+    }
 
     #[test]
     fn data_slots_are_digest_bound_and_never_supply_an_executable() {

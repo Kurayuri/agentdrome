@@ -2,6 +2,7 @@
 //! receives an implementation, protocol method, executable or file name.
 mod accounts;
 mod assignments;
+mod exchange;
 mod imports;
 mod native;
 mod projects;
@@ -33,6 +34,7 @@ static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| {
     [
         accounts::actions(),
         assignments::actions(),
+        exchange::actions(),
         imports::actions(),
         native::actions(),
         projects::actions(),
@@ -96,6 +98,7 @@ impl Module for Catalog {
         match ctx.action.id.split('.').next() {
             Some("accounts") => accounts::query(ctx, input, generation).await,
             Some("assignments") => assignments::query(ctx, input, generation).await,
+            Some("exchange") => exchange::query(ctx, input, generation).await,
             Some("projects") => projects::query(ctx, input, generation).await,
             Some("native") => native::query(ctx, input, generation).await,
             Some("catalog") => imports::query(ctx, input),
@@ -110,6 +113,7 @@ impl Module for Catalog {
         match ctx.action.id.split('.').next() {
             Some("accounts") => accounts::preview(ctx, input, generation).await,
             Some("assignments") => assignments::preview(ctx, input, generation).await,
+            Some("exchange") => exchange::preview(ctx, input, generation).await,
             Some("projects") => projects::preview(ctx, input, generation).await,
             Some("native") => native::preview(ctx, input, generation).await,
             Some("catalog") => imports::preview(ctx, input, generation).await,
@@ -124,6 +128,7 @@ impl Module for Catalog {
         match ctx.action.id.split('.').next() {
             Some("accounts") => accounts::apply(ctx, input, generation, plan).await,
             Some("assignments") => assignments::apply(ctx, input, generation, plan).await,
+            Some("exchange") => exchange::apply(ctx, input, generation, plan).await,
             Some("projects") => projects::apply(ctx, input, generation, plan).await,
             Some("native") => native::apply(ctx, input, generation, plan).await,
             Some("catalog") => imports::apply(ctx, input, generation, plan).await,

@@ -34,17 +34,24 @@ else:
   turn: `
 if provider == 'agentdrome_proxy':
     body = json.dumps(dict(model=model,input=text)).encode()
-    req = urllib.request.Request(target+'/responses',data=body,headers={
-        'Content-Type':'application/json','Authorization':'Bearer '+key})
-    try:
-        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with client.open(req,timeout=6) as reply:
-            assert reply.status == 200 and json.load(reply)['model'] == model
-            answer = '模拟上游已完成'
-    except urllib.error.HTTPError as failure:
-        answer = '代理返回 ' + str(failure.code)
-    except OSError:
-        answer = '代理连接已关闭'
+    def request_once(_):
+        req = urllib.request.Request(target+'/responses',data=body,headers={
+            'Content-Type':'application/json','Authorization':'Bearer '+key})
+        try:
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with client.open(req,timeout=6) as reply:
+                assert reply.status == 200 and json.load(reply)['model'] == model
+                return '模拟上游已完成'
+        except urllib.error.HTTPError as failure:
+            return '代理返回 ' + str(failure.code)
+        except OSError:
+            return '代理连接已关闭'
+    if text == 'W16 申请两个并发位置':
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            answer = ' / '.join(workers.map(request_once, range(2)))
+    else:
+        answer = request_once(0)
 `,
 })
 
@@ -52,12 +59,15 @@ export async function upstream() {
   const credential = 'mock-key-' + randomUUID()
   const calls = []
   let drop = false
+  let dropOnce = false
+  let paused
   const server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
     const authorized = req.headers.authorization === 'Bearer ' + credential
-    calls.push({ method: req.method, path: req.url, model: body.model, authorized })
+    calls.push({ method: req.method, path: req.url, model: body.model, authorized,
+      ...(typeof body.store === 'boolean' && { store: body.store }) })
     res.setHeader('Content-Type', 'application/json')
     if (!authorized) {
       res.writeHead(403)
@@ -70,7 +80,11 @@ export async function upstream() {
       res.writeHead(404)
       return res.end('{}')
     }
-    if (drop) return req.socket.destroy()
+    if (drop || dropOnce) {
+      dropOnce = false
+      return req.socket.destroy()
+    }
+    if (paused) await paused
     res.end(JSON.stringify({ id: 'resp_synthetic', status: 'completed', model: body.model,
       usage: { input_tokens: 12, output_tokens: 3 } }))
   })
@@ -78,7 +92,12 @@ export async function upstream() {
   await once(server, 'listening')
   return {
     endpoint: 'http://127.0.0.1:' + server.address().port + '/v1',
-    credential, calls, dropReplies: () => { drop = true },
+    credential, calls, dropReplies: () => { drop = true }, dropNextReply: () => { dropOnce = true },
+    holdResponses() {
+      let release
+      paused = new Promise(resolve => { release = resolve })
+      return () => { paused = undefined; release() }
+    },
     close: async () => {
       const closed = once(server, 'close')
       server.close()

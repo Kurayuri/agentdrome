@@ -191,6 +191,53 @@ pub(super) async fn read(ctx: &Context<'_>, input: Value, version: u64) -> Outco
             empty(&input)?;
             callers(ctx, version).await
         }
+        "providers.audit" => {
+            let selected: Caller = decode(input)?;
+            if !valid_id(&selected.caller) || selected.revision == 0 {
+                return Err(invalid());
+            }
+            let directory = callers(ctx, version).await?;
+            if !rows(&directory, "callers")?
+                .iter()
+                .any(|row| row["caller"] == selected.caller && row["revision"] == selected.revision)
+            {
+                return Err(changed());
+            }
+            let result = query(
+                ctx,
+                "callers",
+                "caller.audit",
+                json!({"caller":selected.caller,"limit":25}),
+                version,
+            )
+            .await?;
+            if result["app"] != ctx.scope.app
+                || result["caller"] != selected.caller
+                || rows(&result, "entries")?.len() > 25
+            {
+                return Err(changed());
+            }
+            let entries: Vec<_> = rows(&result, "entries")?
+                .iter()
+                .map(|row| {
+                    fields(
+                        row,
+                        &[
+                            "attempt",
+                            "at",
+                            "revision",
+                            "provider_id",
+                            "provider_revision",
+                            "model",
+                            "policy",
+                            "reason",
+                            "outcome",
+                        ],
+                    )
+                })
+                .collect();
+            Ok(json!({"entries":entries}))
+        }
         "providers.compare" => compare(ctx, input, version).await,
         "providers.history" => {
             let Page { offset } = decode(input)?;

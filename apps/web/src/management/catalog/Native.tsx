@@ -115,35 +115,35 @@ function Process({ app, instance }: { app: App; instance: string }) {
   if (result?.failed) return <Notice>无法核实原生进程。请确认目标平台和适配器支持此实例。</Notice>
   if (!item) return <Pending />
   const running = item.status === 'running' || item.status === 'unhealthy' && !!item.pid
-  return <>
-    <article className="panel grid gap-3 p-4" aria-label="原生进程">
-      <strong>{states[item.status]} · 版本 {version(item.version)}</strong>
-      {item.pid && <small>PID {item.pid} · 启动时钟 {item.start_ticks}</small>}
-      <p>这里操作用户的原生客户端。启动将沿用它的登录与配置，停止或重启可能中断其他窗口的任务。</p>
-      <div className="flex flex-wrap gap-2">
-        <button className="btn" disabled={!allowed('native.start', instance) || item.status !== 'stopped'}
-          onClick={() => void preview('native.start', { app, instance })}>预演启动</button>
-        <button className="btn" disabled={!allowed('native.restart', instance) || !running}
-          onClick={() => void preview('native.restart', { app, instance })}>预演重启</button>
-        <button className="btn" disabled={!allowed('native.stop', instance) || !running}
-          onClick={() => void preview('native.stop', { app, instance })}>预演停止</button>
-      </div>
-    </article>
-    {instance === 'default' && allowed('native.diagnostics') && <Diagnostics app={app} />}
-    {instance === 'default' && app === 'agy' && allowed('native.hub_verify') && <Versions />}
-  </>
+  return <article className="panel grid gap-3 p-4" aria-label="原生进程">
+    <strong>{states[item.status]} · 版本 {version(item.version)}</strong>
+    {item.pid && <small>PID {item.pid} · 启动时钟 {item.start_ticks}</small>}
+    <p>这里操作用户的原生客户端。启动将沿用它的登录与配置，停止或重启可能中断其他窗口的任务。</p>
+    <div className="flex flex-wrap gap-2">
+      <button className="btn" disabled={!allowed('native.start', instance) || item.status !== 'stopped'}
+        onClick={() => void preview('native.start', { app, instance })}>预演启动</button>
+      <button className="btn" disabled={!allowed('native.restart', instance) || !running}
+        onClick={() => void preview('native.restart', { app, instance })}>预演重启</button>
+      <button className="btn" disabled={!allowed('native.stop', instance) || !running}
+        onClick={() => void preview('native.stop', { app, instance })}>预演停止</button>
+    </div>
+  </article>
 }
 
 export function Native() {
   const [app, choose] = useState<App>('codex')
   const [instance, select] = useState('default')
-  const { node } = useAccess(app)
+  const { node, allowed } = useAccess(app)
   return <section className="grid min-w-0 gap-4" aria-label="原生客户端">
     <Target app={app} choose={choose} />
     <label className="field">原生目标<select value={instance} onChange={e => select(e.target.value)}>
       <option value="default">{app === 'agy' ? '默认 SSH Hub' : '默认 Codex daemon'}</option>
       <option value="desktop">桌面客户端</option>
     </select></label>
-    <Gate><Process key={[node.id, app, instance].join(':')} app={app} instance={instance} /></Gate>
+    <Gate key={[node.id, app, instance].join(':')}>
+      <Process app={app} instance={instance} />
+      {instance === 'default' && allowed('native.diagnostics') && <Diagnostics app={app} />}
+      {instance === 'default' && app === 'agy' && allowed('native.hub_verify') && <Versions />}
+    </Gate>
   </section>
 }

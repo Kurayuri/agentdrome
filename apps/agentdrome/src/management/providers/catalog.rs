@@ -122,7 +122,12 @@ pub(super) async fn read(ctx: &Context<'_>, input: Value, generation: u64) -> Ou
                     m["provider_id"] == json!(target.id)
                         && m["provider_revision"] == target.revision
                 })
-                .map(|m| fields(m, &["model_id", "source", "checked_at", "configured"]))
+                .map(|m| {
+                    fields(
+                        m,
+                        &["model_id", "source", "checked_at", "configured", "alias"],
+                    )
+                })
                 .collect();
             Ok(json!({"models":models,"has_more":result["has_more"]}))
         }

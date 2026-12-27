@@ -8,8 +8,10 @@ import { useAccess, useDirectory, type App } from './data'
 import { Catalog } from './Catalog'
 import { Routing } from './Routing'
 import { Attempts } from './Attempts'
+import { Exchange } from './Exchange'
+import { Selection } from './Selection'
 
-const tabs = { catalog: '供应商目录', route: '路由与启动', history: '请求路径' }
+const tabs = { catalog: '供应商目录', route: '路由与启动', history: '请求路径', exchange: '公开配置', selection: '原生默认' }
 type Tab = keyof typeof tabs
 
 function Workspace({ app }: { app: App }) {
@@ -44,7 +46,9 @@ function Workspace({ app }: { app: App }) {
           !directory.data ? <Pending /> :
             tab === 'catalog' ? <Catalog app={app} data={directory.data} note={note} choose={id => open('route', id)} /> :
               tab === 'route' ? <Routing app={app} data={directory.data} preferred={preferred} note={note} /> :
-                <Attempts app={app} data={directory.data} />}
+              tab === 'exchange' ? <Exchange app={app} data={directory.data} note={note} /> :
+              tab === 'selection' ? <Selection app={app} data={directory.data} note={note} /> :
+              <Attempts app={app} data={directory.data} />}
       </div>
     </Panel>
   )
@@ -62,7 +66,7 @@ export function Providers() {
             <option value="agy">Antigravity</option>
           </select>
         </label>
-        <small>仅使用目标节点本机 API 账号。查看目录和路由不会访问供应商。</small>
+        <small>按次代理仅使用目标节点本机 API 账号。查看目录和路由不会访问供应商。</small>
       </div>
       <Workspace key={node.id + ':' + app} app={app} />
     </div>

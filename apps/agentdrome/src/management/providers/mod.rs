@@ -36,6 +36,7 @@ static ACTIONS: &[Action] = &[
     read("providers.status", "查看代理路由"),
     read("providers.history", "查看代理尝试记录"),
     read("providers.callers", "查看代理调用方与限额"),
+    read("providers.audit", "查看调用方尝试与准入结果"),
     read("providers.compare", "离线比较路由策略"),
     manage(
         "providers.credential",

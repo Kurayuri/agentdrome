@@ -26,7 +26,7 @@ function Limits({ app, route, callers }: { app: App; route: Route; callers: Call
         <strong>代理调用限额</strong>
         {allowed('providers.caller') && <button className="btn small" onClick={() => select(null)}>新增调用方</button>}
       </div>
-      {callers.map(c => <div className="flex flex-wrap items-center justify-between gap-2" key={c.caller}>
+      {callers.map(c => <div role="group" aria-label={c.caller} className="flex flex-wrap items-center justify-between gap-2" key={c.caller}>
         <div className="stack">
           <strong>{c.caller} · 修订 {c.revision} · {!c.enabled ? '已撤销' : fits(c, route) ? '可用' : '当前不可用'}</strong>
           <small>并发 {number(c.active)} / {number(c.concurrency)} · 今日已尝试 {number(c.used)} / {number(c.daily_budget)}

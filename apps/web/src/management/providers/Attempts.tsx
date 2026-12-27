@@ -1,9 +1,10 @@
 import { useState } from 'react'
+import { Audit, type Entry } from '../../callers/Audit'
 import { policyName, reasonName } from '../../proxy/routes'
 import { stageTitle, type Stage } from '../../proxy/filterPlan'
 import { Empty, Notice, Pending, Table, time } from '../../ui'
 import { managementError } from '../review'
-import { useRead, uuid, type App, type Directory } from './data'
+import { useCallers, useRead, uuid, type App, type Directory } from './data'
 
 const outcomes = {
   pending: '进行中', unsubmitted: '确认未提交', rejected: '明确拒绝', success: '成功', failed: '失败',
@@ -23,6 +24,34 @@ interface Attempt {
 }
 interface Page { items: Attempt[]; has_more: boolean }
 
+function History({ app, caller, revision }: { app: App; caller: string; revision: number }) {
+  const history = useRead<{ entries: Entry[] }>('providers.audit', { app, caller, revision }, result =>
+    Array.isArray(result?.entries) && result.entries.length <= 25 && result.entries.every(item =>
+      uuid.test(item?.attempt) && uuid.test(item.provider_id) &&
+      [item.at, item.revision, item.provider_revision].every(Number.isSafeInteger) &&
+      [item.model, item.policy, item.reason, item.outcome].every(value => typeof value === 'string')))
+  return <Audit caller={caller} history={history} />
+}
+
+function Admission({ app }: { app: App }) {
+  const list = useCallers(app)
+  const [id, select] = useState('')
+  if (list.error) return <Notice>{managementError(list.error)}</Notice>
+  if (!list.data?.callers.length) return null
+  const item = list.data.callers.find(row => row.caller === id)
+  return <div className="grid min-w-0 gap-3">
+    <label className="field">查看调用方准入记录
+      <select value={item?.caller ?? ''} onChange={event => select(event.target.value)}>
+        <option value="">选择调用方</option>
+        {list.data.callers.map(row => <option key={row.caller} value={row.caller}>
+          {row.caller} · 修订 {row.revision}{row.enabled ? '' : ' · 已撤销'}
+        </option>)}
+      </select>
+    </label>
+    {item && <History app={app} caller={item.caller} revision={item.revision} />}
+  </div>
+}
+
 export function Attempts({ app, data }: { app: App; data: Directory }) {
   const [offset, page] = useState(0)
   const query = useRead<Page>('providers.history', { app, offset }, value => Array.isArray(value?.items) &&
@@ -33,6 +62,7 @@ export function Attempts({ app, data }: { app: App; data: Directory }) {
   if (query.error) return <Notice>{managementError(query.error)}</Notice>
   if (!query.data) return <Pending />
   return <>
+    <Admission app={app} />
     <div className="flex flex-wrap items-center justify-between gap-2">
       <small>目标代理全部尝试 · 读取于 {time(query.dataUpdatedAt / 1000)} · 仅含路由和结果，未保存正文。</small>
       <button className="btn small" disabled={query.isFetching} onClick={() => void query.refetch()}>刷新请求路径</button>

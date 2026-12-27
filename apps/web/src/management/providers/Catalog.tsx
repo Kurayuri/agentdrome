@@ -6,7 +6,7 @@ import { Empty, Notice, Pending, time, translate } from '../../ui'
 import { useControl } from '../control'
 import { managementError } from '../review'
 import {
-  checkedProvider, protocols, target, useAccess, useRead, validAddress, validModel,
+  checkedProvider, protocols, target, useAccess, useModels, usePresets, useRead, validAddress, validModel,
   type Account, type App, type Directory, type SaveNotice,
 } from './data'
 
@@ -44,6 +44,7 @@ function Endpoint({ app, protocol, endpoint, locked, onProtocol, onEndpoint }: {
 function Credential({ app, account, close }: { app: App; account?: Account; close(): void }) {
   const identity = useIdentity()
   const { node, local, preview } = useControl()
+  const presets = usePresets(app)
   const [name, setName] = useState(account?.name ?? '')
   const [protocol, setProtocol] = useState(account?.protocol ?? protocols(app)[0])
   const [endpoint, setEndpoint] = useState(account?.base_url ?? '')
@@ -68,6 +69,11 @@ function Credential({ app, account, close }: { app: App; account?: Account; clos
     <form aria-label="登记目标 API 账号" autoComplete="off"
       className="grid min-w-0 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2" onSubmit={submit}>
       <strong className="sm:col-span-2">{account ? '重新提供' : '登记'} API 密钥 · {node.name}</strong>
+      {!account && <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+        {presets.data?.presets.filter(p => p.protocol !== 'native').map(p => <button type="button" key={p.protocol}
+          className="btn small" onClick={() => { setProtocol(p.protocol); setEndpoint(p.base_url) }}>套用 {p.name}</button>)}
+        <small>模板仅填入协议与地址，不连接服务。</small>
+      </div>}
       <label className="field min-w-0">API 账号名称
         <input required maxLength={128} value={name} onChange={e => setName(e.target.value)} />
       </label>
@@ -97,11 +103,8 @@ function Credential({ app, account, close }: { app: App; account?: Account; clos
   )
 }
 
-type Models = { models: { model_id: string; source: string; checked_at?: number }[]; has_more: boolean }
-
 function ModelChoices({ provider, select }: { provider: Provider; select(id: string): void }) {
-  const list = useRead<Models>('providers.models', target(provider), data => Array.isArray(data?.models) &&
-    data.models.every(m => typeof m.model_id === 'string' && typeof m.source === 'string'))
+  const list = useModels(provider)
   if (list.error) return <small>暂时无法读取模型目录，可手动填写模型。</small>
   if (!list.data) return <Pending />
   return (
@@ -109,7 +112,7 @@ function ModelChoices({ provider, select }: { provider: Provider; select(id: str
       <select defaultValue="" onChange={e => { if (e.target.value) select(e.target.value) }}>
         <option value="">手动填写</option>
         {list.data.models.map(item => <option key={item.model_id} value={item.model_id}>
-          {item.model_id} · {item.source === 'discovered' ? '发现于 ' + time(item.checked_at) : '当前配置'}
+          {item.alias && item.alias + ' · '}{item.model_id} · {item.source === 'discovered' ? '发现于 ' + time(item.checked_at) : '当前配置'}
         </option>)}
       </select>
       {list.data.has_more && <small>显示前 500 项，其他模型可手动填写。</small>}
