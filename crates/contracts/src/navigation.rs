@@ -12,7 +12,8 @@ pub struct NavigationEntry {
     pub id: String,
     pub label: String,
     pub group: String,
-    /// When provided, request a group scoped to this plugin.
+    /// Repeat the same label on every entry in a plugin-scoped group. Each
+    /// entry must stand alone after the host removes local-only capabilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_label: Option<String>,
     pub icon: String,

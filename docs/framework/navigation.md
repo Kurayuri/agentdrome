@@ -35,6 +35,7 @@
 
 - 路由按 `#p/插件ID/入口ID` 隔离。条目 ID 在同一插件内唯一。ID、分组标识和图标名均使用协议标识符格式。展示名称最多 32 个字符。
 - `group` 可选 `devices`、`identity`、`gateway`、`data`、`workspace`、`automation` 或 `extensions`。总览和系统保留给宿主，其他无法识别的位置归入扩展。提供 `group_label` 可创建仅此插件推荐的新组，同名不会替换宿主或其他插件的组。
+- 自建组内的每个入口都要填写相同的 `group` 和 `group_label`。同一插件中，同一个分组 ID 不能混用有名称和无名称的声明，也不能指向两个名称。这样即使某个入口仅限本机，远端看到的其他入口仍然有正确的分组。
 - `icon` 支持 `network`、`cpu`、`users`、`key`、`route`、`boxes`、`chart`、`usage`、`clock`、`book`、`folder`、`history`、`settings`、`overview`。未知名称使用拼图图标。不能传入地址或图像代码。
 - `order` 为 0 到 65535，值越小越靠前。同序时按入口标识排序。
 - `capabilities` 指向自身提供的 1 至 16 项不同能力。多项能力必须在同一应用、同一实例同时被选中。插件不能引用私有能力或其他插件的能力为自己创建入口。本机专属入口不通过节点公开快照发布。
