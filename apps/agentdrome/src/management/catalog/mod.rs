@@ -2,6 +2,7 @@
 //! receives an implementation, protocol method, executable or file name.
 mod accounts;
 mod assignments;
+mod demo;
 mod exchange;
 mod imports;
 mod native;
@@ -34,6 +35,7 @@ static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| {
     [
         accounts::actions(),
         assignments::actions(),
+        demo::actions(),
         exchange::actions(),
         imports::actions(),
         native::actions(),
@@ -46,7 +48,12 @@ static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| {
 
 fn scope(ctx: &Context<'_>, mut input: Value) -> Outcome<Value> {
     let native = ctx.action.id.starts_with("native.");
-    if !matches!(ctx.scope.app.as_str(), "codex" | "agy")
+    let application = if ctx.action.id.starts_with("demo.") {
+        ctx.scope.app == demo::APP
+    } else {
+        matches!(ctx.scope.app.as_str(), "codex" | "agy")
+    };
+    if !application
         || !(ctx.scope.instance == "default" || native && ctx.scope.instance == "desktop")
     {
         return Err(invalid());
@@ -98,6 +105,7 @@ impl Module for Catalog {
         match ctx.action.id.split('.').next() {
             Some("accounts") => accounts::query(ctx, input, generation).await,
             Some("assignments") => assignments::query(ctx, input, generation).await,
+            Some("demo") => demo::query(ctx, input, generation).await,
             Some("exchange") => exchange::query(ctx, input, generation).await,
             Some("projects") => projects::query(ctx, input, generation).await,
             Some("native") => native::query(ctx, input, generation).await,
@@ -113,6 +121,7 @@ impl Module for Catalog {
         match ctx.action.id.split('.').next() {
             Some("accounts") => accounts::preview(ctx, input, generation).await,
             Some("assignments") => assignments::preview(ctx, input, generation).await,
+            Some("demo") => demo::preview(ctx, input, generation).await,
             Some("exchange") => exchange::preview(ctx, input, generation).await,
             Some("projects") => projects::preview(ctx, input, generation).await,
             Some("native") => native::preview(ctx, input, generation).await,
@@ -128,6 +137,7 @@ impl Module for Catalog {
         match ctx.action.id.split('.').next() {
             Some("accounts") => accounts::apply(ctx, input, generation, plan).await,
             Some("assignments") => assignments::apply(ctx, input, generation, plan).await,
+            Some("demo") => demo::apply(ctx, input, generation, plan).await,
             Some("exchange") => exchange::apply(ctx, input, generation, plan).await,
             Some("projects") => projects::apply(ctx, input, generation, plan).await,
             Some("native") => native::apply(ctx, input, generation, plan).await,

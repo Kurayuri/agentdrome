@@ -3,7 +3,18 @@
 //! fixed manifest policy and rechecks its management session on each use.
 //! This never adds a grant or makes a host-only endpoint callable.
 use super::{Core, Effect, Invoke, Outcome, Phase, Value, changed};
-use agentdrome_contracts::{PluginInfo, Visibility};
+use agentdrome_contracts::{Manifest, PluginInfo, Visibility, valid_id};
+
+// An empty application is valid only for an application-independent handler.
+// Never infer an application from a singleton or wildcard registration.
+fn explicit_target(req: &Invoke, manifest: &Manifest) -> bool {
+    req.instance == "default"
+        && if req.app.is_empty() {
+            manifest.apps.is_empty()
+        } else {
+            valid_id(&req.app) && manifest.apps.contains(&req.app)
+        }
+}
 
 impl Core {
     pub async fn reviewed_operation(
@@ -30,8 +41,7 @@ impl Core {
             || registry.host_only(&req.capability)
             || req.capability.starts_with("plugin.")
             || !req.node.is_empty()
-            || req.instance != "default"
-            || !req.app.is_empty()
+            || !explicit_target(req, &owner.info.manifest)
             || !req.input.is_object()
             || capability.effect != effect
             || capability.visibility == Visibility::Private
@@ -66,13 +76,36 @@ impl Core {
 mod tests {
     use super::*;
     use crate::{Grants, Store, WebChange};
-    use agentdrome_contracts::{Capability, Manifest, Role};
+    use agentdrome_contracts::{Capability, Role};
     use serde_json::json;
     use std::{
         fs,
         os::unix::fs::PermissionsExt,
         sync::atomic::{AtomicU8, Ordering},
     };
+
+    #[test]
+    fn installed_handlers_require_an_explicit_declared_application_and_default_instance() {
+        let request = Invoke::new("sample.query", json!({}));
+        let global = Manifest::new("fixture", "Fixture", "");
+        let app = global.clone().app("first-app");
+        let explicit = request.clone().app("first-app");
+        assert!(explicit_target(&request, &global));
+        assert!(explicit_target(&explicit, &app));
+        assert!(!explicit_target(&request, &app));
+        assert!(!explicit_target(&explicit, &global));
+        assert!(!explicit_target(&request.clone().app("second-app"), &app));
+        assert!(!explicit_target(&explicit, &global.clone().app("*")));
+        for name in ["*", "../invalid", "bad app"] {
+            assert!(!explicit_target(
+                &request.clone().app(name),
+                &global.clone().app(name)
+            ));
+        }
+        let mut desktop = explicit;
+        desktop.instance = "non-default".into();
+        assert!(!explicit_target(&desktop, &app));
+    }
 
     #[tokio::test]
     async fn only_the_selected_digest_and_permitted_interface_can_execute() -> anyhow::Result<()> {

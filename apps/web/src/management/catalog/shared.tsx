@@ -33,7 +33,7 @@ export function Target({ app, choose }: { app: App; choose(value: App): void }) 
 
 // These views may contain public profile labels or editable project text.
 // Drop them on unmount or scope change, without retry or a shared cache.
-export function useReport<T>(app: App, action: string, input: Fields = {}, enabled = true) {
+export function useReport<T>(app: App | 'delegation-demo', action: string, input: Fields = {}, enabled = true) {
   const { query, allowed, epoch, node } = useAccess(app)
   const [result, setResult] = useState<{ key: string; data?: T; failed?: boolean }>()
   const form = JSON.stringify({ ...input, app })

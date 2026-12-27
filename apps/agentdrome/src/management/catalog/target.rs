@@ -17,7 +17,7 @@ pub(super) fn uncertain() -> Fault {
 }
 
 // Client diagnostics, uploaded data and paths never reach an error response.
-fn projected(error: Fault) -> Fault {
+pub(super) fn projected(error: Fault) -> Fault {
     match error.code.as_str() {
         "forbidden" => denied(),
         "storage_error" => storage(()),

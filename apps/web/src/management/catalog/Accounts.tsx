@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Notice, Pending, translate } from '../../ui'
 import { Assignments } from './Assignments'
+import { Demo, demoApp } from './Demo'
 import { Snapshots } from './Snapshots'
 import { Gate, Target, toggle, useAccess, useReport, type App } from './shared'
 
@@ -140,10 +141,18 @@ function Workspace({ app }: { app: App }) {
 export function Accounts() {
   const [app, choose] = useState<App>('codex')
   const { node, local, allowed } = useAccess(app)
+  const demo = useAccess(demoApp).allowed('demo.info')
+  const [open, select] = useState('')
+  const active = demo && open === node.id
   const unavailable = node.id !== local.id && !allowed('accounts.list') && !allowed('catalog.upload')
   return <section className="grid min-w-0 gap-4" aria-label="账号与分配">
-    <Target app={app} choose={choose} />
-    {unavailable ? <Notice>目标未委托此应用的账号目录读取或迁入权限。</Notice>
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      {!active && <Target app={app} choose={choose} />}
+      {demo && <button className="btn small" aria-pressed={active} onClick={() => select(active ? '' : node.id)}>
+        {active ? '返回实际账号' : '委托演练'}
+      </button>}
+    </div>
+    {active ? <Demo key={node.id} /> : unavailable ? <Notice>目标未委托此应用的账号目录读取或迁入权限。</Notice>
       : <Gate><Workspace app={app} key={node.id + ':' + app} /></Gate>}
   </section>
 }
