@@ -29,6 +29,12 @@ static ACTIONS: &[Action] = &[
         Risk::Read,
     ),
     Action::new(
+        "plugins.resolve",
+        "能力解析与依赖关系",
+        "plugins.read",
+        Risk::Read,
+    ),
+    Action::new(
         "plugins.catalog",
         "目标受信目录",
         "plugins.read",
@@ -338,6 +344,7 @@ impl Module for Plugins {
                 empty(&input)?;
                 Ok(programs::catalog(ctx))
             }
+            "plugins.resolve" => ctx.app.core.explain_resolution(input).await,
             "plugins.doctor" => {
                 empty(&input)?;
                 Ok(diagnostics::report(ctx.app.core.diagnose().await?))

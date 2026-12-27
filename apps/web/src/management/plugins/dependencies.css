@@ -1,0 +1,32 @@
+.pm-resolution .pm-blocked, .pm-connection > span { color: #953a20; font-weight: 600; }
+.pm-chain {
+  display: grid;
+  gap: 8px;
+  padding-inline-start: 22px;
+  list-style: decimal;
+}
+.pm-chain li::marker { color: #50607d; }
+.pm-endpoint { display: grid; gap: 4px; min-width: 0; }
+.pm-endpoint .btn.small {
+  max-width: 100%;
+  min-height: 31px;
+  height: auto;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.pm-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.pm-connection > svg { color: #50607d; }
+.pm-connection > span { grid-column: 1 / -1; }
+@media (max-width: 540px) {
+  .pm-endpoint .btn.small { min-height: 38px; }
+  .pm-connection { grid-template-columns: minmax(0, 1fr); }
+  .pm-connection > svg { transform: rotate(90deg); }
+}

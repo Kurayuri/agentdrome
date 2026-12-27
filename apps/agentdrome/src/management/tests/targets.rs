@@ -112,6 +112,44 @@ fn get(preview: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn resolution_requires_current_global_inventory_access_on_the_exact_target() -> Result<()> {
+    let pair = Pair::connect().await?;
+    let query = json!({"type":"query","action":"plugins.resolve","input":{
+        "capability":"example.read","app":"","version":1
+    }});
+    assert_eq!(error(pair.rpc(query.clone()).await), "forbidden");
+    pair.delegate(&["collection.read"])?;
+    assert_eq!(error(pair.rpc(query.clone()).await), "forbidden");
+    assert!(pair.delegate(&["plugins.read:demo:default"]).is_err());
+    pair.delegate(&["plugins.read"])?;
+    let value = pair.rpc(query.clone()).await?;
+    assert_eq!(value["result"]["node"], pair.leaf.core.node.id);
+    assert_eq!(value["result"]["instance"], "default");
+    assert_eq!(value["result"]["edges"], json!([]));
+    assert_eq!(value["result"]["omitted_edges"], 0);
+    assert_eq!(
+        error(
+            pair.send(&pair.actor, &pair.hub.core.node.id, query.clone())
+                .await
+        ),
+        "forbidden"
+    );
+    for (field, invalid) in [
+        ("node", json!(pair.hub.core.node.id)),
+        ("version", json!(0)),
+        ("instance", json!("../other")),
+        ("input", json!({"call":true})),
+    ] {
+        let mut forged = query.clone();
+        forged["input"][field] = invalid;
+        assert_eq!(error(pair.rpc(forged).await), "invalid_request");
+    }
+    pair.delegate(&[])?;
+    assert_eq!(error(pair.rpc(query).await), "forbidden");
+    Ok(())
+}
+
+#[tokio::test]
 async fn pairing_is_not_delegation_and_collection_cannot_expand_authority() -> Result<()> {
     let pair = Pair::connect().await?;
     let discover = json!({"type":"discover"});

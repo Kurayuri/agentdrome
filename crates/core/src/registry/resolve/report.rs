@@ -1,5 +1,8 @@
-//! Only the local operator may enumerate providers, including disabled or
-//! private ones. This read-only view is separate from the v1 request schema.
+//! Registry diagnostics for the local operator and authorized management
+//! readers. No v1 invocation or ordinary peer snapshot exposes this view.
+mod edges;
+#[cfg(all(test, unix))]
+mod tests;
 use super::{Owner, Registry, Target, eligible};
 use crate::lifecycle::{Availability, Lifecycle, ServiceKey};
 use crate::{Core, Grants, internal_error, registry::bad};
@@ -13,6 +16,7 @@ use std::collections::BTreeMap;
 struct Query {
     capability: String,
     app: String,
+    #[serde(default)]
     instance: String,
     version: u16,
 }
@@ -67,11 +71,12 @@ impl Core {
         if !query.instance.is_empty() {
             req.instance = query.instance;
         }
-        if !valid_id(&req.capability)
+        if query.version == 0
+            || !valid_id(&req.capability)
             || !valid_id(&req.instance)
             || (!req.app.is_empty() && !valid_id(&req.app))
         {
-            return Err(bad("Invalid capability, application or instance"));
+            return Err(bad("Invalid capability, version, application or instance"));
         }
         // A caller's node, an authenticated peer and the hub destination
         // can all differ. Only this host owns the registry being examined.
@@ -181,13 +186,15 @@ impl Registry {
                 json!({"plugin":id,"version":null,"reason":"missing_plugin"}),
             );
         }
+        let (edges, omitted_edges) = edges::report(self, grants, node, req, version);
         json!({
             "node":node, "generation":self.generation, "app":req.app,
             "instance":req.instance, "capability":req.capability, "version":version,
             "binding":binding, "via":via, "owner":fixed,
             "dependencies":dependencies, "state":state,
             "selected":result.as_ref().ok(), "error":result.as_ref().err(),
-            "candidates":candidates.into_values().collect::<Vec<_>>(), "omitted":omitted
+            "candidates":candidates.into_values().collect::<Vec<_>>(), "omitted":omitted,
+            "edges":edges, "omitted_edges":omitted_edges
         })
     }
 }

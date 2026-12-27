@@ -262,7 +262,7 @@ enum PluginCommand {
     Runtime,
     /// Diagnose local implementations, conflicts, dependencies and pinned files
     Doctor,
-    /// Explain the local route, including binding, candidates and any failure
+    /// Explain the local binding, candidates, required providers, consumers and failures
     Resolve {
         capability: String,
         #[arg(long, default_value = "")]
