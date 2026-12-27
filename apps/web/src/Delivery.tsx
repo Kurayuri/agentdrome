@@ -9,7 +9,7 @@ import { DeliverySources, observedAt, SourceNode } from './DeliverySources'
 import { maintenanceAction } from './ledger/maintenance'
 import './delivery.css'
 
-interface Lane {
+export interface Lane {
   node: string
   lane: string
   pending: number
@@ -35,7 +35,7 @@ interface Report {
   diagnostics?: { items: Lane[]; has_more: boolean }
 }
 
-function laneName(lane: string) {
+export function laneName(lane: string) {
   switch (lane) {
     case 'usage':
       return '会话用量'
@@ -48,7 +48,7 @@ function laneName(lane: string) {
   }
 }
 
-function Backlog({ row }: { row: Lane }) {
+export function Backlog({ row }: { row: Lane }) {
   return (
     <span className="stack">
       {row.lane === 'gateway' ? (
@@ -70,7 +70,7 @@ function Backlog({ row }: { row: Lane }) {
   )
 }
 
-function Replay({ row }: { row: Lane }) {
+export function Replay({ row }: { row: Lane }) {
   if (row.lane === 'gateway')
     return (
       <span className="stack">
@@ -167,7 +167,7 @@ function Queue({ action }: { action: Action }) {
 }
 
 export function Delivery() {
-  const { local, snapshot, actions, launch } = useDashboard()
+  const { local, snapshot, actions, launch, openManagement } = useDashboard()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState('')
   if (local.id !== snapshot.node.id || !local.online) return null
@@ -213,7 +213,8 @@ export function Delivery() {
                 按来源节点、应用、渠道和 UTC 日期预览影响。所有配额样本都会保留。
                 操作不可撤销，请先在「账本备份与恢复」中创建备份。
               </small>
-              <button className="btn small delivery-refresh" onClick={() => launch({ action: maintain })}>
+              <button className="btn small delivery-refresh"
+                onClick={() => openManagement ? openManagement('ledger') : launch({ action: maintain })}>
                 压缩或清理账本
               </button>
             </section>

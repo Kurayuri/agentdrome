@@ -113,6 +113,20 @@ function consistent(r: Fields, scope: Scope): r is Impact {
   )
 }
 
+// The management host verifies approval and replay against the selected
+// source. A remote console still checks the fields before rendering them.
+export function managedImpact(value: Fields, action: string): value is Impact {
+  const { mode, node, app, channel, from, to, retain_days } = value
+  if ((mode !== 'compact' && mode !== 'purge') || action !== 'ledger.' + mode ||
+    typeof node !== 'string' || !node || typeof app !== 'string' || !app ||
+    (channel !== 'sessions' && channel !== 'gateway') ||
+    !count(from) || !count(to) || to <= from || from % day || to % day ||
+    !count(retain_days) || retain_days < 1 || retain_days > 36500 || to - from > 366 * day)
+    return false
+  return consistent(value, { mode, node, app, channel, from, to, retain_days }) &&
+    (!value.verified || value.safe)
+}
+
 // A confirmation must echo exactly the scope and impact the operator saw.
 // Only the transactional verification flag changes after commit.
 export function validImpact(value: unknown, scope: Scope, preview?: Impact): value is Impact {

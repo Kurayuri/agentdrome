@@ -132,7 +132,7 @@ function Fields({ initial, busy }: { initial?: Scope; busy: boolean }) {
   )
 }
 
-function Summary({ impact: r }: { impact: Impact }) {
+export function Summary({ impact: r, managed = false }: { impact: Impact; managed?: boolean }) {
   const { nodes } = useDashboard()
   const name = nodes.find((n) => n.id === r.node)?.name
   const value = (n: string | number) => (typeof n === 'string' ? n : number(n))
@@ -150,7 +150,7 @@ function Summary({ impact: r }: { impact: Impact }) {
       ) : (
         <Notice>
           {r.mode === 'compact' ? '压缩后无法再查看原请求明细。' : '所选明细和日汇总将永久删除。'}
-          后续补传不会恢复已处理的事件，新事件仍可入账。请核对备份与下表，再勾选末尾的确认框。
+          后续补传不会恢复已处理的事件，新事件仍可入账。请核对备份与下表{managed ? '，再确认执行。' : '，再勾选末尾的确认框。'}
         </Notice>
       )}
       <dl className="result">

@@ -1,0 +1,108 @@
+// Keep the frozen W01 table independent. A failed or partial run always
+// reports the missing rows, without copying raw HTTP traffic or test secrets.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export const root = resolve(import.meta.dirname, '../../../../..')
+export const order = [
+  'navigation', 'development', 'plugins', 'filters', 'sessions', 'handoff', 'accounts',
+  'operations', 'refresh', 'ledger', 'pricing', 'analysis', 'automation', 'updates', 'services', 'disconnect',
+]
+export const command = 'node apps/web/test/v03/acceptance/index.mjs'
+const matrix = 'docs/v0.3/operations.md'
+
+export function inspect(host, file, query, ...parameters) {
+  const db = new DatabaseSync(join(host.state, file), { readOnly: true, timeout: 3000 })
+  try { return db.prepare(query).all(...parameters) } finally { db.close() }
+}
+
+export function state(machine, key) {
+  const [row] = inspect(machine.host, 'host.sqlite3', 'SELECT v FROM kv WHERE k = ?', key)
+  return row && JSON.parse(row.v)
+}
+
+const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex')
+
+export function inventory() {
+  const rows = new Map()
+  const lines = readFileSync(join(root, matrix), 'utf8').split('\n')
+  for (const [index, line] of lines.entries()) {
+    if (!/^\| [A-Z]\d{2} \|/.test(line)) continue
+    const columns = line.split('|').slice(1, -1).map(cell => cell.trim())
+    const [id] = columns
+    if (columns.length === 7) {
+      assert(!rows.has(id))
+      rows.set(id, { id, workflow: columns[2], matrix: matrix + '#L' + (index + 1), checks: [] })
+    }
+  }
+  assert.equal(rows.size, 56, 'Review changes to the W01 acceptance matrix')
+  return rows
+}
+
+// Keep errors attributable to the failing test, without including Playwright's
+// snapshots, DOM text, profiles or query parameters in a saved report.
+export function location(error) {
+  const frames = String(error.stack).match(/apps\/web\/test\/[\w./-]+\.mjs:\d+(?::\d+)?/g) ?? []
+  return frames.filter(frame => !frame.includes('evidence.mjs')).slice(0, 4)
+}
+
+export function safe(text) {
+  assert(typeof text === 'string' && text.trim().length > 0 && text.length < 1024)
+  assert(!/(?:mock-key-|private-fixture|private-instance|TEST-1234|ad_admin_|admin\.[a-z0-9]{12,}|adp-[a-z0-9]{12,}|\/tmp\/|\/home\/|Bearer )/i.test(text), 'Unsafe evidence')
+  return text
+}
+
+export function report(selection) {
+  const directory = join(root, 'target/v03-w16')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const output = join(directory, (selection?.join('-') ?? 'acceptance') + '.json')
+  const rows = inventory()
+  const log = {
+    platform: process.platform + '-' + process.arch,
+    revision: safe(process.env.AGENTDROME_TEST_REVISION || 'development'),
+    command: command + (selection ? ' --only=' + selection.join(',') : ''),
+    matrix_sha256: digest(join(root, matrix)),
+    input: 'Disposable hub, two fresh nodes and one standalone control. Synthetic clients and loopback upstream.',
+    started: new Date().toISOString(), path: relative(root, output), steps: [], rows: [...rows.values()],
+  }
+  function save(result = 'running') {
+    log.result = result
+    log.missing = [...rows.values()].filter(row => !row.checks.length).map(row => row.id)
+    writeFileSync(output, JSON.stringify(log, null, 2) + '\n', { mode: 0o600 })
+  }
+  return {
+    start(name) {
+      log.steps.push(name)
+      console.log('W16 · ' + name)
+      save()
+    },
+    build(machine) {
+      log.host_sha256 = digest(machine.binary)
+      log.web_index_sha256 = digest(join(machine.web, 'index.html'))
+    },
+    evidence(id, expected, observed, machine) {
+      const row = rows.get(id)
+      assert(row, 'Unknown W01 evidence ID')
+      const source = location(new Error()).find(frame => !frame.includes('acceptance/index.mjs'))
+      assert(source, 'Missing source location for ' + id)
+      row.checks.push({
+        step: log.steps.at(-1), target: safe(machine.name), expected: safe(expected), observed: safe(observed), source,
+      })
+      console.log('  ' + id + ' · ' + machine.name + ' · ' + observed)
+      save()
+    },
+    finish(error) {
+      log.ended = new Date().toISOString()
+      if (error) log.failure = { step: log.steps.at(-1), type: error.name, source: location(error) }
+      if (!error && !selection && log.rows.some(row => !row.checks.length)) {
+        save('incomplete')
+        throw new Error('Missing W01 evidence for ' + log.missing.join(', '))
+      }
+      save(error ? 'failed' : selection ? 'partial' : 'complete')
+      console.log('W16 · ' + log.result + ' · ' + (rows.size - log.missing.length) + '/56 · ' + log.path)
+    },
+  }
+}

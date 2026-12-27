@@ -198,7 +198,7 @@ function Records({ initialId }: { initialId: string }) {
           <Table columns={['操作与范围', '状态', '更新时间', '操作']}>
             {rows.slice(current, current + pageSize).map(row => {
               const action = actions.find(item => item.id === row.action)
-              const scope = [appName(row.scope.app), row.scope.instance].filter(Boolean).join(' · ')
+              const scope = [appName(row.scope.app), action?.app_scoped ? '全部实例' : row.scope.instance].filter(Boolean).join(' · ')
               return (
                 <tr key={row.id}>
                   <td className="wrap">

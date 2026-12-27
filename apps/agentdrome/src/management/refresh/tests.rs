@@ -77,3 +77,43 @@ fn queue_state_omits_diagnostics_cursors_and_private_content() {
     assert_eq!(health["usage"]["last_success"], 2);
     assert!(!health.to_string().contains("private"));
 }
+
+#[test]
+fn profile_wide_collection_requires_explicit_grants_for_each_effect() {
+    use crate::management::{authority::Delegation, contract::Scope};
+    for action in ACTIONS {
+        assert!(action.app_scoped);
+        assert!(Scope::from_input(action, &json!({"app":"agy","instance":"second"})).is_err());
+        let permission = action.permission;
+        for instance in ["default", "second"] {
+            let scope = Scope {
+                app: "agy".into(),
+                instance: instance.into(),
+            };
+            let legacy = Delegation {
+                scopes: [format!("{permission}:agy:{instance}")].into(),
+                ..Default::default()
+            };
+            assert!(authority::validate(&legacy.scopes).is_err());
+            assert!(!authority::visible(Some(&legacy), action));
+            assert!(!legacy.permits(action, &scope));
+            let explicit = legacy
+                .replace(Some("peer".into()), [permission.into()].into())
+                .unwrap();
+            let request = Scope::from_input(action, &json!({"app":"agy"})).unwrap();
+            assert!(explicit.permits(action, &request));
+            let scoped = legacy
+                .replace(Some("peer".into()), [format!("{permission}:agy")].into())
+                .unwrap();
+            assert!(scoped.permits(action, &request));
+            let other_app = Scope::from_input(action, &json!({"app":"codex"})).unwrap();
+            assert!(!scoped.permits(action, &other_app));
+            for other in ACTIONS.iter().filter(|item| item.permission != permission) {
+                assert!(!explicit.permits(other, &request));
+            }
+        }
+    }
+    for bad in ["", "*", "../other", "codex:default"] {
+        assert!(Scope::from_input(&READ, &json!({"app":bad})).is_err());
+    }
+}

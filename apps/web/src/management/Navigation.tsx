@@ -14,11 +14,13 @@ const Handoff = lazy(() => import('./handoff/Handoff').then(({ Handoff }) => ({ 
 const Refresh = lazy(() => import('./refresh/Refresh').then(({ Refresh }) => ({ default: Refresh })))
 const Automation = lazy(() => import('./automation/Automation').then(({ Automation }) => ({ default: Automation })))
 const Updates = lazy(() => import('./updates/Updates').then(({ Updates }) => ({ default: Updates })))
+const Ledger = lazy(() => import('./ledger/Ledger').then(({ Ledger }) => ({ default: Ledger })))
 
 export const panels = {
   collection: ['采集计划', Collection, '数据与任务'],
   refresh: ['用量与配额', Refresh, '数据与任务'],
   automation: ['检测与通知', Automation, '数据与任务'],
+  ledger: ['账本与投递', Ledger, '数据与任务'],
   login: ['官方登录', Login, '账号与开发'],
   instances: ['受管实例', Instances, '账号与开发'],
   providers: ['供应商与代理', Providers, '账号与开发'],

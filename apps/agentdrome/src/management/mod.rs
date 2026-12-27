@@ -7,6 +7,7 @@ mod delegation;
 mod handoff;
 mod instances;
 mod journal;
+mod ledger;
 mod login;
 mod notifications;
 mod pairing;
@@ -49,6 +50,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &handoff::Handoff,
         &probes::Probes,
         &refresh::Refresh,
+        &ledger::Ledger,
         &notifications::Notifications,
         &services::Services,
         &updates::Updates,

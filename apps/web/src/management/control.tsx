@@ -9,6 +9,7 @@ export interface Action {
   permission: string
   risk: 'read' | 'change' | 'sensitive_read' | 'privileged'
   scoped: boolean
+  app_scoped?: boolean
   local_only: boolean
   allowed: boolean
   cancel: 'preview' | 'none'

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Fingerprint } from 'lucide-react'
 import { ApiError } from '../api'
 import { record, type Fields } from '../contracts'
 import { useIdentity } from '../identity/Identity'
-import { Modal, Notice, time, translate } from '../ui'
+import { Modal, Notice, Pending, time, translate } from '../ui'
 import { useControl, type Action, type Operation } from './control'
+
+const LedgerReview = lazy(() => import('./ledger/LedgerReview').then(({ LedgerReview }) => ({ default: LedgerReview })))
 
 interface Receipt {
   operation: Operation
@@ -116,7 +118,8 @@ export function Review({ draft, close }: {
   const [expired, setExpired] = useState(false)
   const active = useRef(false)
   const { operation, ticket, action } = draft
-  const verify = action.risk === 'privileged' && !identity.verified
+  const blocked = draft.review.safe === false
+  const verify = !blocked && action.risk === 'privileged' && !identity.verified
   useEffect(() => {
     const timer = window.setTimeout(() => setExpired(true),
       Math.max(0, operation.expires_at * 1000 - Date.now()))
@@ -124,7 +127,7 @@ export function Review({ draft, close }: {
   }, [operation.expires_at])
 
   async function send(type: 'cancel' | 'confirm') {
-    if (active.current || identity.busy || operation.node !== node.id) return
+    if (active.current || identity.busy || operation.node !== node.id || (blocked && type === 'confirm')) return
     if (expired) return close('预演已过期，请重新预演。', true)
     active.current = true
     setBusy(true)
@@ -155,30 +158,37 @@ export function Review({ draft, close }: {
   }
 
   return (
-    <Modal title="核对管理操作" className="management-review" busy={busy || identity.busy}
-      onClose={() => void send('cancel')} detail={action.title + ' · ' + node.name}>
-      <div className="modal-body">
-        <div className="management-target">
-          <strong>{node.name}</strong>
-          <small>{node.id}</small>
-          <span>需要 {action.permission} · 有效至 {time(operation.expires_at, false)}</span>
+    <Suspense fallback={<Pending />}>
+      <Modal title="核对管理操作" className="management-review" busy={busy || identity.busy}
+        onClose={() => void send('cancel')} detail={action.title + ' · ' + node.name}>
+        <div className="modal-body">
+          <div className="management-target">
+            <strong>{node.name}</strong>
+            <small>{node.id}</small>
+            {action.app_scoped && <span>作用范围 · {operation.scope.app} 的全部实例</span>}
+            <span>需要 {action.permission} · 有效至 {time(operation.expires_at, false)}</span>
+          </div>
+          <div className="management-changes">
+            {action.id.startsWith('ledger.') ? <LedgerReview id={action.id} review={draft.review} /> :
+              <Details value={draft.review} />}
+          </div>
+          {blocked && <Notice>目标检查未通过，无法执行。请查看差异并取消本次预演。</Notice>}
+          {verify && !expired && <Notice>此操作需要管理员再次验证身份。验证后仍需确认执行。</Notice>}
+          {(error || expired) && <Notice>{expired ? '预演已过期，未执行变更。' : error}</Notice>}
+          <small>操作 ID {operation.id}</small>
         </div>
-        <div className="management-changes"><Details value={draft.review} /></div>
-        {verify && !expired && <Notice>此操作需要管理员再次验证身份。验证后仍需确认执行。</Notice>}
-        {(error || expired) && <Notice>{expired ? '预演已过期，未执行变更。' : error}</Notice>}
-        <small>操作 ID {operation.id}</small>
-      </div>
-      <footer>
-        <button className="btn" disabled={busy || identity.busy} onClick={() => void send('cancel')}>取消预演</button>
-        {verify && !expired && (
-          <button className="btn" onClick={() => {
-            setError('')
-            void identity.reauthenticate().catch(() => setError('验证未完成，请重试或取消预演。'))
-          }} disabled={identity.busy}><Fingerprint size={16} />再次验证</button>
-        )}
-        <button className="btn primary" disabled={verify || busy || expired || identity.busy}
-          onClick={() => void send('confirm')}>{busy ? '正在核对…' : '确认执行'}</button>
-      </footer>
-    </Modal>
+        <footer>
+          <button className="btn" disabled={busy || identity.busy} onClick={() => void send('cancel')}>取消预演</button>
+          {verify && !expired && (
+            <button className="btn" onClick={() => {
+              setError('')
+              void identity.reauthenticate().catch(() => setError('验证未完成，请重试或取消预演。'))
+            }} disabled={identity.busy}><Fingerprint size={16} />再次验证</button>
+          )}
+          <button className="btn primary" disabled={blocked || verify || busy || expired || identity.busy}
+            onClick={() => void send('confirm')}>{busy ? '正在核对…' : '确认执行'}</button>
+        </footer>
+      </Modal>
+    </Suspense>
   )
 }

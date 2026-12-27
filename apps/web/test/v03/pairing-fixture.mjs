@@ -96,13 +96,31 @@ export async function issueInvitation(page) {
   return input.inputValue()
 }
 
-export async function selectPermission(page, permission, checked = true) {
-  assert(/^[a-z0-9._-]+$/i.test(permission), 'Expected a single action permission')
+export async function selectPermission(page, scope, checked = true) {
+  assert(/^[a-z0-9._-]+(?::[a-z0-9._-]+){0,2}$/i.test(scope), 'Expected one action or scoped permission')
+  const [permission, app, instance] = scope.split(':')
   const panel = management(page)
   await panel.getByText('允许中心执行的操作', { exact: true }).waitFor()
   const search = panel.getByRole('searchbox', { name: '搜索可委托的操作' })
   if (await search.isVisible()) await search.fill(permission)
-  await panel.locator('input[type=checkbox][value="' + permission + '"]').setChecked(checked)
+  const checkbox = panel.locator('input[type=checkbox][value="' + permission + '"]')
+  if (app) {
+    const choice = panel.locator('.pair-choice').filter({ has: page.locator('input[value="' + permission + '"]') })
+    if (checked) {
+      const range = choice.locator('details').filter({
+        hasText: instance ? '按应用和实例授权' : '按应用授权（全部实例）',
+      })
+      if (!await range.getByLabel('应用 ID').isVisible()) await range.locator('summary').click()
+      await range.getByLabel('应用 ID').fill(app)
+      if (instance) await range.getByLabel('实例 ID').fill(instance)
+      await button(range, '添加范围').click()
+    } else {
+      await button(choice, '移除范围 ' + scope).click()
+    }
+    assert(!await checkbox.isChecked())
+  } else {
+    await checkbox.setChecked(checked)
+  }
   if (await search.isVisible()) await search.fill('')
 }
 

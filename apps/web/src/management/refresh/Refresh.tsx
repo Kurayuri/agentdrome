@@ -42,7 +42,7 @@ interface Sources {
 }
 
 const permits = (scopes: string[] | undefined, grant: string, app: string) =>
-  !scopes || scopes.includes(grant) || scopes.includes([grant, app, 'default'].join(':'))
+  !scopes || scopes.includes(grant) || scopes.includes(grant + ':' + app)
 
 function sourceName(source: Collector | null) {
   if (!source) return '无可用绑定'
@@ -79,7 +79,7 @@ function Manual({ data, execute }: { data: Sources; execute: (id: string) => voi
           {!measure && <small>需要本应用的配额联网和入账权限。</small>}
         </div>
       </div>
-      {health ? <small>待传 {health.pending} · 暂停 {health.paused} · 暂存 {health.staged} · 隔离 {health.quarantined}
+      {health ? <small>待传 {health.pending - health.paused} · 暂停 {health.paused} · 暂存 {health.staged} · 隔离 {health.quarantined}
         {health.usage.deferred != null && ' · 延后扫描 ' + health.usage.deferred}</small> :
         <Notice>当前无法核对本机采集队列。</Notice>}
       {!data.sync && <Notice>本机未选用受支持的同步与账本组件，手动同步不可用。</Notice>}
@@ -153,7 +153,7 @@ export function Refresh() {
               {apps.map(id => <option key={id} value={id}>{appName(id)}</option>)}
             </select>
           </label>
-          <small>{node.name} · 默认实例 · 手动操作不会修改定时计划</small>
+          <small>{node.name} · 所选应用包含全部实例 · 手动操作不会修改定时计划</small>
         </div>
         <Application key={JSON.stringify([local.id, node.id, app, scopes])} app={app} />
       </div>

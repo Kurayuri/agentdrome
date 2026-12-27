@@ -18,6 +18,7 @@ const view = { hub: null, grant, active: false, permissions: ['instances.manage'
 const blank = { online: true, last_seen: 0 }
 const actions = [
   { permission: 'instances.manage', title: '启动实例', scoped: true, local_only: false },
+  { permission: 'refresh.read', title: '核对采集来源', app_scoped: true, local_only: false },
   { permission: 'collection.read', title: '查看采集计划', scoped: false, local_only: false },
   { permission: 'identity.manage', title: '本机密钥', local_only: true },
 ]
@@ -49,7 +50,8 @@ it('validates identities, expiry and grant destinations before presenting contro
   expect(currentScopes(delegated)).toEqual([])
   expect(currentScopes({ ...delegated, hub: 'hub:old' })).toEqual(['collection.read'])
   expect(sameScopes(['a', 'b'], ['b', 'a'])).toBe(true)
-  for (const malformed of [['a:b'], ['a:b:'], ['a', 'a'], ['a:../b:x']]) {
+  expect(delegation({ ...view, grant: { ...grant, scopes: ['refresh.read:codex'] } })).toBe(true)
+  for (const malformed of [['a:b:c:d'], ['a:'], ['a:b:'], ['a', 'a'], ['a:../b:x']]) {
     expect(delegation({ ...view, grant: { ...grant, scopes: malformed } })).toBe(false)
   }
 })
@@ -110,4 +112,24 @@ it('does not reconstitute invitation secrets or approvals from inactive history'
   expect(screen.queryByText('核准配对')).toBeNull()
   expect(screen.queryByLabelText('一次性邀请码')).toBeNull()
   expect(preview).not.toHaveBeenCalled()
+})
+
+it('requires explicit whole-application consent and lets an administrator clear obsolete instance grants', async () => {
+  function Editor() {
+    const [allowed, setAllowed] = useState(['refresh.read:codex:default'])
+    return h(ScopeEditor, { permissions: ['refresh.read'], scopes: allowed, update: setAllowed })
+  }
+  const { user } = setup({ children: h(Editor) })
+  const all = screen.getByRole('checkbox', { name: /核对采集来源/ })
+  expect(all.checked).toBe(false)
+  expect(all.disabled).toBe(true)
+  await user.click(screen.getByRole('button', { name: '移除 refresh.read:codex:default' }))
+  expect(all.disabled).toBe(false)
+  await user.click(screen.getByText('按应用授权（全部实例）'))
+  expect(screen.queryByLabelText('实例 ID')).toBeNull()
+  await user.type(screen.getByLabelText('应用 ID'), 'codex')
+  await user.click(screen.getByText('添加范围'))
+  expect(all.checked).toBe(false)
+  expect(all.disabled).toBe(true)
+  expect(screen.getByRole('button', { name: '移除范围 refresh.read:codex' })).toBeTruthy()
 })

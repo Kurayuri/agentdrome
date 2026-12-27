@@ -110,6 +110,7 @@ pub struct Action {
     pub risk: Risk,
     pub local_only: bool,
     pub scoped: bool,
+    pub app_scoped: bool,
     pub one_time: bool,
 }
 
@@ -127,6 +128,7 @@ impl Action {
             risk,
             local_only: false,
             scoped: false,
+            app_scoped: false,
             one_time: false,
         }
     }
@@ -136,6 +138,14 @@ impl Action {
     }
     pub const fn scoped(mut self) -> Self {
         self.scoped = true;
+        self.app_scoped = false;
+        self
+    }
+    /// A whole application, including all of its instances. An old
+    /// permission:app:default grant must never expand into this scope.
+    pub const fn application(mut self) -> Self {
+        self.app_scoped = true;
+        self.scoped = false;
         self
     }
     /// Repeated confirmation may return status, never reissue a secret.
@@ -151,7 +161,7 @@ impl Action {
     }
     pub fn description(&self, allowed: bool) -> Value {
         json!({"id":self.id,"title":self.title,"permission":self.permission,
-            "risk":self.risk,"local_only":self.local_only,"scoped":self.scoped,
+            "risk":self.risk,"local_only":self.local_only,"scoped":self.scoped,"app_scoped":self.app_scoped,
             "version":VERSION,"minimum_host":"0.3.0","allowed":allowed,
             "cancel":if self.query() {"none"} else {"preview"}})
     }
@@ -171,7 +181,7 @@ impl Scope {
         if !input.is_object() {
             return Err(invalid());
         }
-        if !def.scoped {
+        if !def.scoped && !def.app_scoped {
             return Ok(Self::default());
         }
         let app = input["app"]
@@ -182,6 +192,11 @@ impl Scope {
             Some(v) => v.as_str().filter(|i| valid_id(i)).ok_or_else(invalid)?,
             None => "default",
         };
+        // Application-wide handlers use the default plugin entry point.
+        // The grant is still for the entire application, never an instance.
+        if def.app_scoped && instance != "default" {
+            return Err(invalid());
+        }
         Ok(Self {
             app: app.into(),
             instance: instance.into(),

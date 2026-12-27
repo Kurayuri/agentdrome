@@ -76,7 +76,11 @@ fn application() -> EnrollmentRequest {
     EnrollmentRequest {
         invite: "a".repeat(64),
         action: EnrollmentAction::Apply,
-        scopes: vec!["inspect".into(), "data.write:example:default".into()],
+        scopes: vec![
+            "inspect".into(),
+            "data.read:example".into(),
+            "data.write:example:default".into(),
+        ],
     }
 }
 
@@ -121,7 +125,8 @@ async fn proposals_require_both_pins_and_never_grant_rpc_access() -> Result<()> 
     assert!(echo.proposals.lock().unwrap().is_empty());
 
     for scopes in [
-        vec!["example:a".to_string()],
+        vec!["example:".to_string()],
+        vec!["example:a:b:c".to_string()],
         vec!["example:a:".to_string()],
         vec!["first".to_string(), "first".to_string()],
         vec!["example:path:/project".to_string()],

@@ -156,7 +156,7 @@ impl Request {
     }
 
     fn review(&self, node: &str, source: &Value, raw: &Value) -> Outcome<Value> {
-        let mut review = json!({"node":node,"app":self.req.app,"instance":"default",
+        let mut review = json!({"node":node,"app":self.req.app,
             "generation":self.generation,"plugin":self.plugin});
         if self.plugin == "sync" {
             if raw["app"] != self.req.app || raw["writes_ledger"] != true {
@@ -201,7 +201,7 @@ impl Request {
                 }
                 review["source"] = source.clone();
                 review["impact"] = json!(if usage {
-                    "按现有游标扫描本机用量并入账，不查询配额，不修改定时计划。"
+                    "按现有游标扫描该应用的本机用量并入账，覆盖全部实例和受管目录，不查询配额，不修改定时计划。"
                 } else {
                     "查询执行时的当前原生登录并入账，可能联网，不发模型请求。无稳定身份时读数不关联账号。"
                 });

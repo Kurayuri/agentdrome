@@ -25,24 +25,24 @@ const READ: Action = Action::new(
     "refresh.read",
     Risk::Read,
 )
-.scoped();
+.application();
 const NETWORK: Action = Action::new(
     "refresh.query",
     "联网查询单个目标（不入账）",
     "refresh.network",
     Risk::Privileged,
 )
-.scoped();
+.application();
 static ACTIONS: &[Action] = &[
     READ,
-    Action::new("refresh.status", "读取配额观测", "refresh.read", Risk::Read).scoped(),
+    Action::new("refresh.status", "读取配额观测", "refresh.read", Risk::Read).application(),
     Action::new(
         "refresh.targets",
         "核对配额目标",
         "refresh.read",
         Risk::Read,
     )
-    .scoped(),
+    .application(),
     NETWORK,
     Action::new(
         "refresh.record",
@@ -50,21 +50,21 @@ static ACTIONS: &[Action] = &[
         "refresh.record",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
     Action::new(
         "refresh.usage",
         "扫描本机用量并入账",
         "refresh.usage",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
     Action::new(
         "refresh.native",
         "同步当前原生配额并入账",
         "refresh.record",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
 ];
 
 fn require(ctx: &Context<'_>, action: &Action, execute: bool) -> Outcome<()> {
@@ -75,7 +75,7 @@ fn require(ctx: &Context<'_>, action: &Action, execute: bool) -> Outcome<()> {
 }
 
 fn permissions(ctx: &Context<'_>, execute: bool) -> Outcome<()> {
-    // A grant for a different application or instance is insufficient. Check
+    // The selected application can span several managed profiles. Check
     // again after waiting for the Core writer lock and reproducing the review.
     require(ctx, &READ, execute)?;
     if matches!(ctx.action.id, "refresh.native" | "refresh.record") {

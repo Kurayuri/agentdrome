@@ -55,7 +55,7 @@ impl EnrollmentRequest {
         for scope in &self.scopes {
             ensure!(
                 unique.insert(scope)
-                    && matches!(scope.split(':').count(), 1 | 3)
+                    && matches!(scope.split(':').count(), 1..=3)
                     && scope.split(':').all(valid_id),
                 "invalid enrollment scope"
             );

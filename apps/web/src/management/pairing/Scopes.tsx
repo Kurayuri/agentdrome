@@ -13,11 +13,11 @@ export function ScopeSummary({ scopes }: { scopes: string[] }) {
       {scopes.map(scope => {
         const [permission, app, instance] = scope.split(':')
         const names = actions.filter(item => item.local_only === false && item.permission === permission &&
-          (!app || item.scoped)).map(item => item.title)
+          (!app || (instance ? item.scoped : item.app_scoped))).map(item => item.title)
         return (
           <li key={scope}>
             <span>{names.length ? names.join('、') : permission}</span>
-            <small className="mono">{app ? app + ' / ' + instance : permission}</small>
+            <small className="mono">{app ? app + ' / ' + (instance || '全部实例') : permission}</small>
           </li>
         )
       })}
@@ -25,7 +25,8 @@ export function ScopeSummary({ scopes }: { scopes: string[] }) {
   )
 }
 
-function LimitedGrant({ permission, scopes, update }: {
+function LimitedGrant({ permission, scopes, update, wholeApp = false }: {
+  wholeApp?: boolean
   permission: string
   scopes: string[]
   update: (values: string[]) => void
@@ -35,12 +36,13 @@ function LimitedGrant({ permission, scopes, update }: {
   const [instance, setInstance] = useState('default')
   const suggestions = useId()
   const apps = [...new Set(actions.map(item => item.app).filter(validId))]
-  const value = [permission, app, instance].join(':')
+  const value = (wholeApp ? [permission, app] : [permission, app, instance]).join(':')
   const valid = validId(app) && validId(instance) && !scopes.includes(value) && scopes.length < 128
-  const limited = scopes.filter(scope => scope.startsWith(permission + ':'))
+  const limited = scopes.filter(scope => scope.startsWith(permission + ':') &&
+    scope.split(':').length === (wholeApp ? 2 : 3))
   return (
     <details className="pair-limits" open={!!limited.length || undefined}>
-      <summary>按应用和实例授权</summary>
+      <summary>{wholeApp ? '按应用授权（全部实例）' : '按应用和实例授权'}</summary>
       {limited.map(item => (
         <div className="pair-actions" key={item}>
           <code>{item.slice(permission.length + 1).replace(':', ' / ')}</code>
@@ -55,11 +57,11 @@ function LimitedGrant({ permission, scopes, update }: {
             onChange={event => choose(event.target.value.trim())} />
           <datalist id={suggestions}>{apps.map(id => <option key={id} value={id} />)}</datalist>
         </label>
-        <label className="field">
+        {!wholeApp && <label className="field">
           实例 ID
           <input maxLength={96} value={instance} autoComplete="off"
             onChange={event => setInstance(event.target.value.trim())} />
-        </label>
+        </label>}
         <button className="btn small" disabled={!valid} type="button" onClick={() => update([...scopes, value])}>
           <Plus />添加范围
         </button>
@@ -80,8 +82,8 @@ export function ScopeEditor({ permissions, scopes, update }: {
     id, entries: actions.filter(action => action.local_only === false && action.permission === id),
   })).filter(choice => choice.entries.length)
   const unavailable = scopes.filter(scope => {
-    const [id, app] = scope.split(':')
-    return !choices.some(choice => choice.id === id && (!app || choice.entries.some(item => item.scoped)))
+    const [id, app, instance] = scope.split(':')
+    return !choices.some(choice => choice.id === id && (!app || choice.entries.some(item => instance ? item.scoped : item.app_scoped)))
   })
   const filter = search.trim().toLowerCase()
   const visible = choices.filter(({ id, entries }) =>
@@ -114,6 +116,7 @@ export function ScopeEditor({ permissions, scopes, update }: {
           const all = scopes.includes(id)
           const limited = scopes.some(scope => scope.startsWith(id + ':'))
           const scoped = entries.some(item => item.scoped)
+          const wholeApp = entries.some(item => item.app_scoped)
           return (
             <div className="pair-choice" key={id}>
               <label>
@@ -121,12 +124,13 @@ export function ScopeEditor({ permissions, scopes, update }: {
                   onChange={event => update(event.target.checked
                     ? [...scopes, id] : scopes.filter(item => item !== id))} />
                 <span className="stack">
-                  <span>{entries.map(item => item.title).join('、')}{scoped && ' · 全部应用和实例'}</span>
+                  <span>{entries.map(item => item.title).join('、')}{(scoped || wholeApp) && ' · 全部应用和实例'}</span>
                     <small className="mono">
                       {id}{entries.some(item => ['privileged', 'sensitive_read'].includes(item.risk)) && ' · 操作时需再次验证'}
                     </small>
                 </span>
               </label>
+              {wholeApp && !all && <LimitedGrant wholeApp permission={id} scopes={scopes} update={update} />}
               {scoped && !all && <LimitedGrant permission={id} scopes={scopes} update={update} />}
             </div>
           )

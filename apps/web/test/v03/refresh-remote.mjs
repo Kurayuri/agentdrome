@@ -1,8 +1,8 @@
-// Scope network and ledger access independently on a real delegated peer.
+// Give the hub independent explicit permissions on a real delegated peer.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { button } from './identity-fixture.mjs'
-import { closeManagement, management, openPairing, pairConsoles,
+import { closeManagement, management, openPairing, pairConsoles, selectPermission,
   prepareConsole, review, switchTarget } from './pairing-fixture.mjs'
 import { calls, ledger } from './operations-fixture.mjs'
 import { count, panel, samples, selectTarget } from './refresh-fixture.mjs'
@@ -13,13 +13,10 @@ async function network(page, add) {
   const ui = management(page)
   await ui.getByRole('searchbox', { name: '搜索可委托的操作' }).fill('refresh.network')
   const option = ui.locator('.pair-choice').filter({ hasText: 'refresh.network' })
-  if (add) {
-    await option.getByText('按应用和实例授权').click()
-    await option.getByLabel('应用 ID').fill('agy')
-    await button(option, '添加范围').click()
-  } else {
-    await button(option, '移除范围 refresh.network:agy:default').click()
-  }
+  if (add) await option.getByText('按应用授权（全部实例）').waitFor()
+  assert.equal(await option.getByText('按应用和实例授权').count(), 0)
+  if (add) await selectPermission(page, 'refresh.network:agy')
+  else await button(option, '移除范围 refresh.network:agy').click()
   await button(ui, '预览委托变更').click()
   await review(page, { expected: ['refresh.read', 'refresh.record'] })
   await ui.getByText(/已完成/).first().waitFor()
@@ -54,7 +51,9 @@ try {
   await page.bringToFront()
   await panel(page)
   await button(ui, '同步原生配额并入账').waitFor()
+  assert(await button(ui, '扫描用量并入账').isDisabled())
   assert(await button(ui, '同步原生配额并入账').isDisabled())
+  await ui.getByText(/所选应用包含全部实例/).waitFor()
   await app.selectOption('agy')
   await button(await selectTarget(ui), '刷新所选并入账').click()
   await page.getByRole('dialog', { name: '核对管理操作' }).getByText('联网并记录').waitFor()
@@ -65,7 +64,7 @@ try {
   assert.equal(calls(target.host), 0)
   assert.equal(count(target.host, 'quota'), 0)
   await closeManagement(page)
-  console.log('An app-scoped grant cannot cross apps and revocation invalidates the pending review')
+  console.log('An app-wide network grant cannot scan or cross apps. Revocation invalidates the pending review.')
 
   await network(target.page, true)
   await page.bringToFront()

@@ -52,7 +52,7 @@ function FilesTable({ list, recover }: { list: Action; recover?: Action }) {
 }
 
 export function LedgerBackups() {
-  const { actions, local, snapshot, launch } = useDashboard()
+  const { actions, local, snapshot, launch, openManagement } = useDashboard()
   const [show, setShow] = useState(false)
   const operation = (id: string, effect: 'write' | 'read' = 'write') => {
     const action = findAction(actions, id)
@@ -71,19 +71,25 @@ export function LedgerBackups() {
         恢复时只补入缺失记录，已清理的事件不能通过合并恢复。遇到金额、修订或配额冲突会停止整批合并。
       </p>
       <div className="local-row">
-        {backup && (
+        {openManagement && (
+          <button className="btn" disabled={!local.online} onClick={() => openManagement('ledger')}>
+            <Archive size={16} />
+            管理账本与投递
+          </button>
+        )}
+        {!openManagement && backup && (
           <button className="btn" disabled={!local.online} onClick={() => launch({ action: backup })}>
             <Archive size={16} />
             创建备份
           </button>
         )}
-        {recover && (
+        {!openManagement && recover && (
           <button className="btn" disabled={!local.online} onClick={() => launch({ action: recover })}>
             <ArchiveRestore size={16} />
             按名称恢复
           </button>
         )}
-        {list && (
+        {!openManagement && list && (
           <button
             className="btn"
             aria-expanded={show}
@@ -95,7 +101,7 @@ export function LedgerBackups() {
           </button>
         )}
       </div>
-      {show && list && <FilesTable list={list} recover={recover} />}
+      {!openManagement && show && list && <FilesTable list={list} recover={recover} />}
     </Panel>
   )
 }

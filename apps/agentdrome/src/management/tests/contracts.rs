@@ -149,3 +149,52 @@ async fn an_enrolled_console_rejects_old_schedule_previews_and_retains_cli_autom
     assert_eq!(controls.collection(store)?["settings"]["revision"], 1);
     Ok(())
 }
+
+#[test]
+fn management_grants_distinguish_applications_from_named_instances() -> Result<()> {
+    let one = Action::new("test.one", "one", "same.permission", Risk::Read).scoped();
+    let all = Action::new("test.app", "all", "same.permission", Risk::Read).application();
+    let global = Action::new("test.global", "global", "same.permission", Risk::Read);
+    let grant = |s: &str| Delegation {
+        scopes: BTreeSet::from([s.into()]),
+        ..Default::default()
+    };
+    let target = Scope::from_input(&all, &json!({"app":"codex"}))?;
+    let other = Scope::from_input(&all, &json!({"app":"agy"}))?;
+    let desktop = Scope::from_input(&one, &json!({"app":"codex","instance":"desktop"}))?;
+    assert!(Scope::from_input(&all, &json!({"app":"codex","instance":"desktop"})).is_err());
+    assert!(Scope::from_input(&all, &json!({"app":"*"})).is_err());
+    for (token, expected) in [
+        ("same.permission", [true, true, true, true, true]),
+        ("same.permission:codex", [false, true, false, false, false]),
+        (
+            "same.permission:codex:default",
+            [false, false, false, true, false],
+        ),
+        (
+            "same.permission:codex:desktop",
+            [false, false, false, false, true],
+        ),
+        ("same.permission:codex:default:extra", [false; 5]),
+        ("same.permission:codex:", [false; 5]),
+        ("same.permission:codex:*", [false; 5]),
+    ] {
+        let d = grant(token);
+        assert_eq!(
+            [
+                d.permits(&global, &Scope::default()),
+                d.permits(&all, &target),
+                d.permits(&all, &other),
+                d.permits(&one, &target),
+                d.permits(&one, &desktop)
+            ],
+            expected
+        );
+        assert_eq!(authority::visible(Some(&d), &all), expected[1]);
+        assert_eq!(
+            authority::visible(Some(&d), &one),
+            expected[3] || expected[4]
+        );
+    }
+    Ok(())
+}

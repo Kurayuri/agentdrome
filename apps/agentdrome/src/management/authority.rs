@@ -46,38 +46,50 @@ impl Delegation {
     }
 
     pub fn permits(&self, action: &Action, scope: &Scope) -> bool {
-        !action.local_only
-            && self.additional_permissions(action)
-            && (self.scopes.contains(action.permission)
-                || action.scoped
-                    && self.scopes.contains(&format!(
-                        "{}:{}:{}",
-                        action.permission, scope.app, scope.instance
-                    )))
+        self.additional_permissions(action)
+            && self
+                .scopes
+                .iter()
+                .any(|item| matches_grant(item, action, Some(scope)))
+    }
+}
+
+/// Use the same grammar for enrollment, discovery, execution and journal
+/// access. An instance called "default" is not a wildcard. In particular,
+/// changing a handler from instance to application scope invalidates any
+/// old instance grants without making the saved delegation unreadable.
+fn matches_grant(item: &str, action: &Action, target: Option<&Scope>) -> bool {
+    let mut parts = item.split(':');
+    if action.local_only || parts.next() != Some(action.permission) {
+        return false;
+    }
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => true,
+        (Some(app), None, None) => {
+            action.app_scoped
+                && valid_id(app)
+                && target.is_none_or(|s| s.app == app && s.instance == "default")
+        }
+        (Some(app), Some(instance), None) => {
+            action.scoped
+                && valid_id(app)
+                && valid_id(instance)
+                && target.is_none_or(|s| s.app == app && s.instance == instance)
+        }
+        _ => false,
     }
 }
 
 pub fn validate(scopes: &BTreeSet<String>) -> Outcome<()> {
-    if scopes.len() > 128 {
+    if scopes.len() > 128
+        || scopes.iter().any(|item| {
+            !modules()
+                .iter()
+                .flat_map(|m| m.actions())
+                .any(|action| matches_grant(item, action, None))
+        })
+    {
         return Err(invalid());
-    }
-    for item in scopes {
-        let parts = item.split(':').collect::<Vec<_>>();
-        let valid = match parts.as_slice() {
-            [name] => permissions().contains(name),
-            [name, app, instance] => {
-                valid_id(app)
-                    && valid_id(instance)
-                    && modules()
-                        .iter()
-                        .flat_map(|m| m.actions())
-                        .any(|a| !a.local_only && a.permission == *name && a.scoped)
-            }
-            _ => false,
-        };
-        if !valid {
-            return Err(invalid());
-        }
     }
     Ok(())
 }
@@ -112,15 +124,11 @@ pub fn current(app: &App, actor: &Actor) -> Outcome<Option<Delegation>> {
 
 pub fn visible(delegation: Option<&Delegation>, action: &Action) -> bool {
     delegation.is_none_or(|grant| {
-        !action.local_only
-            && grant.additional_permissions(action)
-            && grant.scopes.iter().any(|scope| {
-                scope == action.permission
-                    || action.scoped
-                        && scope
-                            .split_once(':')
-                            .is_some_and(|(name, _)| name == action.permission)
-            })
+        grant.additional_permissions(action)
+            && grant
+                .scopes
+                .iter()
+                .any(|item| matches_grant(item, action, None))
     })
 }
 

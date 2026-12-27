@@ -51,7 +51,7 @@ function identity(value: unknown): value is PeerIdentity {
 function scope(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const parts = value.split(':')
-  return (parts.length === 1 || parts.length === 3) && parts.every(validId)
+  return parts.length <= 3 && parts.every(validId)
 }
 
 function scopes(value: unknown): value is string[] {
