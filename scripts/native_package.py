@@ -90,26 +90,20 @@ def stage(folder, target, version, binaries, web, script, notice, desktop):
     shutil.copyfile(source_file(script), service)
     service.chmod(0o755)
     if windows:
-        helpers = sorted((script.parent / "windows").glob("*.ps1"))
-        if not {"tasks.ps1", "files.ps1"}.issubset(h.name for h in helpers):
-            raise SystemExit("Missing Windows service helper scripts")
         scripts = service.parent / "windows"
         scripts.mkdir()
-        for helper in helpers:
-            if not re.fullmatch(r"[A-Za-z0-9_.-]+\.ps1", helper.name):
-                raise SystemExit(f"Unexpected service helper: {helper.name}")
-            shutil.copyfile(source_file(helper), scripts / helper.name)
+        for name in ("files.ps1", "tasks.ps1"):
+            shutil.copyfile(source_file(script.parent / "windows" / name), scripts / name)
     app = folder / "apps/desktop"
     app.mkdir(parents=True)
     entry = app / "agentdrome-desktop"
     shutil.copyfile(source_file(desktop / entry.name), entry)
     entry.chmod(0o755)
-    for source in sorted(desktop.glob("*.py")):
-        if source.name in ("package_desktop.py", "desktop_window.py", "desktop_bus.py"):
-            continue
-        if not re.fullmatch(r"(?:desktop_[a-z_]+|agentdrome_taskbar)\.py", source.name):
-            raise SystemExit(f"Unexpected desktop file: {source.name}")
-        shutil.copyfile(source_file(source), app / source.name)
+    modules = runpy.run_path(str(source_file(desktop / "package_desktop.py")))["FILES"]
+    for name in (*modules, "desktop_share.py"):
+        if not re.fullmatch(r"(?:desktop_[a-z_]+|agentdrome_taskbar)\.py", name):
+            raise SystemExit(f"Unexpected desktop file: {name}")
+        shutil.copyfile(source_file(desktop / name), app / name)
     shutil.copyfile(source_file(notice), folder / "NOTICE")
     (folder / "README.zh-CN.md").write_bytes(guide(target, version, executable))
     files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())

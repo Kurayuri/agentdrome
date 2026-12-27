@@ -44,7 +44,9 @@ class NativePackage(unittest.TestCase):
         wanted, shipped, flags = API["release_selection"](project, host, node=False)
         self.assertEqual(wanted, {"agentdrome": "host"})
         self.assertEqual(shipped, {"agentdrome"})
-        self.assertIn("diagnostics-only", flags)
+        self.assertEqual(flags[-2:], ["--features", "diagnostics-only"])
+        with self.assertRaisesRegex(SystemExit, "diagnostics-only"):
+            API["release_selection"](project, dict(host, features={}), node=False)
         project["packages"].append(project["packages"][-1])
         with self.assertRaisesRegex(SystemExit, "Duplicate"):
             API["release_selection"](project, host, node=True)
