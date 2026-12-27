@@ -5,12 +5,23 @@ import { createHash } from 'node:crypto'
 import {
   chmodSync, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync,
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 const builtins = ['kicker', 'lmfpd', 'routing-fixed']
 
 export function distribution(binary) {
-  const path = join(dirname(binary), 'agentdrome-distribution.json')
+  // Extracted bundles intentionally exclude the development inventory. Only
+  // the primary test host may use the original build's copy, and only when
+  // its bytes match. A W15 candidate always supplies its own inventory.
+  const build = process.env.AGENTDROME_TEST_PACKAGE_BUILD
+  const primary = process.env.AGENTDROME_TEST_BIN
+  const packaged = build && primary && resolve(primary) === resolve(binary)
+  if (packaged) {
+    const reference = join(build, 'agentdrome')
+    assert(lstatSync(reference).isFile() && lstatSync(binary).isFile())
+    assert.equal(digest(binary), digest(reference), 'Build host does not match the extracted package')
+  }
+  const path = join(packaged ? build : dirname(binary), 'agentdrome-distribution.json')
   assert(lstatSync(path).isFile(), 'Expected the native build inventory alongside agentdrome')
   const table = JSON.parse(readFileSync(path, 'utf8'))
   assert.equal(table.format, 1)

@@ -118,6 +118,32 @@ def cordis_tests(binary, *, packaged, require_node):
             "--host-integration")
 
 
+def browser_tests(binary, web, fixtures, *, packaged, require_node):
+    environment = dict(fixtures, AGENTDROME_TEST_BIN=str(binary), AGENTDROME_TEST_WEB=str(web),
+                       AGENTDROME_TEST_PLUGINS=str(binary.parent), AGENTDROME_TEST_PACKAGE_BUILD="")
+    run(NPM, "run", "test:browser", cwd=WEB, **environment)
+    run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
+    run("node", "test/v03/package-frame.mjs", cwd=WEB, **environment)
+    if require_node or packaged:
+        with tempfile.TemporaryDirectory() as temp:
+            builder = ROOT / "examples/usage-brief/build.py"
+            packages = Path(temp) / "examples"
+            run(*PY, builder, "--output", packages)
+            for suite in ("packages", "services-plugins", "diagnostics", "impact", "handoff-m03"):
+                run("node", f"test/v03/{suite}.mjs", cwd=WEB, **environment,
+                    AGENTDROME_TEST_PACKAGES=str(packages))
+            pages = Path(temp) / "pages"
+            run(*PY, builder, "--pages", "--output", pages)
+            run("node", "test/v03/package-frame-host.mjs", cwd=WEB, **environment,
+                AGENTDROME_TEST_PACKAGES=str(pages))
+    if packaged:
+        # The four-machine journey uses the extracted Web, host and programs.
+        # W15 additionally needs the matching build's private reference table.
+        environment.update(AGENTDROME_TEST_PACKAGE_BUILD=fixtures["AGENTDROME_TEST_PROGRAMS"],
+                           AGENTDROME_TEST_NEXT_BIN="")
+        run("node", "apps/web/test/v03/acceptance/index.mjs", **environment)
+
+
 def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=False, require_node=False,
                 references=None):
     if sys.platform != "linux":
@@ -140,17 +166,7 @@ def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=Fa
     run(*PY, examples / "alternate-telemetry/test_roundtrip.py", "-v",
         TELEMETRY_BIN=str(binary.with_name("agentdrome-telemetry")))
     if browser:
-        environment = dict(AGENTDROME_TEST_BIN=str(binary), AGENTDROME_TEST_WEB=str(web),
-                           AGENTDROME_TEST_EXAMPLES=str(examples))
-        run(NPM, "run", "test:browser", cwd=WEB, **environment)
-        run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
-        run("node", "test/v03/package-frame.mjs", cwd=WEB, **environment)
-        if require_node or packaged:
-            with tempfile.TemporaryDirectory() as temp:
-                packages = Path(temp) / "examples"
-                run(*PY, ROOT / "examples/usage-brief/build.py", "--output", packages)
-                run("node", "test/v03/packages.mjs", cwd=WEB, **environment,
-                    AGENTDROME_TEST_PACKAGES=str(packages))
+        browser_tests(binary, web, fixtures, packaged=packaged, require_node=require_node)
 
 
 def test(project, browser, require_node=False):

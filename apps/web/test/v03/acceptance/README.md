@@ -8,6 +8,8 @@
 
 完整验收推荐运行 `./scripts/v03/acceptance`。它以启动时的 Git HEAD 创建独立临时源码目录，按锁文件离线构建，不包含工作区的未提交修改。为控制临时发行包大小，开发构建不附调试符号。两个版本、程序、插件、页面和脚本全部来自这个目录。报告通过校验后写入 `target/v03-w16/acceptance.json`。失败单列为 `failed-acceptance.json`，保留之前的成功结果。命令会清理自己的临时目录，保留用户的构建和依赖。只调试选定步骤可使用 `./scripts/v03/acceptance --only refresh,ledger,analysis`。
 
+Linux 发行包通过 `./scripts/framework package --offline --browser` 验收，测试使用解包后的宿主、随附程序、Cordis 资源和 Web。W15 读取同次编译的清单前先核对宿主摘要。构建前将 `AGENTDROME_TEST_REVISION` 设为源码对应的完整 Git 提交。发行报告单独保存到 `target/v03-w16/release/acceptance.json`。若从源码包构建，将该报告按原相对路径带回同版 Git 工作区，再用 `node apps/web/test/v03/acceptance/publish.mjs --release --check` 校验。
+
 在开发工作区直接运行时，先确保程序、矩阵与脚本来自同一提交。
 
 ```sh

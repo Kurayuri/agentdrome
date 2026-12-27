@@ -115,7 +115,7 @@ export function safe(text) {
 }
 
 export function report(selection) {
-  const directory = join(root, 'target/v03-w16')
+  const directory = join(root, 'target/v03-w16', process.env.AGENTDROME_TEST_PACKAGE_BUILD ? 'release' : '')
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const output = join(directory, (selection?.join('-') ?? 'acceptance') + '.json')
   const rows = inventory()

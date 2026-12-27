@@ -7,7 +7,9 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { command, inventory, order, root, safe, sourceDigest, sources } from './evidence.mjs'
 
-const path = 'target/v03-w16/acceptance.json'
+const args = new Set(process.argv.slice(2))
+assert(args.size === process.argv.length - 2 && [...args].every(arg => ['--check', '--release'].includes(arg)))
+const path = args.has('--release') ? 'target/v03-w16/release/acceptance.json' : 'target/v03-w16/acceptance.json'
 const output = 'docs/v0.3/acceptance.json'
 const report = JSON.parse(readFileSync(join(root, path), 'utf8'))
 assert.equal(report.result, 'complete', 'Only a complete W16 run can be published')
@@ -65,6 +67,5 @@ for (const { id, workflow, matrix, checks } of report.rows) {
 }
 assert.deepEqual([...declared.keys()], [], 'Some evidence checks were skipped')
 
-assert(process.argv.length === 2 || process.argv.length === 3 && process.argv[2] === '--check')
-if (process.argv[2] !== '--check') writeFileSync(join(root, output), JSON.stringify(report, null, 2) + '\n')
+if (!args.has('--check')) writeFileSync(join(root, output), JSON.stringify(report, null, 2) + '\n')
 console.log('W16 · ' + rows.size + ' workflows · ' + count + ' checks · ' + report.revision)

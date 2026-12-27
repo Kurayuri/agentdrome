@@ -67,6 +67,21 @@ it('rejects missing, extra, duplicate or reordered builtin declarations', () => 
   expect(() => distribution(current.binary)).toThrow(/Missing v1 reference/)
 })
 
+it('only accepts the build inventory for a byte-identical extracted primary host', () => {
+  const build = installation('verified', linked)
+  const extracted = join(home, 'release')
+  copyRelease(build, dirname(build.binary), extracted)
+  const binary = join(extracted, 'agentdrome')
+  expect(() => distribution(binary)).toThrow()
+  vi.stubEnv('AGENTDROME_TEST_BIN', binary)
+  vi.stubEnv('AGENTDROME_TEST_PACKAGE_BUILD', dirname(build.binary))
+  expect(distribution(binary).table).toEqual(build.table)
+  const next = installation('next')
+  expect(distribution(next.binary).table).toEqual(next.table)
+  writeFileSync(binary, 'different')
+  expect(() => distribution(binary)).toThrow(/does not match/)
+})
+
 it('checks all reference declarations and hashes even across a layout change', () => {
   const old = installation('old')
   const inventory = distribution(old.binary)
