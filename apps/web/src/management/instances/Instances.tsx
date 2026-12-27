@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query'
 import { Play, Plus, RotateCcw, Square, Trash2 } from 'lucide-react'
 import { Empty, Notice, Panel, Pending, time } from '../../ui'
 import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 import { managementError } from '../review'
 import { Connection } from './Connection'
-import { catalog, granted, target, type Account, type Instance, type List, type Mode } from './types'
+import { granted, target, type Account, type Instance, type Mode } from './types'
+import { useInstanceList } from './useInstanceList'
 
 function Create({ workspaces, accounts }: { workspaces: string[]; accounts: Account[] }) {
   const { preview } = useControl()
@@ -131,26 +133,9 @@ function Card({ item, account }: { item: Instance; account?: Account }) {
 function Contents() {
   const { node, query, allowed, scopes } = useControl()
   const broad = granted(scopes, 'instances.read')
-  const named = (scopes ?? []).filter(s => s.startsWith('instances.read:codex:'))
-    .map(s => s.slice('instances.read:codex:'.length)).filter(id => /^[0-9a-f-]{36}$/.test(id))
   const create = broad && allowed('instances.create') && granted(scopes, 'instances.manage')
-  const login = allowed('login.list') && granted(scopes, 'login.read')
-  const list = useQuery({
-    queryKey: ['management', node.id, 'instances', scopes],
-    queryFn: async ({ signal }) => {
-      if (broad) return catalog(await query<List>('instances.list', { app: 'codex' }, signal))
-      // A limited grant does not authorize enumerating the app's other IDs.
-      const instances: Instance[] = []
-      for (const instance of named) {
-        const result = catalog(await query<List>('instances.list', { app: 'codex', instance }, signal))
-        instances.push(...result.instances.filter(row => row.id === instance))
-      }
-      return { instances, workspaces: [] }
-    },
-    enabled: allowed('instances.list'),
-    staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false,
-    refetchInterval: data => !data.state.error && data.state.data?.instances.some(i => i.run?.running) ? 3500 : false,
-  })
+  const login = useAccess('codex').allowed('login.list')
+  const list = useInstanceList()
   const logins = useQuery({
     queryKey: ['management', node.id, 'instances-accounts', scopes],
     queryFn: async ({ signal }) => {

@@ -14,11 +14,24 @@ fn provider_permissions_are_narrow_scoped_and_deny_writes_by_default() {
         instance: "default".into(),
     };
     let grant = Delegation {
-        scopes: BTreeSet::from(["providers.read:codex:default".into()]),
+        scopes: BTreeSet::from(["providers.read:codex".into()]),
         ..Default::default()
     };
     for action in ACTIONS {
-        assert!(action.scoped && unique.insert(action.id));
+        assert!(unique.insert(action.id));
+        let launch = action.id == "providers.start";
+        assert_eq!(action.scoped, launch);
+        assert_eq!(action.app_scoped, !launch);
+        let old = Delegation {
+            scopes: BTreeSet::from([format!("{}:codex:default", action.permission)]),
+            ..Default::default()
+        };
+        assert_eq!(old.permits(action, &codex), launch);
+        if !launch {
+            assert!(
+                Scope::from_input(action, &json!({"app":"codex","instance":"desktop"})).is_err()
+            );
+        }
         assert_eq!(grant.permits(action, &codex), action.query());
         assert!(!grant.permits(action, &other));
         assert!(action.query() || action.risk == Risk::Privileged);

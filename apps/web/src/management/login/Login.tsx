@@ -4,6 +4,7 @@ import { ExternalLink, Fingerprint, Plus, ShieldCheck } from 'lucide-react'
 import { useIdentity } from '../../identity/Identity'
 import { Empty, Notice, Panel, Pending, time } from '../../ui'
 import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 import { managementError } from '../review'
 
 type App = 'codex' | 'agy'
@@ -51,7 +52,7 @@ const explanations: Record<string, string> = {
 // A device code belongs only to this mounted view. Keep it out of the query
 // cache, URLs, browser storage, clipboard automation and operation receipts.
 function useProgress(app: App, id?: string | null) {
-  const { query, epoch, allowed } = useControl()
+  const { query, epoch, allowed } = useAccess(app)
   const identity = useIdentity()
   const enabled = allowed('login.status') && identity.verified && !!id
   const [status, setStatus] = useState<Status>()
@@ -92,7 +93,7 @@ function useProgress(app: App, id?: string | null) {
 }
 
 function Progress({ status, account }: { status: Status; account: Account }) {
-  const { preview, allowed } = useControl()
+  const { preview, allowed } = useAccess(status.app)
   const { app, state, proof } = status
   const session = { app, attempt_id: status.attempt_id }
   const challenge = app === 'codex' && state === 'waiting' && status.verification_url === loginUrl
@@ -145,7 +146,7 @@ function Progress({ status, account }: { status: Status; account: Account }) {
 }
 
 function Accounts({ app }: { app: App }) {
-  const { node, local, query, preview, allowed, epoch } = useControl()
+  const { node, local, query, preview, allowed, epoch } = useAccess(app)
   const identity = useIdentity()
   const [name, setName] = useState('')
   const [authError, setAuthError] = useState(false)

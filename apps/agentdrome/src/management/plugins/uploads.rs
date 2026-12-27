@@ -26,13 +26,13 @@ pub const CHUNK: usize = 256 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Upload {
+pub(in crate::management) struct Upload {
     pub size: u64,
     pub sha256: String,
 }
 
 impl Upload {
-    pub(super) fn validate(&self) -> Outcome<()> {
+    pub(in crate::management) fn validate(&self) -> Outcome<()> {
         if !(1..=MAX_FILE).contains(&self.size)
             || self.sha256.len() != 64
             || !self
@@ -157,7 +157,7 @@ impl Uploads {
         Ok(entry)
     }
 
-    pub(super) fn begin(&self, ctx: &Context<'_>, upload: Upload) -> Outcome<Value> {
+    pub(in crate::management) fn begin(&self, ctx: &Context<'_>, upload: Upload) -> Outcome<Value> {
         let file = tempfile::tempfile_in(ctx.app.core.store().home()).map_err(storage)?;
         self.reserve(
             ctx,
@@ -180,7 +180,7 @@ impl Uploads {
         self.reserve(ctx, source, upload, Payload::Discovering)
     }
 
-    pub(super) fn list(&self, ctx: &Context<'_>) -> Outcome<Vec<Value>> {
+    pub(in crate::management) fn list(&self, ctx: &Context<'_>) -> Outcome<Vec<Value>> {
         let who = Principal::from(ctx);
         Ok(self
             .slots()?
@@ -188,6 +188,25 @@ impl Uploads {
             .filter(|(_, slot)| slot.who == who && !matches!(slot.payload, Payload::Discovering))
             .map(|(id, s)| s.describe(*id))
             .collect())
+    }
+
+    /// A catalog upload cannot be discovered or installed. A clone is read
+    /// using positional I/O, so concurrent previews never share a cursor.
+    pub(in crate::management) fn snapshot(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+        digest: &str,
+    ) -> Outcome<File> {
+        let mut slots = self.slots()?;
+        let slot = lookup(&mut slots, ctx, id)?;
+        if slot.file.sha256 != digest || ctx.action.id != "catalog.import" {
+            return Err(changed());
+        }
+        let Payload::Verified(file) = &slot.payload else {
+            return Err(changed());
+        };
+        file.try_clone().map_err(storage)
     }
 
     pub(super) fn verified(
@@ -214,6 +233,23 @@ impl Uploads {
             None
         };
         Ok((summary, file))
+    }
+
+    pub(in crate::management) fn write_chunk(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+        offset: u64,
+        data: String,
+    ) -> Outcome<Value> {
+        if data.is_empty() || data.len() > CHUNK.div_ceil(3) * 4 {
+            return Err(invalid());
+        }
+        let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+        let mut slots = self.slots()?;
+        lookup(&mut slots, ctx, id)?;
+        ctx.check()?;
+        append(&mut slots, id, offset, &bytes)
     }
 
     pub(super) fn store(
@@ -267,7 +303,12 @@ impl Uploads {
         Arc::try_unwrap(program).map_err(|_| changed())
     }
 
-    pub(super) fn discard(&self, ctx: &Context<'_>, id: Uuid, apply: bool) -> Outcome<Value> {
+    pub(in crate::management) fn discard(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+        apply: bool,
+    ) -> Outcome<Value> {
         let mut slots = self.slots()?;
         let entry = lookup(&mut slots, ctx, id)?.describe(id);
         if apply {
@@ -317,18 +358,13 @@ fn append(slots: &mut Slots, id: Uuid, offset: u64, bytes: &[u8]) -> Outcome<Val
 }
 
 pub fn upload_chunk(ctx: &Context<'_>, id: Uuid, offset: u64, data: String) -> Outcome<Value> {
-    if ctx.action.id != "plugins.upload"
-        || ctx.scope != &Scope::default()
-        || data.is_empty()
-        || data.len() > CHUNK.div_ceil(3) * 4
-    {
+    if ctx.action.id != "plugins.upload" || ctx.scope != &Scope::default() {
         return Err(invalid());
     }
-    let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
-    let mut slots = ctx.app.management.uploads.slots()?;
-    lookup(&mut slots, ctx, id)?;
-    ctx.check()?;
-    append(&mut slots, id, offset, &bytes)
+    ctx.app
+        .management
+        .uploads
+        .write_chunk(ctx, id, offset, data)
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@ import type { Provider } from '../../Accounts'
 import type { Caller } from '../../callers/policy'
 import type { Fields } from '../../contracts'
 import { pinnedFilters, validStatus, type Status } from '../../proxy/routes'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
+export { useAccess }
 
 export type App = 'codex' | 'agy'
 export interface Account {
@@ -22,20 +23,6 @@ export interface Directory {
 export type SaveNotice = (message: string) => void
 export const target = (p: Provider) => ({ app: p.app, id: p.id, revision: p.revision })
 export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
-
-// Discovery includes actions delegated for *any* scope. An Antigravity
-// grant must not enable a Codex credential form, or vice versa.
-export function useAccess(app: App) {
-  const control = useControl()
-  const { actions, scopes } = control
-  function allowed(id: string, instance = 'default') {
-    const action = actions.find(a => a.id === id && a.allowed)
-    if (!action) return false
-    return !scopes || !action.scoped || scopes.includes(action.permission) ||
-      scopes.includes([action.permission, app, instance].join(':'))
-  }
-  return { ...control, allowed }
-}
 
 export function checkedProvider(p: Provider, app: string) {
   return p?.app === app && uuid.test(p.id) && uuid.test(p.account_id) && p.assigned === false &&

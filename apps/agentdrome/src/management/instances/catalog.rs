@@ -106,6 +106,15 @@ pub(super) fn workspaces(ctx: &Context<'_>) -> Outcome<Workspaces> {
     Workspaces::for_owner(ctx.app.core.store().home(), &ctx.actor.owner)
 }
 
+/// A revision change would invalidate every referencing instance, including
+/// another operator's stopped instances. Do not expose their identifiers.
+pub(in crate::management) fn references_account(ctx: &Context<'_>, id: Uuid) -> Outcome<bool> {
+    Ok(Catalog::load(ctx)?
+        .rows
+        .values()
+        .any(|row| row.settings.account_id == id))
+}
+
 impl Catalog {
     pub fn load(ctx: &Context<'_>) -> Outcome<Self> {
         let table: Self = ctx

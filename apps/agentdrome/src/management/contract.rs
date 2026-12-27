@@ -23,12 +23,35 @@ pub struct Request {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Discover {},
-    Query { action: String, input: Value },
-    Preview { action: String, input: Value },
-    Confirm { id: Uuid, ticket: String },
-    Upload { id: Uuid, offset: u64, data: String },
-    Cancel { id: Uuid },
-    Get { id: Uuid },
+    Query {
+        action: String,
+        input: Value,
+    },
+    Preview {
+        action: String,
+        input: Value,
+    },
+    Confirm {
+        id: Uuid,
+        ticket: String,
+    },
+    Upload {
+        id: Uuid,
+        offset: u64,
+        data: String,
+    },
+    CatalogUpload {
+        app: String,
+        id: Uuid,
+        offset: u64,
+        data: String,
+    },
+    Cancel {
+        id: Uuid,
+    },
+    Get {
+        id: Uuid,
+    },
     List {},
 }
 

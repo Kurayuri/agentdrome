@@ -1,6 +1,8 @@
 //! Typed, target-owned Web operations. All side effects pass through a
 //! target-issued, single-use preview. Nothing here dispatches a CLI request.
 mod authority;
+mod catalog;
+mod chunks;
 mod collection;
 mod contract;
 mod delegation;
@@ -42,6 +44,7 @@ pub use contract::METHOD as RPC;
 fn modules() -> &'static [&'static dyn Module] {
     &[
         &collection::Collection,
+        &catalog::Catalog,
         &delegation::Delegates,
         &pairing::Pairing,
         &login::Login,
@@ -97,6 +100,7 @@ pub struct Management {
     instances: instances::Runtime,
     sessions: sessions::Access,
     uploads: plugins::Uploads,
+    catalog_uploads: plugins::Uploads,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
     // specific resource revision they are about to change.
@@ -113,6 +117,7 @@ impl Management {
             instances: Default::default(),
             sessions: Default::default(),
             uploads: Default::default(),
+            catalog_uploads: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),
         })
@@ -139,6 +144,7 @@ impl Management {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 let Some(app) = weak.upgrade() else { break };
                 app.management.uploads.prune();
+                app.management.catalog_uploads.prune();
                 if let Ok(mut journal) = app.management.journal() {
                     let _ = journal.prune(app.core.store());
                 }
@@ -393,24 +399,21 @@ async fn target(app: &App, actor: Actor, req: Request) -> Outcome<Value> {
             service.journal()?.preview(&ctx, generation, input, plan)?
         }
         Command::Upload { id, offset, data } => {
-            // Chunks can only extend an already-approved upload. The slot
-            // verifies the exact session, offset, byte count and file digest.
-            let (_, action) = lookup("plugins.upload")?;
-            let scope = Scope::default();
-            let revision = authority::authorize(app, &actor, action, &scope, true)?;
-            let ctx = Context {
-                app,
-                actor: &actor,
-                source: source.as_deref(),
-                operation: id,
-                scope: &scope,
-                action,
-                revision,
-            };
-            let receipt = plugins::upload_chunk(&ctx, id, offset, data)?;
-            ctx.check()?;
-            receipt
+            chunks::Channel::Plugin.receive(app, &actor, source.as_deref(), id, offset, data)?
         }
+        Command::CatalogUpload {
+            app: application,
+            id,
+            offset,
+            data,
+        } => chunks::Channel::Catalog(application).receive(
+            app,
+            &actor,
+            source.as_deref(),
+            id,
+            offset,
+            data,
+        )?,
         Command::Confirm { id, ticket } => {
             let app = service.console()?.app.upgrade().ok_or_else(unavailable)?;
             confirm(app, actor, id, ticket, source).await?

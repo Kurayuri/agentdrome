@@ -18,8 +18,8 @@ import { addCredential, addProvider, client, enableProxy, openProviders, upstrea
 
 const step = text => console.log('W08 remote · ' + text)
 const scopes = [
-  'providers.read', 'providers.credentials', 'providers.catalog', 'providers.configure',
-  'providers.callers', 'providers.start', 'login.read', 'login.manage',
+  'providers.read:codex', 'providers.credentials:codex', 'providers.catalog:codex', 'providers.configure:codex',
+  'providers.callers:codex', 'providers.start', 'login.read:codex', 'login.manage:codex',
   'instances.read', 'instances.manage', 'instances.control', 'instances.output', 'instances.interact',
 ]
 const label = '分机单次启动'
@@ -131,7 +131,7 @@ try {
   const { page } = hub
   step('Pair fresh consoles and check read-only controls and no implicit network request')
   await pairConsoles(hub, target, scopes)
-  await pairConsoles(hub, other, ['providers.read'])
+  await pairConsoles(hub, other, ['providers.read:codex'])
   await switchTarget(page, other.name)
   const panel = await openProviders(page)
   await panel.getByText('暂无本机 API 供应商').waitFor()
@@ -139,6 +139,9 @@ try {
   assert(await button(panel, '新增供应商').isDisabled())
   await button(panel, '路由与启动').click()
   await panel.getByText('当前只能查看代理设置。').waitFor()
+  await management(page).getByLabel('目标应用').selectOption('agy')
+  await management(page).getByText(/未获目标授权查看/).waitFor()
+  assert.equal(await button(management(page), '添加 API 账号').count(), 0)
   step('Enroll a new credential and configure the designated node without giving the hub a stored key')
   await switchTarget(page, target.name)
   const details = { name: '远程上游', model: 'proxy-model', credential: server.credential, endpoint: server.endpoint }

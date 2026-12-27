@@ -25,50 +25,50 @@ pub use sessions::Sessions;
 
 pub struct Login;
 static ACTIONS: &[Action] = &[
-    Action::new("login.list", "查看受管登录账号", "login.read", Risk::Read).scoped(),
+    Action::new("login.list", "查看受管登录账号", "login.read", Risk::Read).application(),
     Action::new(
         "login.create",
         "登记本机原生账号",
         "login.manage",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
     Action::new(
         "login.start",
         "发起官方登录",
         "login.manage",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
     Action::new(
         "login.verify",
         "回读目标登录身份",
         "login.manage",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
     Action::new(
         "login.status",
         "查看本次登录进度",
         "login.manage",
         Risk::SensitiveRead,
     )
-    .scoped(),
-    Action::new("login.cancel", "取消本次登录", "login.manage", Risk::Change).scoped(),
+    .application(),
+    Action::new("login.cancel", "取消本次登录", "login.manage", Risk::Change).application(),
     Action::new(
         "login.select",
         "切换受管账号",
         "login.manage",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
     Action::new(
         "login.bind",
         "核实并选择账号",
         "login.manage",
         Risk::Privileged,
     )
-    .scoped(),
+    .application(),
 ];
 
 #[derive(Deserialize)]

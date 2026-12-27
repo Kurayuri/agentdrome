@@ -2,6 +2,7 @@
 //! management operations. An installation never carries a grant or a binding.
 mod programs;
 mod uploads;
+pub(super) use uploads::Upload;
 pub use uploads::{Uploads, upload_chunk};
 
 use super::{contract::*, denied, invalid, storage};

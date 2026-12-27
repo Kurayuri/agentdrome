@@ -15,6 +15,7 @@ use super::{
 };
 use agentdrome_contracts::Outcome;
 use async_trait::async_trait;
+pub(super) use catalog::references_account;
 use catalog::{Catalog, Instance, Mode, Settings};
 use launch::{Launch, adapter};
 use protocol::{Client, unavailable};

@@ -37,7 +37,7 @@ fn destination(ctx: &Context<'_>, id: Uuid) -> Outcome<Option<Destination>> {
     ctx.app.core.store().get(&key(id)).map_err(storage)
 }
 
-pub(super) fn address(app: &str, protocol: &str, base: &str) -> Outcome<String> {
+pub(in crate::management) fn address(app: &str, protocol: &str, base: &str) -> Outcome<String> {
     let url = reqwest::Url::parse(base).map_err(|_| invalid())?;
     if !matches!(
         (app, protocol),
@@ -100,6 +100,36 @@ pub(in crate::management) fn handoff_reauthorized(
         return Err(denied());
     }
     pin.revision = pin.revision.checked_add(1).ok_or_else(invalid)?;
+    ctx.app.core.store().set(&key(id), &pin).map_err(storage)
+}
+
+/// A metadata-only update must never move an existing credential to a new
+/// destination or transfer ownership. A missing/stale pin stays unapproved.
+pub(in crate::management) fn retain_destination(
+    ctx: &Context<'_>,
+    before: &Value,
+    after: &Value,
+) -> Outcome<()> {
+    if ctx.action.id != "accounts.edit"
+        || before["id"] != after["id"]
+        || !local(before, &ctx.scope.app)
+        || !local(after, &ctx.scope.app)
+        || before["status"] != after["status"]
+    {
+        return Err(changed());
+    }
+    let Some((id, mut pin)) = approved(ctx, before)? else {
+        return if ctx.actor.local_to(ctx.app) {
+            Ok(())
+        } else {
+            Err(denied())
+        };
+    };
+    pin.revision = pin.revision.checked_add(1).ok_or_else(changed)?;
+    if after["revision"] != pin.revision {
+        return Err(changed());
+    }
+    ctx.check()?;
     ctx.app.core.store().set(&key(id), &pin).map_err(storage)
 }
 

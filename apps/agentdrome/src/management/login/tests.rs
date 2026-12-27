@@ -37,7 +37,20 @@ fn management_never_accepts_a_client_command_profile_or_credential() {
 #[test]
 fn only_the_list_is_passive_and_login_challenges_require_recent_verification() {
     for action in Login.actions() {
-        assert!(action.scoped && !action.local_only);
+        assert!(action.app_scoped && !action.scoped && !action.local_only);
+        let scope = contract::Scope {
+            app: "codex".into(),
+            instance: "default".into(),
+        };
+        let grant = |suffix: &str| authority::Delegation {
+            scopes: [format!("{}:{suffix}", action.permission)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        assert!(grant("codex").permits(action, &scope));
+        assert!(!grant("agy").permits(action, &scope));
+        assert!(!grant("codex:default").permits(action, &scope));
         match action.id {
             "login.list" => {
                 assert!(action.query() && !action.verified() && action.permission == "login.read")

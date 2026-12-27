@@ -14,7 +14,10 @@ const Handoff = lazy(() => import('./handoff/Handoff').then(({ Handoff }) => ({ 
 const Refresh = lazy(() => import('./refresh/Refresh').then(({ Refresh }) => ({ default: Refresh })))
 const Automation = lazy(() => import('./automation/Automation').then(({ Automation }) => ({ default: Automation })))
 const Updates = lazy(() => import('./updates/Updates').then(({ Updates }) => ({ default: Updates })))
+const Accounts = lazy(() => import('./catalog/Accounts').then(({ Accounts }) => ({ default: Accounts })))
 const Ledger = lazy(() => import('./ledger/Ledger').then(({ Ledger }) => ({ default: Ledger })))
+const Projects = lazy(() => import('./catalog/Projects').then(({ Projects }) => ({ default: Projects })))
+const Native = lazy(() => import('./catalog/Native').then(({ Native }) => ({ default: Native })))
 
 export const panels = {
   collection: ['采集计划', Collection, '数据与任务'],
@@ -22,8 +25,11 @@ export const panels = {
   automation: ['检测与通知', Automation, '数据与任务'],
   ledger: ['账本与投递', Ledger, '数据与任务'],
   login: ['官方登录', Login, '账号与开发'],
+  accounts: ['账号与分配', Accounts, '账号与开发'],
+  native: ['原生客户端', Native, '账号与开发'],
   instances: ['受管实例', Instances, '账号与开发'],
   providers: ['供应商与代理', Providers, '账号与开发'],
+  projects: ['项目配置', Projects, '账号与开发'],
   sessions: ['会话与迁移', Sessions, '账号与开发'],
   plugins: ['插件与套件', Plugins, '扩展与运维'],
   handoff: ['状态交接', Handoff, '扩展与运维'],

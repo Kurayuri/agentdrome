@@ -5,7 +5,9 @@ mod credential;
 mod launch;
 mod routing;
 
-pub(super) use credential::{handoff_destination, handoff_reauthorized, handoff_references};
+pub(super) use credential::{
+    address, handoff_destination, handoff_reauthorized, handoff_references, retain_destination,
+};
 
 use super::{
     authority,
@@ -20,11 +22,11 @@ use serde_json::{Value, json};
 pub struct Providers;
 
 const fn read(id: &'static str, title: &'static str) -> Action {
-    Action::new(id, title, "providers.read", Risk::Read).scoped()
+    Action::new(id, title, "providers.read", Risk::Read).application()
 }
 
 const fn manage(id: &'static str, title: &'static str, permission: &'static str) -> Action {
-    Action::new(id, title, permission, Risk::Privileged).scoped()
+    Action::new(id, title, permission, Risk::Privileged).application()
 }
 
 static ACTIONS: &[Action] = &[
@@ -57,7 +59,13 @@ static ACTIONS: &[Action] = &[
     manage("providers.disable", "停用按次代理", "providers.configure"),
     manage("providers.caller", "保存代理调用限额", "providers.callers"),
     manage("providers.revoke", "撤销代理调用方", "providers.callers"),
-    manage("providers.start", "仅本次经代理启动", "providers.start"),
+    Action::new(
+        "providers.start",
+        "仅本次经代理启动",
+        "providers.start",
+        Risk::Privileged,
+    )
+    .scoped(),
 ];
 
 /// The target chooses every v1 capability. Resolve against the checked-in
