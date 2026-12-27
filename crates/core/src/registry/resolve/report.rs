@@ -3,10 +3,10 @@
 mod edges;
 #[cfg(all(test, unix))]
 mod tests;
-use super::{Owner, Registry, Target, eligible};
+use super::{Owner, Plugin, Registry, Target, eligible};
 use crate::lifecycle::{Availability, Lifecycle, ServiceKey};
 use crate::{Core, Grants, internal_error, registry::bad};
-use agentdrome_contracts::{Invoke, Outcome, valid_id};
+use agentdrome_contracts::{Capability, ExecutionKind, Invoke, Outcome, valid_id};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,6 +19,22 @@ struct Query {
     #[serde(default)]
     instance: String,
     version: u16,
+}
+
+/// One consistent read for the selected dependency chain and both graph
+/// directions. CLI resolution checks manifests, with no background runtime.
+#[derive(Default)]
+struct Receipts(Option<BTreeMap<String, Vec<String>>>);
+
+impl Receipts {
+    fn ready(&self, plugin: &Plugin, capability: &Capability) -> bool {
+        plugin.info.execution != Some(ExecutionKind::Cordis)
+            || self.0.as_ref().is_none_or(|ready| {
+                ready
+                    .get(plugin.id())
+                    .is_some_and(|names| names.contains(&capability.id))
+            })
+    }
 }
 
 impl Core {
@@ -84,8 +100,12 @@ impl Core {
         let snapshot = self.registry.pin().await;
         let grants = self.grants.clone();
         let lifecycle = self.lifecycle.clone();
+        #[cfg(target_os = "linux")]
+        let receipts = Receipts(self.scripts.acknowledged(&req));
+        #[cfg(not(target_os = "linux"))]
+        let receipts = Receipts::default();
         tokio::task::spawn_blocking(move || {
-            snapshot.explain(&grants, &lifecycle, &node, &req, query.version)
+            snapshot.explain(&grants, &lifecycle, &node, &req, query.version, &receipts)
         })
         .await
         .map_err(internal_error)
@@ -100,6 +120,7 @@ impl Registry {
         node: &str,
         req: &Invoke,
         version: u16,
+        receipts: &Receipts,
     ) -> Value {
         let group = self.group(&req.capability);
         let owner = self.effective_in(&self.config, req, group).ok().flatten();
@@ -117,19 +138,25 @@ impl Registry {
                 app: &req.app,
                 instance: &req.instance,
             };
-            dependencies =
-                match self.check_injected(grants, target, s.provider, s.capability, &[], None) {
-                    Ok(()) => {
-                        availability = Availability::Ready;
-                        json!({"status":availability, "reason":null, "chain":[]})
-                    }
-                    Err(blocked) => {
-                        let mut report = json!(blocked);
-                        availability = Availability::Waiting;
-                        report["status"] = json!(availability);
-                        report
-                    }
-                };
+            dependencies = match self.walk_injected(
+                grants,
+                target,
+                (s.provider, s.capability),
+                &[],
+                None,
+                |plugin, cap| receipts.ready(plugin, cap),
+            ) {
+                Ok(()) => {
+                    availability = Availability::Ready;
+                    json!({"status":availability, "reason":null, "chain":[]})
+                }
+                Err(blocked) => {
+                    let mut report = json!(blocked);
+                    availability = Availability::Waiting;
+                    report["status"] = json!(availability);
+                    report
+                }
+            };
             Ok(s.provider.id())
         });
         let (via, binding) = match owner {
@@ -186,7 +213,7 @@ impl Registry {
                 json!({"plugin":id,"version":null,"reason":"missing_plugin"}),
             );
         }
-        let (edges, omitted_edges) = edges::report(self, grants, node, req, version);
+        let (edges, omitted_edges) = edges::report(self, grants, node, req, version, receipts);
         json!({
             "node":node, "generation":self.generation, "app":req.app,
             "instance":req.instance, "capability":req.capability, "version":version,

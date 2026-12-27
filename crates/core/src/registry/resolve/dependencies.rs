@@ -102,31 +102,43 @@ impl Registry {
     /// This walk is iterative. A wide graph and a long chain both have a
     /// finite work budget, independent of the maximum callback stack depth.
     /// Only failed local diagnostics allocate a full path of service keys.
-    pub(crate) fn check_injected(
-        &self,
+    pub(crate) fn check_injected<'a>(
+        &'a self,
         grants: &Grants,
         target: Target<'_>,
-        root: &Plugin,
-        cap: &Capability,
+        root: &'a Plugin,
+        cap: &'a Capability,
         ancestors: &[String],
         lease: Option<&Lease>,
-    ) -> Result<(), Waiting> {
-        self.walk_injected(grants, target, (root, cap), ancestors, lease, |_, _| true)
+    ) -> Result<Vec<(&'a Plugin, &'a Capability)>, Waiting> {
+        // Collect in dependency order, but never activate a worker until
+        // the entire graph, including every incoming grant, has passed.
+        let mut scripts = Vec::new();
+        self.walk_injected(grants, target, (root, cap), ancestors, lease, |p, c| {
+            if c.id != cap.id && p.info.execution == Some(ExecutionKind::Cordis) {
+                scripts.push((p, c));
+            }
+            true
+        })?;
+        Ok(scripts)
     }
 
-    /// A resident view can additionally require a ready acknowledgement
-    /// for each selected script. It shares all ordinary injection checks.
-    pub(in crate::registry) fn walk_injected(
-        &self,
+    /// Visit verified capabilities in postorder, including the root.
+    /// Resident views can require an acknowledgement for each exact scope.
+    pub(in crate::registry) fn walk_injected<'a>(
+        &'a self,
         grants: &Grants,
         target: Target<'_>,
-        (root, cap): (&Plugin, &Capability),
+        (root, cap): (&'a Plugin, &'a Capability),
         ancestors: &[String],
         lease: Option<&Lease>,
-        mut available: impl FnMut(&Plugin, &Capability) -> bool,
+        mut available: impl FnMut(&'a Plugin, &'a Capability) -> bool,
     ) -> Result<(), Waiting> {
         if cap.inject.is_empty() {
-            return Ok(());
+            return available(root, cap).then_some(()).ok_or_else(|| Waiting {
+                reason: "waiting",
+                chain: vec![target.point(Some(root.id()), &cap.id, cap.version)],
+            });
         }
         let initial = Frame::new(root, cap);
         let mut path = BTreeSet::from([initial.key()]);
@@ -136,6 +148,18 @@ impl Registry {
         let mut remaining = 4096usize;
         while let Some(frame) = stack.last_mut() {
             let Some(name) = frame.capability.inject.get(frame.next) else {
+                if !available(frame.plugin, frame.capability) {
+                    return Err(Waiting {
+                        reason: "waiting",
+                        chain: stack
+                            .iter()
+                            .map(|frame| {
+                                let (id, name, version) = frame.key();
+                                target.point(Some(id), name, version)
+                            })
+                            .collect(),
+                    });
+                }
                 let key = frame.key();
                 path.remove(&key);
                 checked.insert(key);
@@ -188,9 +212,6 @@ impl Registry {
             }
             if checked.contains(&key) {
                 continue;
-            }
-            if !available(service.provider, service.capability) {
-                return Err(fail("waiting", Some(id)));
             }
             let first = verified.insert(id);
             if first && let Some(lease) = lease {

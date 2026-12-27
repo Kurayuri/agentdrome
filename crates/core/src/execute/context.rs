@@ -19,6 +19,8 @@ pub(super) struct Context<'a> {
     pub audit: Option<&'a super::audit::Trace<'a>>,
     #[cfg(target_os = "linux")]
     pub ancestor: Option<&'a Context<'a>>,
+    #[cfg(target_os = "linux")]
+    pub required: std::sync::OnceLock<super::script::Required>,
     pub trusted_caller: bool,
 }
 
@@ -38,6 +40,8 @@ impl<'a> Context<'a> {
             audit: None,
             #[cfg(target_os = "linux")]
             ancestor: None,
+            #[cfg(target_os = "linux")]
+            required: Default::default(),
             trusted_caller: false,
         }
     }
@@ -78,6 +82,8 @@ impl<'a> Context<'a> {
             audit: self.audit,
             #[cfg(target_os = "linux")]
             ancestor: Some(self),
+            #[cfg(target_os = "linux")]
+            required: Default::default(),
             trusted_caller: self.plugin.is_distribution(),
         })
     }

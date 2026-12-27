@@ -37,6 +37,7 @@ pub(super) struct Edge<'a> {
 struct View<'a> {
     registry: &'a Registry,
     grants: &'a Grants,
+    receipts: &'a super::Receipts,
     target: Target<'a>,
     verified: BTreeMap<(&'a str, &'a str), bool>,
     seen: BTreeSet<(Key<'a>, Key<'a>)>,
@@ -50,10 +51,12 @@ pub(super) fn report<'a>(
     node: &'a str,
     req: &'a Invoke,
     version: u16,
+    receipts: &'a super::Receipts,
 ) -> (Vec<Edge<'a>>, usize) {
     let mut view = View {
         registry,
         grants,
+        receipts,
         target: Target {
             node,
             app: &req.app,
@@ -148,6 +151,8 @@ impl<'a> View<'a> {
             Some("forbidden")
         } else if !self.available(&service) {
             Some("missing")
+        } else if !self.receipts.ready(service.provider, service.capability) {
+            Some("waiting")
         } else {
             None
         };

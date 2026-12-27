@@ -104,8 +104,14 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"total":7}}\n'"#,
             .requires("brief.show")
             .requires("brief.help")
             .capability(Capability::new("report.read", "Report", Effect::Read))
+            .capability(
+                Capability::new("report.cached", "Summary", Effect::Read).inject("brief.show"),
+            )
             .capability(Capability::new("report.change", "Change", Effect::Write)),
         r#"case "$frame" in
+    *'"capability":"report.cached"'*) echo called >> "$AGENTDROME_HOME/dispatched"
+        echo '{"jsonrpc":"2.0","id":1,"result":"local"}'
+        exit 0 ;;
     *'"loop":true'*) echo '{"jsonrpc":"2.0","id":2,"method":"host.call","params":{"capability":"brief.help","input":{"try":"report.read"}}}';;
     *) echo '{"jsonrpc":"2.0","id":2,"method":"host.call","params":{"capability":"brief.show","input":{"query":true}}}';;
 esac
@@ -162,6 +168,26 @@ async fn manage(core: &Core, name: &str, args: Value) -> Outcome<()> {
         .operation_id
         .unwrap();
     core.confirm(&id, Origin::Cli).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Node.js 24 and offline Cordis assets"]
+async fn a_v1_handler_needs_a_ready_script_even_on_a_cache_hit() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let core = host(tmp.path()).await?;
+    let assets = tmp.path().join("runtime/cordis");
+    let offline = tmp.path().join("offline");
+    let dispatched = core.store.home().join("dispatched");
+    fs::rename(&assets, &offline)?;
+    assert!(invoke(&core, "report.cached", json!({})).await.is_err());
+    assert!(!dispatched.exists());
+    fs::rename(offline, assets)?;
+    assert_eq!(invoke(&core, "report.cached", json!({})).await?, "local");
+    assert_eq!(fs::read_to_string(dispatched)?, "called\n");
+    assert!(!core.store.home().join("seen").exists());
+    let marks = core.store.home().join("cordis/brief/marks");
+    assert_eq!(fs::read_to_string(marks)?, "open cli\nclose cli\n");
     Ok(())
 }
 

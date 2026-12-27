@@ -132,10 +132,18 @@ impl Executor<'_> {
         context.check(self.registry)?;
         // Dropping this future cancels the outstanding backend operation
         // together with its descendants. No scope can extend its parent.
+        let execute = async {
+            let result = self.execute(context, stream, dispatched).await;
+            #[cfg(target_os = "linux")]
+            if let Some(required) = context.required.get() {
+                required.close().await?;
+            }
+            result
+        };
         let result = tokio::select! {
             biased;
             _ = context.lease.revoked() => Err(Fault::new("forbidden", "Plugin authorization was revoked")),
-            result = timeout_at(context.deadline, self.execute(context, stream, dispatched)) => result.map_err(|_| deadline())?,
+            result = timeout_at(context.deadline, execute) => result.map_err(|_| deadline())?,
         };
         context.check(self.registry)?;
         result.map_err(|error| {
@@ -180,7 +188,8 @@ impl Executor<'_> {
         }
         let key = ServiceKey::for_call(call, plugin.id(), cap.version);
         let generation = self.lifecycle.observe(self.registry, self.grants, &key);
-        self.registry
+        let _required = self
+            .registry
             .check_injected(
                 self.grants,
                 call.into(),
@@ -204,6 +213,15 @@ impl Executor<'_> {
         let verified = self.registry.verified(plugin)?;
         verified.check(&cap.id)?;
         context.check(self.registry)?;
+        #[cfg(target_os = "linux")]
+        if !_required.is_empty() {
+            self.prepare_required(context, _required)
+                .await
+                .inspect_err(|_| {
+                    audit::blocked(context, audit::Block::Unavailable);
+                })?;
+            context.check(self.registry)?;
+        }
         let activity = self.lifecycle.enter(
             key,
             generation,

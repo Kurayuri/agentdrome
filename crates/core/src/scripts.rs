@@ -54,6 +54,33 @@ pub(crate) struct Session {
 }
 
 impl Host {
+    /// Read one target without starting a worker or waiting for an in-flight
+    /// mount. A standalone CLI has no resident scopes to report.
+    pub(crate) fn acknowledged(
+        &self,
+        request: &agentdrome_contracts::Invoke,
+    ) -> Option<BTreeMap<String, Vec<String>>> {
+        match self.mode.load(Ordering::Acquire) {
+            CLI => return None,
+            SERVER => {}
+            _ => return Some(BTreeMap::new()),
+        }
+        let target = plan::Target {
+            app: request.app.clone(),
+            instance: request.instance.clone(),
+        };
+        let workers = self.workers.lock().unwrap().clone();
+        Some(
+            workers
+                .into_iter()
+                .filter_map(|(id, worker)| {
+                    let (_, capabilities) = worker.try_lock().ok()?.acknowledged(&target)?;
+                    Some((id, capabilities))
+                })
+                .collect(),
+        )
+    }
+
     /// A navigation read cannot discover or launch a script. Only a complete
     /// acknowledgement for this exact resident scope publishes an entry.
     pub(crate) fn page_activation(
@@ -65,13 +92,13 @@ impl Host {
             return None;
         }
         let worker = self.workers.lock().unwrap().get(plugin)?.clone();
-        worker.try_lock().ok()?.page_activation(
-            &plan::Target {
-                app: request.app.clone(),
-                instance: request.instance.clone(),
-            },
-            &request.capability,
-        )
+        let (generation, capabilities) = worker.try_lock().ok()?.acknowledged(&plan::Target {
+            app: request.app.clone(),
+            instance: request.instance.clone(),
+        })?;
+        capabilities
+            .contains(&request.capability)
+            .then_some(generation)
     }
 
     #[cfg(test)]

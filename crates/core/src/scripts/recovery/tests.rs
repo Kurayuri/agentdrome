@@ -95,7 +95,13 @@ fn candidate() -> Outcome<PackageChange> {
                     Capability::new("sample.dependent", "Read", Effect::Read)
                         .inject("other.private"),
                 ),
-                "ctx.ad.handle('sample.dependent', (_, req) => req.services['other.private'].call({}), {inject:['other.private']})",
+                r#"ctx.ad.handle('sample.dependent', (input, req) => {
+                    if (input.local) {
+                      mark('dependent', 'called\n')
+                      return 'local'
+                    }
+                    return req.services['other.private'].call({})
+                }, {inject:['other.private']})"#,
             )
         } else {
             (
@@ -132,6 +138,18 @@ async fn manage(core: &Core, action: &str, id: &str) -> Outcome<()> {
         .await?;
     core.confirm(&preview.operation_id.unwrap(), Origin::Cli)
         .await?;
+    Ok(())
+}
+
+async fn allow_other(core: &Core, allowed: bool) -> Outcome<()> {
+    let allow = if allowed {
+        vec!["other.private"]
+    } else {
+        vec![]
+    };
+    let req = Invoke::new("plugin.authorize", json!({"id":"sample","allow":allow}));
+    let op = core.invoke(req, Origin::Cli).await?.operation_id.unwrap();
+    core.confirm(&op, Origin::Cli).await?;
     Ok(())
 }
 

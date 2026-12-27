@@ -34,6 +34,7 @@ async fn missing_node_can_be_repaired_and_retried_in_place() -> anyhow::Result<(
         return Ok(());
     };
     let (_root, core) = fixture().await?;
+    allow_other(&core, true).await?;
     let server = core.start_script_services();
     let sample = wait(&core, "sample", "waiting_runtime").await;
     wait(&core, "other", "waiting_runtime").await;
@@ -69,7 +70,58 @@ async fn missing_node_can_be_repaired_and_retried_in_place() -> anyhow::Result<(
     assert_eq!(status(&core, "other")["state"], "waiting_runtime");
     assert_eq!(restarts(&core, "sample"), 1);
     assert_eq!(restarts(&core, "other"), 0);
+    // Restoring one component must not silently restore a required provider.
+    // Even a local cache hit in the dependent handler requires a live scope.
+    let marker = core.store.home().join("cordis/sample/dependent");
+    let local = Invoke::new("sample.dependent", json!({"local":true}));
+    let blocked = core.invoke(local.clone(), Origin::Local).await;
+    assert!(
+        blocked.is_err() && !marker.exists(),
+        "dependent ran without other"
+    );
+    for cap in ["sample.dependent", "other.private"] {
+        let state = resolution(&core, cap).await?;
+        assert_eq!(state["dependencies"]["status"], "waiting");
+        assert_eq!(state["state"]["availability"], "waiting");
+        let chain = state["dependencies"]["chain"].as_array().unwrap();
+        assert_eq!(chain[0]["capability"], cap);
+        assert_eq!(chain.last().unwrap()["capability"], "other.private");
+    }
+    assert_eq!(status(&core, "other")["state"], "waiting_runtime");
+    assert_eq!(
+        core.retry_script("other", epoch, |_| Ok(())).await?["state"],
+        "ready"
+    );
+    for cap in ["sample.dependent", "other.private"] {
+        let state = resolution(&core, cap).await?;
+        assert_eq!(state["dependencies"]["status"], "ready");
+        assert_eq!(state["state"]["availability"], "ready");
+    }
+    assert_eq!(core.invoke(local, Origin::Local).await?.result, "local");
+    assert_eq!(fs::read_to_string(marker)?, "called\n");
+    let mut fresh = Invoke::new("sample.dependent", json!({})).app("docs");
+    fresh.instance = "second".into();
+    assert_eq!(core.invoke(fresh, Origin::Local).await?.result, "granted");
     server.shutdown().await?;
+    Ok(())
+}
+
+async fn resolution(core: &Core, name: &str) -> Outcome<Value> {
+    core.explain_resolution(json!({"capability":name,"app":"","version":1}))
+        .await
+}
+
+#[tokio::test]
+#[ignore = "requires Node.js 24 and offline Cordis assets"]
+async fn cli_scopes_one_required_provider_to_the_call_and_releases_it() -> anyhow::Result<()> {
+    let (_root, core) = fixture().await?;
+    allow_other(&core, true).await?;
+    let dir = core.store.home().join("cordis/other");
+    let query = Invoke::new("sample.dependent", json!({}));
+    assert_eq!(core.invoke(query, Origin::Cli).await?.result, "granted");
+    assert_eq!(fs::read_to_string(dir.join("mounts"))?.lines().count(), 1);
+    assert_eq!(fs::read_to_string(dir.join("closed"))?, "cli\n");
+    assert_eq!(core.script_status()["plugins"], json!([]));
     Ok(())
 }
 

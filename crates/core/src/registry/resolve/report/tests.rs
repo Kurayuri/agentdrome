@@ -55,6 +55,7 @@ impl Fixture {
             "local",
             &req,
             version,
+            &Receipts::default(),
         );
         let wire = report.to_string();
         assert!(!wire.contains("private title") && !wire.contains("private details"));

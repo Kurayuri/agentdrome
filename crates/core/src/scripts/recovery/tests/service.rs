@@ -219,19 +219,8 @@ async fn broken_pipe_recovers_requested_scopes_and_disabling_preempts_backoff() 
 #[tokio::test]
 #[ignore = "requires Node.js 24 and offline Cordis assets"]
 async fn a_recovered_worker_cannot_reuse_a_withdrawn_provider() -> anyhow::Result<()> {
-    async fn change(core: &Core, allowed: bool) -> Outcome<()> {
-        let allow = if allowed {
-            vec!["other.private"]
-        } else {
-            vec![]
-        };
-        let req = Invoke::new("plugin.authorize", json!({"id":"sample","allow":allow}));
-        let op = core.invoke(req, Origin::Cli).await?.operation_id.unwrap();
-        core.confirm(&op, Origin::Cli).await?;
-        Ok(())
-    }
     let (_root, core) = fixture().await?;
-    change(&core, true).await?;
+    allow_other(&core, true).await?;
     let server = core.start_script_services();
     let query = Invoke::new("sample.dependent", json!({}));
     assert_eq!(
@@ -244,11 +233,11 @@ async fn a_recovered_worker_cannot_reuse_a_withdrawn_provider() -> anyhow::Resul
             .is_err()
     );
     wait(&core, "sample", "backoff").await;
-    change(&core, false).await?;
+    allow_other(&core, false).await?;
     wait(&core, "sample", "ready").await;
     assert!(core.invoke(query.clone(), Origin::Local).await.is_err());
     let live = invoke(&core, "sample", json!({})).await?;
-    change(&core, true).await?;
+    allow_other(&core, true).await?;
     assert_eq!(core.invoke(query, Origin::Local).await?.result, "granted");
     assert_eq!(invoke(&core, "sample", json!({})).await?, live);
     assert_eq!(restarts(&core, "sample"), 1);

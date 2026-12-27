@@ -103,18 +103,12 @@ impl Mounted {
 }
 
 impl Worker {
-    pub fn page_activation(&self, target: &Target, capability: &str) -> Option<u64> {
+    pub fn acknowledged(&self, target: &Target) -> Option<(u64, Vec<String>)> {
         let scope = self.scopes.get(target)?;
         if scope.updating || self.recovery.admit().is_err() {
             return None;
         }
-        scope
-            .service
-            .ready()
-            .ok()?
-            .iter()
-            .any(|name| name == capability)
-            .then_some(scope.generation)
+        Some((scope.generation, scope.service.ready().ok()?))
     }
 
     pub fn targets(&self) -> impl Iterator<Item = &Target> {

@@ -19,7 +19,7 @@ impl Core {
         }
         registry.verify_service(plugin, name).ok()?;
         let mut scripts = vec![];
-        let mut ready = |provider: &Plugin, capability: &Capability| {
+        let ready = |provider: &Plugin, capability: &Capability| {
             if provider.info.execution != Some(ExecutionKind::Cordis) {
                 return true;
             }
@@ -31,9 +31,6 @@ impl Core {
             scripts.push(generation);
             true
         };
-        if !ready(plugin, cap) {
-            return None;
-        }
         registry
             .walk_injected(
                 &self.grants,
