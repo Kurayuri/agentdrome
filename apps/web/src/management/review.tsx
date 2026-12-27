@@ -9,6 +9,7 @@ import { packageChange, validPlan } from './plugins/packages-model'
 import { retryPlan, states } from './plugins/diagnostics-model'
 import { PageReview, pageReport, type PageTarget } from './PageReview'
 import { extractImpact } from './plugins/impact-model'
+import { GatewayReview, useReapproval } from './providers/Reapproval'
 
 const LedgerReview = lazy(() => import('./ledger/LedgerReview').then(({ LedgerReview }) => ({ default: LedgerReview })))
 const PackageReview = lazy(() => import('./plugins/packages-review').then(({ PackageReview }) => ({ default: PackageReview })))
@@ -150,10 +151,12 @@ export function Review({ draft, close, pageTarget }: {
   const retry = action.id === 'plugins.retry'
   const restart = retry && action.risk === 'privileged' && retryPlan(draft.review) ? draft.review : undefined
   const impact = extractImpact(action.id, draft.review, node.id, operation.scope)
+  const gateway = action.id === 'providers.reapprove'
+  const reapproval = useReapproval(draft)
   const page = action.id === 'plugins.page_write'
   const report = page && action.risk === 'privileged' && action.permission === action.id &&
     pageTarget?.entry.node === node.id ? pageReport(draft.review, pageTarget) : undefined
-  const blocked = draft.review.safe === false || (page && !report) ||
+  const blocked = draft.review.safe === false || (page && !report) || (gateway && !reapproval) ||
     (bundle && !plan) || (retry && !restart) || !!impact.invalid
   const verify = !blocked && action.risk === 'privileged' && !identity.verified
   useEffect(() => {
@@ -214,6 +217,8 @@ export function Review({ draft, close, pageTarget }: {
               </section> : <Notice>缺少可重试脚本的有效状态，请重新检查。</Notice> :
               page ? report && pageTarget ? <PageReview target={pageTarget} report={report} /> :
                 <Notice>插件预演与当前页面目标或代际不符。</Notice> :
+              gateway ? reapproval ? <GatewayReview plan={reapproval} /> :
+                <Notice>目标、权限或原路由核准内容不匹配，请取消后重新核对。</Notice> :
               <Details value={impact.details} />}
             {impact.invalid && <Notice>影响报告与目标或操作范围不符，或格式不完整。</Notice>}
             {impact.missing && <Notice>目标未提供能力影响预览。请先核对依赖和现有绑定。</Notice>}

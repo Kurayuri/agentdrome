@@ -125,6 +125,11 @@ def browser_tests(binary, web, fixtures, *, packaged, require_node):
     run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
     run("node", "test/v03/package-frame.mjs", cwd=WEB, **environment)
     if require_node or packaged:
+        if os.environ.get("AGENTDROME_BASELINE_DIR"):
+            run("node", "test/v03/gateway-upgrade.mjs", cwd=WEB, **environment)
+        else:
+            print("SKIP gateway-upgrade: set AGENTDROME_BASELINE_DIR to the verified 0.2.1 directory",
+                  flush=True)
         with tempfile.TemporaryDirectory() as temp:
             builder = ROOT / "examples/usage-brief/build.py"
             packages = Path(temp) / "examples"

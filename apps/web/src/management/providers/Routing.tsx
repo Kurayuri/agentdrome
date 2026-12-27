@@ -10,6 +10,7 @@ import { Notice, Pending, time, translate } from '../../ui'
 import { managementError } from '../review'
 import { useAccess, useRoute, type App, type Directory, type SaveNotice } from './data'
 import { Launch } from './Launch'
+import { Reapproval } from './Reapproval'
 
 function Active({ status }: { status: Status }) {
   const { app, route, ready } = status
@@ -31,7 +32,7 @@ function Active({ status }: { status: Status }) {
         </div>)}
       <small>收发正文的协议插件 · {route.adapter.id} · {route.adapter.version}</small>
       <small>策略 · {route.routing?.selector.id ?? '固定供应商'} ·
-        {route.routing?.allow_retry ? ' 已允许有限重试，请重新核准路由后再从此处启动' : ' 失败不会自动重发'}</small>
+        {route.routing?.allow_retry ? ' 已允许有限重试，Web 暂不支持启动此类路由' : ' 失败不会自动重发'}</small>
       {filters?.map(f => <small key={f.stage}>正文处理 · {stageTitle[f.stage]} · {f.id} · {f.version}</small>)}
       {status.message && <small>{status.message}</small>}
     </div>
@@ -82,8 +83,8 @@ function Editor({ app, status, options, preferred }: {
       setBusy(false)
     }
   }
+  if (pinnedFilters(route)?.length) return <Reapproval status={status} />
   if (!allowed('providers.configure')) return <small>当前只能查看代理设置。</small>
-  if (pinnedFilters(route)?.length) return <Notice>当前路由已核准正文处理。更换供应商前请先在「插件与套件」撤回对应阶段授权，或停用此路由。</Notice>
   if (!options.length) return <small>请先到供应商目录登记就绪的本机 API 账号和供应商。</small>
   return (
     <fieldset className="grid min-w-0 gap-3" disabled={busy}>
