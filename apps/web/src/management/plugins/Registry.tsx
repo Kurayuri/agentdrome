@@ -1,7 +1,13 @@
 import { useState } from 'react'
+import type { Suite } from '../../contracts'
+import { SuiteMembers } from '../../PluginReport'
 import { Empty, Panel } from '../../ui'
 import { useControl } from '../control'
-import { names, type Inventory, type Plugin, type Suite } from './model'
+import { names, type Inventory, type Plugin } from './model'
+
+const visibility: Record<string, string> = { public: '公开', local: '仅本机', private: '私有' }
+const effect: Record<string, string> = { read: '读取', write: '写入', refresh: '刷新' }
+const scopes = { target: '应用与实例', application: '应用', global: '全局' }
 
 function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory['bindings'] }) {
   const { preview, allowed } = useControl()
@@ -20,6 +26,14 @@ function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory[
       <small>应用 {names(item.apps, '不限')} · 实例 {names(item.instances, '不限')}</small>
       <small>声明权限 {names(item.permissions)}</small>
       <small>实现 {names(item.capabilities.map(cap => cap.id))}</small>
+      {!!item.capabilities.length && <details>
+        <summary>查看能力版本与范围</summary>
+        {item.capabilities.map(cap => <div className="pm-row" key={cap.id}>
+          <span>{cap.id} · v{cap.version}</span>
+          <small>{visibility[cap.visibility] ?? cap.visibility} · {effect[cap.effect] ?? cap.effect}
+            {' · '}{scopes[cap.scope]} · {cap.bindable ? '可绑定' : '不可直接绑定'}</small>
+        </div>)}
+      </details>}
       <small>绑定 {active.length ? active.map(row =>
         [row.app || '全局', row.instance || '全部实例', row.capability].join(' / ')).join('、') : '无'}</small>
       <small>已授权 {names(item.grants)}</small>
@@ -83,6 +97,10 @@ export function SuiteCard({ suite }: { suite: Suite }) {
     <Panel title={suite.name} label={'套件 ' + suite.id} extra={<small>{installed ? '已安装 ' + suite.installed_version : '未安装'}</small>}>
       <div className="pm-section">
         <small>发行版本 {suite.version} · 保留自选实现、共享组件与数据。</small>
+        <details className="suite">
+          <summary>查看依赖与版本</summary>
+          <SuiteMembers suite={suite} />
+        </details>
         {suite.members.filter(row => !row.optional || row.included).map(row =>
           <div key={[row.app, row.recommended, row.capability].join(':')} className="pm-row">
             <span>{row.capability} · {row.selected || '未就绪'}</span>

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useIdentity } from '../../identity/Identity'
 import { Notice } from '../../ui'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 import { managementError } from '../review'
 
 interface Pending {
@@ -20,15 +20,14 @@ interface Pending {
 }
 
 export function Credentials() {
-  const { node, local, allowed, scopes, query, preview, epoch } = useControl()
   const identity = useIdentity()
   const [app, setApp] = useState('codex')
+  const { node, local, allowed: permitted, query, preview, epoch } = useAccess(app)
   const [list, setList] = useState<{ app: string; epoch: number; pending: Pending }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const remote = node.id !== local.id
-  const permitted = (id: string) => allowed(id) && (!remote || scopes?.includes(id) || scopes?.includes(id + ':' + app + ':default'))
   const pending = list?.epoch === epoch && list.app === app && identity.verified && permitted('handoff.pending')
     ? list.pending : undefined
   async function load() {

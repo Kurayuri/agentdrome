@@ -1,12 +1,15 @@
 //! ProcessV1 installation, lifecycle, suites, grants and routing are independent
 //! management operations. An installation never carries a grant or a binding.
+mod diagnostics;
 mod programs;
+#[cfg(test)]
+mod tests;
 mod uploads;
 pub(super) use uploads::Upload;
 pub use uploads::{Uploads, upload_chunk};
 
 use super::{contract::*, denied, invalid, storage};
-use agentdrome_contracts::{Binding, Effect, Invoke, Outcome, valid_id};
+use agentdrome_contracts::{Binding, BindingScope, Effect, Invoke, Outcome, valid_id};
 use agentdrome_core::WebChange;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -32,12 +35,18 @@ static ACTIONS: &[Action] = &[
         Risk::Read,
     ),
     Action::new(
+        "plugins.doctor",
+        "检查插件与依赖",
+        "plugins.read",
+        Risk::Read,
+    ),
+    Action::new(
         "plugins.filters",
         "过滤阶段授权状态",
         "plugins.filters",
         Risk::Read,
     )
-    .scoped(),
+    .application(),
     privileged("plugins.upload", "暂存单文件插件", "plugins.upload"),
     privileged(
         "plugins.discover",
@@ -61,8 +70,20 @@ static ACTIONS: &[Action] = &[
         "核准或撤回单项依赖",
         "plugins.authorize",
     ),
-    privileged("plugins.bind", "绑定应用与实例的实现", "plugins.bind").scoped(),
-    privileged("plugins.unbind", "解除应用与实例的绑定", "plugins.bind").scoped(),
+    privileged("plugins.bind", "绑定指定实例的实现", "plugins.bind").scoped(),
+    privileged("plugins.unbind", "解除指定实例的绑定", "plugins.bind").scoped(),
+    privileged(
+        "plugins.bind_application",
+        "绑定整应用的实现",
+        "plugins.bind",
+    )
+    .application(),
+    privileged(
+        "plugins.unbind_application",
+        "解除整应用的绑定",
+        "plugins.bind",
+    )
+    .application(),
     privileged("plugins.global_bind", "变更全局绑定", "plugins.global"),
     privileged("plugins.global_unbind", "解除全局绑定", "plugins.global"),
     privileged(
@@ -70,7 +91,7 @@ static ACTIONS: &[Action] = &[
         "核准或撤回单阶段正文访问",
         "plugins.content",
     )
-    .scoped(),
+    .application(),
 ];
 
 #[derive(Deserialize)]
@@ -164,9 +185,21 @@ fn change(ctx: &Context<'_>, input: Value) -> Outcome<WebChange> {
                 allow,
             }
         }
-        "plugins.bind" | "plugins.unbind" | "plugins.global_bind" | "plugins.global_unbind" => {
+        "plugins.bind"
+        | "plugins.unbind"
+        | "plugins.bind_application"
+        | "plugins.unbind_application"
+        | "plugins.global_bind"
+        | "plugins.global_unbind" => {
             let mut target: Binding = decode(input)?;
-            if ctx.action.scoped && target.instance.is_empty() {
+            let scope = if ctx.action.app_scoped {
+                BindingScope::Application
+            } else if ctx.action.scoped {
+                BindingScope::Target
+            } else {
+                BindingScope::Global
+            };
+            if scope != BindingScope::Global && target.instance.is_empty() {
                 target.instance = default_instance();
             }
             let matches = if ctx.action.id == "plugins.global_unbind" {
@@ -180,7 +213,11 @@ fn change(ctx: &Context<'_>, input: Value) -> Outcome<WebChange> {
             }
             WebChange::Binding {
                 target,
-                remove: ctx.action.id.ends_with("unbind"),
+                scope,
+                remove: matches!(
+                    ctx.action.id,
+                    "plugins.unbind" | "plugins.unbind_application" | "plugins.global_unbind"
+                ),
             }
         }
         _ => return Err(invalid()),
@@ -301,6 +338,10 @@ impl Module for Plugins {
                 empty(&input)?;
                 Ok(programs::catalog(ctx))
             }
+            "plugins.doctor" => {
+                empty(&input)?;
+                Ok(diagnostics::report(ctx.app.core.diagnose().await?))
+            }
             "plugins.filters" => {
                 filter_target(ctx, &decode(input)?)?;
                 let req = Invoke::new("proxy.filters", json!({})).app(&ctx.scope.app);
@@ -344,6 +385,9 @@ impl Module for Plugins {
                 "启用会允许后续操作执行该程序，无显式绑定的能力可能改为由它提供。不会新增授权。"
             }
             "plugins.disable" => "依赖此实现的目标可能暂停工作。绑定、数据和已有授权保留。",
+            "plugins.bind_application" | "plugins.unbind_application" => {
+                "影响所选应用的全部实例。成组能力一并调整，不迁移数据或授予权限。处理器变化后须重新核准正文访问。"
+            }
             _ => "仅调整列出的绑定，不迁移数据或授予权限。处理器变化后须重新核准正文访问。",
         };
         review["warning"] = json!(warning);

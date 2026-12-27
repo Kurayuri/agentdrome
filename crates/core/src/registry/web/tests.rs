@@ -40,6 +40,10 @@ esac
 }
 
 async fn core(home: &Path) -> std::sync::Arc<Core> {
+    core_with_grants(home, Grants::default()).await
+}
+
+async fn core_with_grants(home: &Path, grants: Grants) -> std::sync::Arc<Core> {
     use std::os::unix::fs::PermissionsExt;
     let store = Store::open(home).unwrap();
     let node = store.identity(None, Some("fixture")).unwrap();
@@ -54,14 +58,104 @@ async fn core(home: &Path) -> std::sync::Arc<Core> {
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    Core::open(
-        store,
-        node,
-        vec![("owner".into(), executable)],
-        Grants::default(),
-    )
-    .await
-    .unwrap()
+    Core::open(store, node, vec![("owner".into(), executable)], grants)
+        .await
+        .unwrap()
+}
+
+fn binding(app: &str, instance: &str) -> Binding {
+    Binding {
+        app: app.to_owned(),
+        instance: instance.to_owned(),
+        capability: "fixture.private".into(),
+        plugin: "owner".into(),
+    }
+}
+
+async fn edit(core: &Core, target: &Binding, scope: Scope, remove: bool) -> Value {
+    let make = || WebChange::Binding {
+        target: target.clone(),
+        scope,
+        remove,
+    };
+    let review = core.web_change(make(), None, || Ok(())).await.unwrap();
+    let result = core
+        .web_change(make(), Some(&review), || Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(review, result);
+    review
+}
+
+#[tokio::test]
+async fn binding_preview_and_confirmation_show_only_affected_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = core(&temp.path().join("state")).await;
+    let first = binding("first-app", "default");
+    let second = binding("first-app", "other");
+    let third = binding("second-app", "default");
+    for target in [&first, &second, &third] {
+        let plan = edit(&core, target, Scope::Target, false).await;
+        assert_eq!(plan["bindings"], json!([target]));
+        assert_eq!(plan["affected_bindings"], json!([]));
+    }
+    let plan = edit(&core, &first, Scope::Target, true).await;
+    assert_eq!(plan["affected_bindings"], json!([first]));
+    assert!(!plan.to_string().contains("other"));
+    assert!(!plan.to_string().contains("second-app"));
+    assert_eq!(core.web_plugins().await["bindings"], json!([second, third]));
+    let disabling = WebChange::Enabled {
+        id: "owner".into(),
+        enabled: false,
+    };
+    let lifecycle = core.web_change(disabling, None, || Ok(())).await.unwrap();
+    assert_eq!(lifecycle["affected_bindings"], json!([second, third]));
+}
+
+#[tokio::test]
+async fn default_instance_and_application_approval_are_not_interchangeable() {
+    for (policy, expected, other) in [
+        (Grants::default(), Scope::Target, Scope::Application),
+        (
+            Grants::default().application_group(&["fixture.private"]),
+            Scope::Application,
+            Scope::Target,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let core = core_with_grants(&temp.path().join("state"), policy).await;
+        let target = binding("first-app", "default");
+        for remove in [false, true] {
+            for scope in [other, Scope::Global] {
+                let wrong = WebChange::Binding {
+                    target: target.clone(),
+                    scope,
+                    remove,
+                };
+                assert!(core.web_change(wrong, None, || Ok(())).await.is_err());
+            }
+            edit(&core, &target, expected, remove).await;
+        }
+        assert_eq!(core.web_plugins().await["bindings"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn application_replaces_legacy_rows_only_within_selected_app() {
+    let temp = tempfile::tempdir().unwrap();
+    let grants = Grants::default().application_group(&["fixture.private"]);
+    let core = core_with_grants(&temp.path().join("state"), grants).await;
+    let previous = binding("first-app", "legacy");
+    let untouched = binding("second-app", "legacy");
+    let target = binding("first-app", "default");
+    core.registry.write().await.config.bindings = vec![previous.clone(), untouched.clone()];
+    let plan = edit(&core, &target, Scope::Application, false).await;
+    assert_eq!(plan["replaced"], json!([previous]));
+    assert_eq!(plan["affected_bindings"], json!([previous]));
+    assert_eq!(
+        core.web_plugins().await["bindings"],
+        json!([untouched, target])
+    );
 }
 
 async fn prepare(core: &Core, id: &str, version: &str) -> WebCandidate {

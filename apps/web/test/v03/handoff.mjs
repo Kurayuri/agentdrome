@@ -21,8 +21,8 @@ try {
   const { page } = hub
   const errors = []
   context.on('weberror', error => errors.push(error.error().name))
-  await pairConsoles(hub, host, ['handoff.read', 'handoff.accounts', 'handoff.reauthorize',
-    'handoff.pending', 'providers.read', 'providers.credentials', 'providers.catalog'])
+  await pairConsoles(hub, host, ['handoff.read', 'handoff.accounts', 'handoff.reauthorize:codex',
+    'handoff.pending:codex', 'providers.read', 'providers.credentials', 'providers.catalog'])
   await switchTarget(page, host.name)
   step('Register a synthetic local account and approve only its required dependency')
   await openProviders(page)

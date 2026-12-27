@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import type { Fields } from '../../contracts'
-import { useControl } from '../control'
+import type { Fields, Suite } from '../../contracts'
+import { useAccess } from '../useAccess'
 
 export interface Capability {
   id: string
+  version: number
   effect: string
   visibility: string
   scope: 'target' | 'application' | 'global'
@@ -33,24 +34,6 @@ export interface Binding {
   instance: string
   plugin: string
   capability: string
-}
-
-export interface Suite {
-  id: string
-  name: string
-  version: string
-  installed_version?: string
-  members: {
-    app: string
-    recommended: string
-    optional: boolean
-    capability: string
-    selected?: string
-    shared_by: string[]
-    included: boolean
-    explicit: boolean
-    missing_grants?: string[]
-  }[]
 }
 
 interface Changes {
@@ -90,7 +73,7 @@ export interface Inventory {
 }
 
 export function usePluginData<T>(action: string, input: Fields = {}) {
-  const { local, node, epoch, allowed, query } = useControl()
+  const { local, node, epoch, allowed, query } = useAccess(typeof input.app === 'string' ? input.app : '')
   return useQuery({
     queryKey: ['management', local.id, node.id, action, epoch, input],
     enabled: allowed(action), staleTime: 0, gcTime: 0, retry: false,

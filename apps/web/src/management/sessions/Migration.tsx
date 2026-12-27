@@ -3,6 +3,8 @@ import { Fingerprint } from 'lucide-react'
 import { useIdentity } from '../../identity/Identity'
 import { Notice, Pending } from '../../ui'
 import { useControl } from '../control'
+import { useInstanceList } from '../instances/useInstanceList'
+import { useAccess } from '../useAccess'
 import { app, Backup, Branch, CopyNumber, useMetadata, type Thread } from './Backup'
 
 interface Mapping {
@@ -14,16 +16,17 @@ interface Mapping {
 }
 type History = { backups: string[]; mappings: Mapping[] }
 type Verified = { backup_id: string; verified: boolean; sessions: Thread[] }
-type Instance = { id: string; name: string; workspace: string; account_id: string; mode: string; run?: { running: boolean } }
 
 function Resume({ target, threads }: { target: Mapping; threads: Thread[] }) {
   const { allowed, preview } = useControl()
+  const { allowed: permits } = useAccess(app)
   const [thread, setThread] = useState('')
   const [instance, setInstance] = useState('')
   const [started, setStarted] = useState(false)
   const canStart = allowed('sessions.resume') && allowed('instances.list') && allowed('instances.start')
-  const table = useMetadata<{ instances: Instance[] }>('instances.list', {}, canStart)
-  const available = table?.data?.instances.filter(item => item.workspace === target.workspace
+  const table = useInstanceList(canStart)
+  const available = table.data?.instances.filter(item => item.workspace === target.workspace
+    && permits('sessions.resume', item.id) && permits('instances.start', item.id)
     && item.mode === 'interactive' && !item.run?.running) ?? []
   const current = available.find(item => item.id === instance)
   return (
@@ -32,9 +35,9 @@ function Resume({ target, threads }: { target: Mapping; threads: Thread[] }) {
       <p className="helper">只加载选中的未归档分支。不会发送历史消息。停止实例后可再次从原恢复副本派生分支。</p>
       {started && <div className="management-ok">临时分支已启动，尚未发送消息。可在受管实例中连接或停止。</div>}
       {!canStart ? <Notice>需要单独委托续跑、查看和控制受管实例。</Notice>
-        : table?.failed ? <Notice>无法核对实例，请重新检查目标状态。</Notice>
-        : !table?.data ? <Pending /> : !available.length ?
-          <small>请在工作区「{target.workspace}」中选择已核实的账号，创建并保留一个已停止的交互式实例。</small> : (
+        : table.error ? <Notice>无法核对实例，请重新检查目标状态。</Notice>
+        : !table.data ? <Pending /> : !available.length ?
+          <small>工作区「{target.workspace}」需要已停止的交互式实例。请核实账号，并向同一实例委托查看、控制和续跑权限。</small> : (
           <>
             <label className="field">待续跑分支
               <select value={thread} onChange={event => setThread(event.target.value)}>
@@ -70,7 +73,7 @@ function Restore({ backup, mappings, chosen, choose }: {
   chosen: string
   choose(id: string): void
 }) {
-  const { preview, allowed } = useControl()
+  const { preview, allowed } = useAccess(app)
   const [workspace, setWorkspace] = useState('')
   const [copy, setCopy] = useState(0)
   const report = useMetadata<Verified>('sessions.verify', { backup_id: backup })
@@ -167,7 +170,7 @@ function Workflow() {
 }
 
 export function Migration() {
-  const { allowed } = useControl()
+  const { allowed } = useAccess(app)
   const identity = useIdentity()
   const [error, setError] = useState(false)
   if (!allowed('sessions.backup')) return <Notice>此节点未委托原生会话备份。限时阅读不能授权迁移或启动。</Notice>

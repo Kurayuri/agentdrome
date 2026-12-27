@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 import { Reading } from './Reading'
 import { Migration } from './Migration'
 
 export function Sessions() {
-  const { node, allowed } = useControl()
+  const { node, allowed } = useAccess('codex')
   const [read, setRead] = useState(allowed('sessions.open'))
   return (
     <section className="grid min-w-0 gap-4" aria-label="会话与迁移">

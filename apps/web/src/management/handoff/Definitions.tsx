@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useIdentity } from '../../identity/Identity'
 import { Notice } from '../../ui'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 import { managementError } from '../review'
 
 interface Catalog {
@@ -11,18 +11,15 @@ interface Catalog {
 }
 
 export function Definitions() {
-  const { node, local, allowed, scopes, query, preview, epoch } = useControl()
   const identity = useIdentity()
   const [app, setApp] = useState('codex')
+  const { node, local, allowed, query, preview, epoch } = useAccess(app)
   const [page, setPage] = useState<{ epoch: number; app: string; data: Catalog }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const remote = local.id !== node.id
-  function scope(permission: string) {
-    return !remote || scopes?.includes(permission) || scopes?.includes(permission + ':' + app + ':default')
-  }
-  const readable = allowed('handoff.definitions') && scope('handoff.definitions.read')
-  const editable = allowed('handoff.create') && scope('handoff.definitions.write')
+  const readable = allowed('handoff.definitions')
+  const editable = allowed('handoff.create')
   const catalog = identity.verified && readable && page?.epoch === epoch && page.app === app ? page.data : undefined
   async function load() {
     setError('')

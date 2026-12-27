@@ -1,6 +1,6 @@
 export const families = {
   accounts: '账号库',
-  managed: '受管实例',
+  managed: 'v1 启动定义库',
   providers: '供应商目录',
   pricing: '价格库',
   telemetry: '用量账本',

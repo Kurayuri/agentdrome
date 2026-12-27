@@ -5,14 +5,39 @@ import { appendFileSync, existsSync, readFileSync, readdirSync, unlinkSync, writ
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { button } from './identity-fixture.mjs'
-import { closeManagement, management, pairConsoles, prepareConsole, review, switchTarget } from './pairing-fixture.mjs'
-import { bindLogin, installLogins } from './login-fixture.mjs'
-import { clientScript, createInstance, observations, openInstances, stopInstance } from './instances-fixture.mjs'
+import { closeManagement, management, openPairing, pairConsoles, prepareConsole, review,
+  selectPermission, switchTarget } from './pairing-fixture.mjs'
+import { account, bindLogin, chooseLogin, installLogins, openLogin } from './login-fixture.mjs'
+import { clientScript, createInstance, instance, observations, openInstances, stopInstance } from './instances-fixture.mjs'
 import { answer, cleared, index, inspect, message, openSessions, permit, read, source } from './sessions-fixture.mjs'
 
 const step = message => console.log('[sessions] ' + message)
 const modal = page => page.getByRole('dialog', { name: '核对管理操作' })
 const name = 'Resume fixture'
+
+async function limitToInstance(page, node) {
+  const text = await instance(page, name).getByText(/^实例 [0-9a-f-]{36}$/).innerText()
+  const id = text.split(' ')[1]
+  await closeManagement(page)
+  await openPairing(node.page)
+  await selectPermission(node.page, 'instances.read', false)
+  await selectPermission(node.page, 'instances.manage', false)
+  for (const permission of ['instances.read', 'instances.control', 'sessions.resume']) {
+    await selectPermission(node.page, permission + ':codex:' + id)
+  }
+  await button(management(node.page), '预览委托变更').click()
+  await review(node.page, { expected: ['sessions.resume:codex:' + id] })
+  await closeManagement(node.page)
+
+  // The previous account selection was bound to the old grant revision.
+  await openLogin(page)
+  await button(account(page, 'Native session'), '回读身份').click()
+  await review(page, { expected: ['Native session'] })
+  await chooseLogin(page, 'Native session')
+  await openInstances(page)
+  await instance(page, name).waitFor()
+  assert.equal(await button(management(page), '创建实例').count(), 0)
+}
 // Simulate a second local writer after approval and during client startup.
 // Replace the synthetic file with an identical private file, changing inode
 // without changing the digest, file name or declared length.
@@ -170,9 +195,9 @@ try {
     const hub = await prepareConsole(context, { role: 'hub', name: 'Hub' })
     machines.push(hub)
     await pairConsoles(hub, target, [
-      'login.read', 'login.manage', 'instances.read', 'instances.manage', 'instances.control',
-      'sessions.read', 'sessions.edit', 'sessions.export', 'sessions.backup', 'sessions.map',
-      'sessions.restore', 'sessions.resume',
+      'login.read:codex', 'login.manage:codex', 'instances.read', 'instances.manage',
+      'sessions.read:codex', 'sessions.edit:codex', 'sessions.export:codex', 'sessions.backup:codex',
+      'sessions.map:codex', 'sessions.restore:codex',
     ])
     page = hub.page
     await switchTarget(page, target.name)
@@ -183,6 +208,10 @@ try {
   step('Register a managed account and stopped interactive instance in the browser')
   await bindLogin(page, host, 'Native session')
   await createInstance(page, name)
+  if (remote) {
+    step('Delegate only the selected instance for reading, starting and resuming the branch')
+    await limitToInstance(page, target)
+  }
   step('Read, export, classify, import, hide and revoke an independent reading grant')
   await reader(machine)
   step('Reject a live database and a changed branch, then approve backup, mapping and isolated restore')

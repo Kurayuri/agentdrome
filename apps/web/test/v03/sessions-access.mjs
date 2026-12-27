@@ -39,7 +39,7 @@ async function legacy(context, host) {
 
 async function grant(target, enabled) {
   await openPairing(target.page)
-  await selectPermission(target.page, 'sessions.read', enabled)
+  await selectPermission(target.page, 'sessions.read:codex', enabled)
   await button(management(target.page), '预览委托变更').click()
   await review(target.page, { expected: ['collection.read'] })
   await closeManagement(target.page)
@@ -80,7 +80,7 @@ try {
   const { page } = hub
   const panel = management(page)
   source(node.host)
-  await pairConsoles(hub, node, ['collection.read', 'sessions.read'])
+  await pairConsoles(hub, node, ['collection.read', 'sessions.read:codex'])
   await switchTarget(page, node.name)
   await openSessions(page)
   step('Read-only grant does not enable export, editing or migration')

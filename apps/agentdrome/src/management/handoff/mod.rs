@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 pub struct Handoff;
 
-// A global store cannot be delegated via a single app:instance grant. A
-// protected client transfer likewise replaces every instance of that app.
+// The managed store owns all v1 definitions for one application. These are
+// unrelated to running instances. Other stores span the entire installation.
 macro_rules! actions {
     ($(($id:literal, $label:literal)),+ $(,)?) => {
         &[
@@ -26,18 +26,19 @@ macro_rules! actions {
                 Action::new(concat!("handoff.", $id), concat!("交接", $label),
                     concat!("handoff.", $id), Risk::Privileged),
             )+
-            Action::new("handoff.definitions", "查看 v1 启动定义", "handoff.definitions.read", Risk::SensitiveRead).scoped(),
-            Action::new("handoff.create", "保存 v1 启动定义", "handoff.definitions.write", Risk::Privileged).scoped(),
-            Action::new("handoff.remove", "移除 v1 启动定义", "handoff.definitions.write", Risk::Privileged).scoped(),
-            Action::new("handoff.pending", "查看待重新授权的账号", "handoff.pending", Risk::SensitiveRead).scoped(),
-            Action::new("handoff.reauthorize", "重新授权已交接账号", "handoff.reauthorize", Risk::Privileged).scoped(),
+            Action::new("handoff.inspect.managed", "核对 v1 启动定义库快照", "handoff.managed", Risk::SensitiveRead).application(),
+            Action::new("handoff.managed", "交接 v1 启动定义库", "handoff.managed", Risk::Privileged).application(),
+            Action::new("handoff.definitions", "查看 v1 启动定义", "handoff.definitions.read", Risk::SensitiveRead).application(),
+            Action::new("handoff.create", "保存 v1 启动定义", "handoff.definitions.write", Risk::Privileged).application(),
+            Action::new("handoff.remove", "移除 v1 启动定义", "handoff.definitions.write", Risk::Privileged).application(),
+            Action::new("handoff.pending", "查看待重新授权的账号", "handoff.pending", Risk::SensitiveRead).application(),
+            Action::new("handoff.reauthorize", "重新授权已交接账号", "handoff.reauthorize", Risk::Privileged).application(),
         ]
     };
 }
 
 static ACTIONS: &[Action] = actions![
     ("accounts", "账号库"),
-    ("managed", "受管实例"),
     ("providers", "供应商目录"),
     ("pricing", "价格库"),
     ("telemetry", "用量账本"),
@@ -53,15 +54,11 @@ struct Selection {
 }
 
 impl Selection {
-    fn request(&self, family: &Family) -> Outcome<Value> {
+    fn request(&self, family: &Family, scope: &Scope) -> Outcome<Value> {
         if !valid_id(&self.from)
             || !valid_id(&self.to)
             || self.from == self.to
-            || !matches!(
-                (family.id, self.app.as_deref()),
-                ("managed", Some("codex" | "agy")) | (_, None)
-            )
-            || family.id == "managed" && self.app.is_none()
+            || !valid_scope(family, scope, self.app.as_deref())
         {
             return Err(invalid());
         }
@@ -69,10 +66,28 @@ impl Selection {
     }
 }
 
+fn valid_scope(family: &Family, scope: &Scope, app: Option<&str>) -> bool {
+    if family.id == "managed" {
+        matches!(app, Some("codex" | "agy"))
+            && app == Some(scope.app.as_str())
+            && scope.instance == "default"
+    } else {
+        app.is_none() && scope == &Scope::default()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Endpoints {
+    from: String,
+    to: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
-    selection: Selection,
+    selection: Endpoints,
+    app: Option<String>,
     reviewed: String,
     overwrite: bool,
     reauthorize: bool,
@@ -134,7 +149,7 @@ impl Module for Handoff {
             "handoff.pending" => credentials::pending(ctx, input).await,
             _ => {
                 let selected: Selection = decode(input)?;
-                let request = selected.request(family(ctx)?)?;
+                let request = selected.request(family(ctx)?, ctx.scope)?;
                 let generation = ctx.app.core.generation().await;
                 let summary = inspect(ctx, &request, generation).await?;
                 Ok(review::project(&summary))
@@ -152,7 +167,12 @@ impl Module for Handoff {
         }
         let selected: Approval = decode(input)?;
         let family = family(ctx)?;
-        let mut request = selected.selection.request(family)?;
+        let mut request = Selection {
+            from: selected.selection.from,
+            to: selected.selection.to,
+            app: selected.app,
+        }
+        .request(family, ctx.scope)?;
         if !review::digest(&selected.reviewed) || selected.reauthorize != (family.id == "accounts")
         {
             return Err(invalid());
@@ -187,7 +207,10 @@ impl Module for Handoff {
         let generation = plan.guard["generation"].as_u64().ok_or_else(changed)?;
         let request = &plan.guard["request"];
         let family = family(ctx)?;
-        if request["group"] != family.id || request["apply"] != true {
+        if request["group"] != family.id
+            || request["apply"] != true
+            || !valid_scope(family, ctx.scope, request["app"].as_str())
+        {
             return Err(changed());
         }
         let summary = inspect(ctx, request, generation).await?;
@@ -209,8 +232,14 @@ impl Module for Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::management::authority::Delegation;
+
     #[test]
-    fn every_supported_store_requires_a_distinct_unscoped_approval() {
+    fn only_managed_definitions_use_an_application_wide_store() {
+        let codex = Scope {
+            app: "codex".into(),
+            instance: "default".into(),
+        };
         for family in distribution::FAMILIES {
             let permission = format!("handoff.{}", family.id);
             let group = ACTIONS
@@ -218,18 +247,67 @@ mod tests {
                 .filter(|a| a.permission == permission)
                 .collect::<Vec<_>>();
             assert_eq!(group.len(), 2);
-            assert!(group.iter().all(|a| !a.scoped && a.verified()));
+            assert!(
+                group
+                    .iter()
+                    .all(|a| !a.scoped && a.verified() && a.app_scoped == (family.id == "managed"))
+            );
             assert_eq!(group.iter().filter(|a| a.query()).count(), 1);
             let mut selected = Selection {
                 from: "one".into(),
                 to: "two".into(),
                 app: None,
             };
-            assert_eq!(selected.request(family).is_ok(), family.id != "managed");
+            assert_eq!(
+                selected.request(family, &Scope::default()).is_ok(),
+                family.id != "managed"
+            );
+            assert!(selected.request(family, &codex).is_err());
             selected.app = Some("codex".into());
-            assert_eq!(selected.request(family).is_ok(), family.id == "managed");
+            assert_eq!(
+                selected.request(family, &codex).is_ok(),
+                family.id == "managed"
+            );
+            assert!(selected.request(family, &Scope::default()).is_err());
+            selected.app = Some("agy".into());
+            assert!(selected.request(family, &codex).is_err());
         }
         assert!(decode::<Selection>(json!({"from":"a","to":"b","instance":"one"})).is_err());
         assert!(decode::<Selection>(json!({"from":"a","to":"b","group":"accounts"})).is_err());
+        assert!(
+            decode::<Approval>(json!({"selection":{"from":"a","to":"b","app":"agy"},
+            "app":"codex","overwrite":false,"reauthorize":false,"reviewed":"stamp"}))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn instance_grants_do_not_authorize_app_wide_handoffs_or_credential_changes() {
+        let target = Scope {
+            app: "codex".into(),
+            instance: "default".into(),
+        };
+        for action in ACTIONS {
+            let can = |suffix: &str| {
+                Delegation {
+                    scopes: [format!("{}{suffix}", action.permission)].into(),
+                    ..Default::default()
+                }
+                .permits(action, &target)
+            };
+            assert!(!can(":codex:default"));
+            assert!(!can(":agy"));
+            assert_eq!(
+                can(":codex"),
+                matches!(
+                    action.permission,
+                    "handoff.definitions.read"
+                        | "handoff.definitions.write"
+                        | "handoff.managed"
+                        | "handoff.pending"
+                        | "handoff.reauthorize"
+                )
+            );
+        }
     }
 }

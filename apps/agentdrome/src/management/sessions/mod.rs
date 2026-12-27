@@ -22,7 +22,7 @@ const fn action(
     permission: &'static str,
     risk: Risk,
 ) -> Action {
-    Action::new(id, title, permission, risk).scoped()
+    Action::new(id, title, permission, risk).application()
 }
 
 static ACTIONS: &[Action] = &[
@@ -130,12 +130,13 @@ static ACTIONS: &[Action] = &[
         "sessions.restore",
         Risk::Privileged,
     ),
-    action(
+    Action::new(
         "sessions.resume",
         "从恢复副本启动新分支",
         "sessions.resume",
         Risk::Privileged,
-    ),
+    )
+    .scoped(),
 ];
 
 // The outer scope is the sole source of the client and instance identifiers.
@@ -211,6 +212,36 @@ impl Module for Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::management::authority::Delegation;
+
+    #[test]
+    fn resume_is_instance_specific_but_shared_reader_and_migration_are_not() {
+        let target = Scope {
+            app: "codex".into(),
+            instance: "default".into(),
+        };
+        let selected = Scope {
+            app: "codex".into(),
+            instance: uuid::Uuid::new_v4().to_string(),
+        };
+        for action in ACTIONS {
+            let grant = |suffix: &str| Delegation {
+                scopes: [format!("{}{suffix}", action.permission)].into(),
+                ..Default::default()
+            };
+            let resume = action.id == "sessions.resume";
+            assert_eq!(action.scoped, resume);
+            assert_eq!(action.app_scoped, !resume);
+            assert_eq!(grant(":codex:default").permits(action, &target), resume);
+            assert_eq!(grant(":codex").permits(action, &target), !resume);
+            assert!(!grant(":agy").permits(action, &target));
+            assert_eq!(
+                grant(&format!(":codex:{}", selected.instance)).permits(action, &selected),
+                resume
+            );
+            assert!(!grant(":codex:default").permits(action, &selected));
+        }
+    }
 
     #[test]
     fn reading_is_an_explicit_one_time_grant_separate_from_migration() {
@@ -227,7 +258,7 @@ mod tests {
             "sessions.resume",
         ] {
             let action = get(id);
-            assert!(action.scoped && action.verified() && !action.query());
+            assert!(action.verified() && !action.query());
             assert_eq!(action.permission, id);
         }
         for id in [
@@ -238,7 +269,7 @@ mod tests {
             "sessions.workspaces",
         ] {
             let action = get(id);
-            assert!(action.scoped && action.verified() && action.query());
+            assert!(action.app_scoped && action.verified() && action.query());
             assert_ne!(action.permission, open.permission);
         }
     }

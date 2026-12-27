@@ -32,6 +32,7 @@ pub enum WebChange {
     Binding {
         target: Binding,
         remove: bool,
+        scope: Scope,
     },
 }
 
@@ -83,7 +84,11 @@ impl Registry {
                 }
                 Invoke::new("plugin.authorize", json!({"id": id, "allow":grants}))
             }
-            WebChange::Binding { target, remove } => {
+            WebChange::Binding {
+                target,
+                remove,
+                scope,
+            } => {
                 if !*remove {
                     let plugin = self.plugin(&target.plugin)?;
                     if plugin.info.status != "ready" {
@@ -91,17 +96,19 @@ impl Registry {
                     }
                     self.verify_executable(plugin)?;
                 }
-                // A scoped grant can only select that precise target. Application
-                // groups are explicitly addressed at the default instance.
-                let scope = self
+                // An application group and the default instance of a target
+                // share the same wire address, but require different grants.
+                let declared = self
                     .group(&target.capability)
                     .map_or(Scope::Target, |g| g.scope);
-                let valid = match scope {
-                    Scope::Global => target.app.is_empty() && target.instance.is_empty(),
-                    Scope::Application => valid_id(&target.app) && target.instance == "default",
-                    Scope::Target => valid_id(&target.app) && valid_id(&target.instance),
-                };
-                let wildcard = *remove
+                let valid = *scope == declared
+                    && match declared {
+                        Scope::Global => target.app.is_empty() && target.instance.is_empty(),
+                        Scope::Application => valid_id(&target.app) && target.instance == "default",
+                        Scope::Target => valid_id(&target.app) && valid_id(&target.instance),
+                    };
+                let wildcard = *scope == Scope::Global
+                    && *remove
                     && (target.app.is_empty() || target.instance.is_empty())
                     && self.config.bindings.contains(target);
                 if !valid && !wildcard {
@@ -125,7 +132,7 @@ impl Registry {
             WebChange::Enabled { id, .. }
             | WebChange::Uninstall { id }
             | WebChange::Dependency { id, .. } => Some(id),
-            WebChange::Binding { target, .. } => {
+            WebChange::Binding { target, remove, .. } => {
                 // Explicit scope trumps all implicit expansion and normalization.
                 if result["bindings"].as_array().is_none_or(|rows| {
                     rows.iter().any(|b| {
@@ -137,6 +144,11 @@ impl Registry {
                     return Err(bad("The binding exceeds this target"));
                 }
                 result["changes_grants"] = json!(false);
+                // The registry plan already identifies the exact prior rows,
+                // including any old implementation replaced by a group bind.
+                // Listing every use of this plugin would include other targets.
+                result["affected_bindings"] =
+                    result[if *remove { "bindings" } else { "replaced" }].clone();
                 Some(&target.plugin)
             }
             WebChange::Suite { .. } => None,
@@ -148,13 +160,15 @@ impl Registry {
             result["builtin"] = json!(plugin.info.builtin);
             result["current_enabled"] = json!(plugin.info.enabled);
             result["grants"] = json!(plugin.info.grants);
-            result["affected_bindings"] = json!(
-                self.config
-                    .bindings
-                    .iter()
-                    .filter(|b| &b.plugin == id)
-                    .collect::<Vec<_>>()
-            );
+            if !matches!(change, WebChange::Binding { .. }) {
+                result["affected_bindings"] = json!(
+                    self.config
+                        .bindings
+                        .iter()
+                        .filter(|b| &b.plugin == id)
+                        .collect::<Vec<_>>()
+                );
+            }
             result["data_retained"] = json!(true);
         }
         if let WebChange::Dependency {

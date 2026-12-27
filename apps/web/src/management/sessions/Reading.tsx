@@ -7,7 +7,7 @@ import { Library } from '../../reader/Library'
 import type { Send } from '../../reader/protocol'
 import '../../reader/reader.css'
 import { Notice, time } from '../../ui'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 
 type Grant = { id: string; until: number; controller: AbortController }
 const expired = '阅读权已过期、被撤销或无法核实，已清空本页对话。'
@@ -16,7 +16,7 @@ const app = 'codex'
 // No persisted grant and no shared query cache. The target returns this
 // page's handle only on the original confirmation, never on receipt replay.
 export function Reading() {
-  const { node, allowed, preview, query } = useControl()
+  const { node, allowed, preview, query } = useAccess(app)
   const [seconds, setSeconds] = useState(300)
   const [permit, setPermit] = useState<Grant>()
   const [notice, setNotice] = useState('')

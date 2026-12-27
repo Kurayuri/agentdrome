@@ -10,7 +10,7 @@ import { management, review } from './pairing-fixture.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
-export function fixture(version = '1', id = 'web-reader', fields = {}) {
+export function fixture(version = '1', id = 'web-reader', fields = {}, invoke = 'result = {"ok": True}') {
   const manifest = { id, name: 'Temporary reader', version, protocol: 1,
     capabilities: [{ id: 'fixture.read', title: 'Test reader', effect: 'read' }],
     apps: ['codex', 'agy'], requires: ['provider.references', 'account.get'], ...fields }
@@ -23,11 +23,11 @@ export function fixture(version = '1', id = 'web-reader', fields = {}) {
     'if request["method"] == "manifest":',
     '    with (home/"discoveries").open("a") as out: print(manifest["id"], manifest["version"], file=out)',
     '    folder = home/"data"/manifest["id"]',
-    '    folder.mkdir(exist_ok=True)',
+    '    folder.mkdir(mode=0o700, exist_ok=True)',
     '    (folder/"retained").touch()',
     '    result = manifest',
     'else:',
-    '    result = {"ok": True}',
+    ...invoke.trim().split('\n').map(line => '    ' + line),
     'print(json.dumps({"jsonrpc":"2.0","id":1,"result":result}))',
     // Exercise several bounded upload chunks and a short final chunk.
     '#' + 'synthetic-plugin-bytes'.repeat(26000),
@@ -83,7 +83,11 @@ export const staged = (page, item) => management(page).getByRole('article', { na
 
 export async function upload(page, item) {
   const panel = management(page)
-  await panel.getByLabel('选择 v1 程序').setInputFiles(item.file)
+  const field = panel.getByLabel('选择 v1 程序')
+  await field.waitFor()
+  assert(await field.isEnabled(), 'Another file is still being uploaded')
+  await field.setInputFiles(item.file)
+  await panel.getByLabel('上传单文件程序', { exact: true }).getByText('SHA-256 ' + item.sha256, { exact: true }).waitFor()
   await button(panel, '暂存文件').click()
   await review(page, { expected: [item.sha256, String(item.file.buffer.length)] })
   await staged(page, item).getByText('摘要已核对 · 尚未执行').waitFor()

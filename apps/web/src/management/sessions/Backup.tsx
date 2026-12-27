@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Fields } from '../../contracts'
 import { Notice, Pending, time } from '../../ui'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 
 export type Thread = {
   session_id: string
@@ -17,7 +17,7 @@ export const app = 'codex'
 // Only projected metadata reaches this view. Do not put even these results in
 // the dashboard query cache or automatically retry after a disconnection.
 export function useMetadata<T>(action: string, params: Fields, enabled = true) {
-  const { query, node, epoch, allowed } = useControl()
+  const { query, node, epoch, allowed } = useAccess(app)
   const [result, setResult] = useState<{ key: string; data?: T; failed?: boolean }>()
   const input = JSON.stringify({ ...params, app })
   const key = JSON.stringify([node.id, action, input])
@@ -52,7 +52,7 @@ export function Branch({ item }: { item: Thread }) {
 }
 
 function Loaded() {
-  const { query, allowed } = useControl()
+  const { query, allowed } = useAccess(app)
   const [id, setId] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -96,7 +96,7 @@ function Loaded() {
 }
 
 export function Backup({ saved }: { saved(id: string): void }) {
-  const { preview, allowed } = useControl()
+  const { preview, allowed } = useAccess(app)
   const [offset, setOffset] = useState<number>()
   const [checked, setChecked] = useState<string[]>([])
   const [children, setChildren] = useState(true)

@@ -14,16 +14,47 @@ async function grantExecution({ page }, enabled) {
   await openPairing(page)
   await selectPermission(page, 'plugins.execute', enabled)
   const panel = management(page)
-  if (enabled) {
-    const choice = panel.locator('.pair-choice').filter({ has: page.locator('input[value="plugins.bind"]') })
-    await choice.locator('summary').click()
-    await choice.getByLabel('应用 ID').fill('codex')
-    await choice.getByLabel('实例 ID').fill('project-1')
-    await button(choice, '添加范围').click()
-  }
+  if (enabled) await selectPermission(page, 'plugins.bind:codex:project-1')
   await button(panel, '预览委托变更').click()
   await review(page, { expected: ['plugins.read', 'plugins.bind:codex:project-1'] })
   await closeManagement(page)
+}
+
+async function applicationBinding(page, target) {
+  const panel = management(page)
+  const capability = 'simulation.compare'
+  const bindings = () => registry(target.host).bindings.filter(row => row.capability === capability)
+  const original = bindings()
+  const row = app => panel.locator('.pm-item').filter({ hasText: capability + ' → simulation' })
+    .filter({ hasText: app + ' / 整应用' })
+  await panel.getByLabel('能力', { exact: true }).selectOption(capability)
+  await panel.getByText('目标未委托整应用绑定权限。', { exact: true }).waitFor()
+  assert(await button(panel, '预演绑定').isDisabled())
+  assert(await button(row('codex'), '解除绑定').isDisabled())
+  await closeManagement(page)
+
+  await openPairing(target.page)
+  await selectPermission(target.page, 'plugins.bind:codex')
+  await button(management(target.page), '预览委托变更').click()
+  await review(target.page, { expected: ['plugins.bind:codex', 'plugins.bind:codex:project-1'] })
+  await closeManagement(target.page)
+  await open(page, '能力绑定')
+  await panel.getByLabel('能力', { exact: true }).selectOption(capability)
+  assert(await button(row('agy'), '解除绑定').isDisabled())
+  assert.deepEqual(bindings(), original)
+  await button(row('codex'), '解除绑定').click()
+  await review(page, { expected: [capability, '影响所选应用的全部实例'] })
+  await row('codex').waitFor({ state: 'hidden' })
+  assert.deepEqual(bindings(), original.filter(b => b.app !== 'codex'))
+
+  await panel.getByLabel('能力', { exact: true }).selectOption(capability)
+  await panel.getByLabel('应用标识').fill('codex')
+  await panel.getByLabel('实现', { exact: true }).selectOption('simulation')
+  await button(panel, '预演绑定').click()
+  await review(page, { expected: [capability, '影响所选应用的全部实例'] })
+  await row('codex').waitFor()
+  const ordered = rows => rows.sort((a, b) => a.app.localeCompare(b.app))
+  assert.deepEqual(ordered(bindings()), ordered(original))
 }
 
 const browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
@@ -75,12 +106,15 @@ try {
   await panel.getByLabel('应用标识').fill('agy')
   await panel.getByLabel('实例标识').fill('project-1')
   await panel.getByLabel('实现', { exact: true }).selectOption(item.manifest.id)
-  await button(panel, '预演绑定').click()
-  await panel.getByRole('alert').first().waitFor()
+  await panel.getByText('目标未委托实例绑定权限。', { exact: true }).waitFor()
+  assert(await button(panel, '预演绑定').isDisabled())
   assert.equal(registry(target.host).bindings.filter(b => b.plugin === item.manifest.id).length, 0)
   await bind(page, item, 'codex', 'project-1')
   assert.deepEqual(registry(target.host).bindings.filter(b => b.plugin === item.manifest.id),
     [{ app: 'codex', instance: 'project-1', plugin: item.manifest.id, capability: 'fixture.read' }])
+
+  step('Application-wide and individual binding grants remain separate across paired consoles')
+  await applicationBinding(page, target)
 
   step('Revoking code execution during a pending approval never runs the candidate')
   const update = fixture('2')

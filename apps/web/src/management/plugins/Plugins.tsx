@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import type { Diagnostics } from '../../contracts'
+import { PluginReport } from '../../PluginReport'
 import { Notice, Pending } from '../../ui'
 import { useControl } from '../control'
 import { managementError } from '../review'
@@ -8,8 +10,23 @@ import { Registry, SuiteCard } from './Registry'
 import { usePluginData, type Inventory } from './model'
 import './plugins.css'
 
-const tabs = ['已登记插件', '安装与更新', '套件', '能力绑定', '正文访问'] as const
+const tabs = ['已登记插件', '安装与更新', '套件', '能力绑定', '正文访问', '检查插件'] as const
 type Tab = (typeof tabs)[number]
+
+function CheckPlugins() {
+  const { allowed } = useControl()
+  const report = usePluginData<Diagnostics>('plugins.doctor')
+  if (!allowed('plugins.doctor')) return <Notice>目标不支持检查插件或未委托此权限。</Notice>
+  return <div className="pm-section">
+    <div className="pm-row">
+      <small>只核对目标上的程序摘要、依赖与绑定，不执行插件。</small>
+      <button className="btn small" disabled={report.isFetching}
+        onClick={() => void report.refetch()}>重新检查</button>
+    </div>
+    {report.error ? <Notice>{managementError(report.error)}</Notice> :
+      report.data ? <PluginReport data={report.data} /> : <Pending />}
+  </div>
+}
 
 export function Plugins() {
   const { allowed } = useControl()
@@ -22,6 +39,7 @@ export function Plugins() {
           onClick={() => select(title)}>{title}</button>)}
       </div>
       {tab === '正文访问' ? <Consent /> :
+        tab === '检查插件' ? <CheckPlugins /> :
         !allowed('plugins.list') ? <Notice>当前目标未委托查看插件与套件。</Notice> :
         error ? <Notice>{managementError(error)}</Notice> :
         tab === '安装与更新' ? <Delivery pending={data?.pending || []} /> :

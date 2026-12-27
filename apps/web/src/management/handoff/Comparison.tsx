@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Notice } from '../../ui'
-import { useControl } from '../control'
+import { useAccess } from '../useAccess'
 import { useIdentity } from '../../identity/Identity'
 import { managementError } from '../review'
 import { keyOf, type Receipt, type Snapshot, type Store } from './model'
@@ -56,14 +56,14 @@ function Summary({ data }: { data: Snapshot }) {
 export function Comparison({ store, target, done }: {
   store: Store; target: string; done: (result: Receipt) => void
 }) {
-  const { query, preview, allowed } = useControl()
+  const { query, preview, allowed } = useAccess(store.app ?? '')
   const identity = useIdentity()
   const [data, setData] = useState<Snapshot>()
   const [overwrite, setOverwrite] = useState(false)
   const [reenter, setReenter] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const selection = { from: store.source?.id, to: target, app: store.app }
+  const selection = { from: store.source?.id, to: target }
   const action = 'handoff.' + store.id
   const inspect = 'handoff.inspect.' + store.id
   if (!allowed(inspect)) return <Notice>目标未委托此类状态交接。</Notice>
@@ -75,7 +75,7 @@ export function Comparison({ store, target, done }: {
     setError('')
     try {
       if (!identity.verified) await identity.reauthenticate()
-      const report = await query<Snapshot>(inspect, selection)
+      const report = await query<Snapshot>(inspect, { ...selection, app: store.app })
       setData(report)
     } catch (failure) {
       setError(managementError(failure))
@@ -102,7 +102,7 @@ export function Comparison({ store, target, done }: {
         我理解目标密钥会被清除。API 账号将暂停，切换和回切后都需逐项重新授权。
       </label>}
       <button className="btn primary justify-self-start" disabled={!ready || !allowed(action)} onClick={() =>
-        void preview(action, { selection, reviewed: data.plan_sha256, overwrite, reauthorize: reenter }, result => {
+        void preview(action, { app: store.app, selection, reviewed: data.plan_sha256, overwrite, reauthorize: reenter }, result => {
           if (result.readback_verified === true && result.active_owner === target &&
             result.plan_sha256 === data.plan_sha256 && result.verified_records === data.records)
             done({ ...data, store: keyOf(store), active_owner: target, verified_records: data.records, readback_verified: true })
