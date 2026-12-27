@@ -1,5 +1,7 @@
 //! Local state diagnostics and child peer checks are separate from the
 //! Linux backends that manage agents, private files and desktop processes.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+pub mod macos;
 pub mod proxy;
 pub mod state;
 
