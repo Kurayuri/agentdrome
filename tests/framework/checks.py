@@ -1,5 +1,6 @@
 """Offline Codex checks with synthetic records, no upstream and no model clients."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +11,9 @@ from support import BIN, Host
 
 PRIVATE = "unreviewed private text"
 CHECKS = {"kicker": "kicker.check", "lmfpd": "lmfpd.inspect"}
+# The v1 oracles may live outside an extracted release. They must never
+# become an implicit installation source for the host under test.
+PROGRAMS = Path(os.getenv("AGENTDROME_TEST_PROGRAMS", BIN.parent)).resolve(strict=True)
 
 
 def windows():
@@ -49,7 +53,7 @@ class Checks(unittest.TestCase):
         frame = {"jsonrpc": "2.0", "method": "invoke", "id": 1, "params": params}
         with tempfile.TemporaryDirectory() as home:
             run = subprocess.run(
-                [BIN.with_name("agentdrome-" + name)], input=json.dumps(frame) + "\n",
+                [PROGRAMS / ("agentdrome-" + name)], input=json.dumps(frame) + "\n",
                 cwd=home, text=True, capture_output=True, timeout=5, check=True,
                 env={"HOME": home, "AGENTDROME_HOME": home, "AGENTDROME_PLUGIN_DATA": home,
                      "AGENTDROME_HOST": str(Path(home) / "no-host")},
@@ -93,9 +97,10 @@ class Checks(unittest.TestCase):
         installed = {p["manifest"]["id"]: p for p in host.json("plugin", "list")}
         for name, action in CHECKS.items():
             plugin = installed.get(name)
-            if not plugin:
+            if not plugin and PROGRAMS == BIN.parent:
                 # Also run against a development host built before registration.
                 plugin = host.json("plugin", "install", BIN.with_name("agentdrome-" + name), "--trust")
+            self.assertIsNotNone(plugin, f"Missing checker registration: {name}")
             manifest = plugin["manifest"]
             self.assertEqual(manifest["apps"], ["codex"])
             self.assertEqual(manifest["instances"], ["default"])

@@ -21,10 +21,14 @@ fn threshold() -> f64 {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
-    requested_model: String,
-    report: Value,
-    expected_models: Option<Vec<String>>,
+struct Request<'a> {
+    requested_model: &'a str,
+    // Read the selected evidence directly from the caller's Value. A report
+    // can contain large, private samples that must never be copied to output.
+    #[serde(rename = "report")]
+    _report: serde::de::IgnoredAny,
+    #[serde(borrow)]
+    expected_models: Option<Vec<&'a str>>,
     #[serde(default = "threshold")]
     min_confidence: f64,
 }
@@ -65,6 +69,9 @@ struct Evidence {
 fn model(id: &str) -> Option<String> {
     // Share the telemetry allowlist. In particular, no whitespace, URLs,
     // traversal, free-form names or credential-like identifiers are returned.
+    if id.len() > 160 {
+        return None;
+    }
     let normalized = id.to_ascii_lowercase();
     if normalized.split('/').any(|part| {
         part.starts_with("sk-")
@@ -118,11 +125,12 @@ fn selected<'a>(payload: &'a Value, requested: &str) -> Evaluation<&'a Value> {
 }
 
 fn evaluate(
-    request: &Request,
+    payload: &Value,
+    request: &Request<'_>,
     expected: &BTreeSet<String>,
     summary: &mut Evidence,
 ) -> Evaluation<Reason> {
-    let report = selected(&request.report, &request.requested_model)?;
+    let report = selected(payload, request.requested_model)?;
     // Some single-run reports carry their analysis and samples directly.
     let rounds = match report.get("rounds") {
         None if report["analysis"].is_object() => std::slice::from_ref(report),
@@ -204,10 +212,17 @@ fn evaluate(
 }
 
 pub fn inspect(value: &Value) -> Result<Value> {
-    let request = Request::deserialize(value).map_err(|_| anyhow!("模型指纹检查参数无效"))?;
     ensure!(
-        request.report.is_object()
-            && model(&request.requested_model).is_some()
+        value["expected_models"]
+            .as_array()
+            .is_none_or(|ids| ids.len() <= MAX_EXPECTED),
+        "预期模型数量无效"
+    );
+    let request = Request::deserialize(value).map_err(|_| anyhow!("模型指纹检查参数无效"))?;
+    let report = &value["report"];
+    ensure!(
+        report.is_object()
+            && model(request.requested_model).is_some()
             && (0.0..=1.0).contains(&request.min_confidence)
             && value.get("expected_models").is_none_or(Value::is_array),
         "模型指纹检查参数无效"
@@ -217,12 +232,12 @@ pub fn inspect(value: &Value) -> Result<Value> {
         .as_deref()
         .filter(|ids| !ids.is_empty())
         .unwrap_or_else(|| std::slice::from_ref(&request.requested_model));
-    ensure!((1..=MAX_EXPECTED).contains(&ids.len()), "预期模型数量无效");
     let expected: BTreeSet<String> = ids.iter().filter_map(|id| model(id)).collect();
     ensure!(ids.len() == expected.len(), "预期模型标识无效或重复");
 
     let mut summary = Evidence::default();
-    let reason = evaluate(&request, &expected, &mut summary).unwrap_or_else(|reason| reason);
+    let reason =
+        evaluate(report, &request, &expected, &mut summary).unwrap_or_else(|reason| reason);
     let status = match reason {
         Reason::Match => "match",
         Reason::NotModel | Reason::ModelMismatch => "mismatch",

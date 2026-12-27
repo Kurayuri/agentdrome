@@ -8,6 +8,8 @@ rust-version.workspace = true
 diagnostics-only = ["agentdrome-platform/diagnostics-only"]
 
 [dependencies]
+agentdrome-routing.workspace = true
+agentdrome-checks.workspace = true
 agentdrome-native-spec.workspace = true
 agentdrome-core.workspace = true
 agentdrome-transport.workspace = true

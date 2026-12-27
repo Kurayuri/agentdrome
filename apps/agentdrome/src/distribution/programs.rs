@@ -71,6 +71,9 @@ impl Table {
                     entry.id == id && entry.manifest.id == id,
                     "Unexpected linked program"
                 );
+                if let Some(builtin) = super::builtins::register(&entry.manifest)? {
+                    return Ok(builtin);
+                }
                 let exe = dir.join(format!("agentdrome-{id}{}", std::env::consts::EXE_SUFFIX));
                 Bundled::process_v1(exe, entry.sha256, entry.manifest).map_err(Into::into)
             })

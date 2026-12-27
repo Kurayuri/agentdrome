@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.90"
 
 [workspace.dependencies]
+agentdrome-routing = { path = "plugins/routing" }
+agentdrome-checks = { path = "plugins/checks" }
 agentdrome-contracts = { path = "crates/contracts" }
 agentdrome-plugin-sdk = { path = "crates/plugin-sdk" }
 agentdrome-core = { path = "crates/core" }

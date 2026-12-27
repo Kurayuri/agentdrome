@@ -1,5 +1,6 @@
 """Offline policy comparison, private process RPC and application-scoped bindings."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,6 +13,9 @@ A = "10000000-0000-4000-a000-000000000001"
 B = "10000000-0000-4000-a000-000000000002"
 C = "10000000-0000-4000-a000-000000000003"
 POLICIES = ["fixed", "ordered", "weighted"]
+# Only the fixed policy loses its release binary. Exercise the installable
+# alternatives from the actual package even when the oracle is elsewhere.
+PROGRAMS = Path(os.getenv("AGENTDROME_TEST_PROGRAMS", BIN.parent)).resolve(strict=True)
 
 
 def snapshot(protocol="responses"):
@@ -54,7 +58,8 @@ class Routing(unittest.TestCase):
                   "node": "n", "local_node": "n", "input": body, "phase": "query", **extra}
         frame = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": params}
         with tempfile.TemporaryDirectory(dir=self.root) as home:
-            run = subprocess.run([BIN.with_name("agentdrome-routing-" + policy)],
+            directory = PROGRAMS if policy == "fixed" else BIN.parent
+            run = subprocess.run([directory / ("agentdrome-routing-" + policy)],
                                  env={"HOME": home, "AGENTDROME_HOME": home,
                                       "AGENTDROME_HOST": "test", "AGENTDROME_PLUGIN_DATA": home},
                                  input=json.dumps(frame) + "\n", cwd=home, capture_output=True,

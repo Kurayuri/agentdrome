@@ -17,6 +17,30 @@ if __name__ == "__main__":
 from host import probe
 from support import BIN, Host
 
+LINKED = frozenset({"routing-fixed", "kicker", "lmfpd"})
+
+
+def process_program(plugin):
+    """Only reviewed linked implementations can omit a distribution file."""
+    if not plugin["builtin"]:
+        return False
+    name = plugin["manifest"]["id"]
+    if plugin.get("source") != "distribution":
+        raise AssertionError(f"Unexpected distribution source for {name}")
+    kind = plugin.get("execution")
+    if kind == "process_v1":
+        return True
+    if kind == "builtin" and name in LINKED:
+        return False
+    raise AssertionError(f"Unexpected distribution execution for {name}: {kind}")
+
+
+def linked_plugins(plugins):
+    ids = sorted(p["manifest"]["id"] for p in plugins if p["builtin"] and not process_program(p))
+    if ids and ids != sorted(LINKED):
+        raise AssertionError(f"Incomplete linked inventory: {ids}")
+    return ids
+
 
 def copy_program(source, destination):
     """Keep byte-for-byte copies independent, even when the fixture edits one."""
@@ -35,7 +59,7 @@ def copy_program(source, destination):
 def copy_release(folder, plugins):
     copy_program(BIN, folder / "agentdrome")
     for plugin in plugins:
-        if plugin["builtin"]:
+        if process_program(plugin):
             name = "agentdrome-" + plugin["manifest"]["id"]
             copy_program(BIN.with_name(name), folder / name)
 
@@ -85,11 +109,15 @@ class Distribution(unittest.TestCase):
         folder.mkdir(mode=0o700)
         self.original = catalog(self.host)
         self.assertEqual(len(self.original), 29)
-        for row in self.original.values():
+        self.assertTrue(LINKED.issubset(self.original))
+        for name, row in self.original.items():
             self.assertTrue(row["builtin"])
             self.assertEqual(row["status"], "ready")
             self.assertEqual(row["source"], "distribution")
-            self.assertEqual(row["execution"], "process_v1")
+            if not process_program(row):
+                self.assertIn(name, LINKED)
+                self.assertEqual(row["execution"], "builtin")
+                self.assertEqual(row["grants"], [])
         self.assertIn("provider.references", self.original["accounts"]["grants"])
         copy_release(folder, self.original.values())
         return folder
@@ -99,6 +127,59 @@ class Distribution(unittest.TestCase):
         changed = {item["plugin"] for item in issues if item["code"] == "file_changed"}
         self.assertEqual(changed, ids)
         self.assertFalse(self.marker.exists())
+
+    def test_only_reviewed_builtins_can_omit_distribution_files(self):
+        row = {"manifest": {"id": "kicker"}, "source": "distribution", "builtin": True}
+        for invalid in [row, {**row, "execution": "unknown"},
+                        {**row, "execution": "builtin", "source": "installed"},
+                        {**row, "execution": "builtin", "manifest": {"id": "accounts"}}]:
+            with self.subTest(row=invalid), self.assertRaises(AssertionError):
+                process_program(invalid)
+
+    def test_shadow_files_cannot_replace_linked_handlers_or_redefine_native_digests(self):
+        from checks import detection, windows
+        from routing import snapshot
+
+        h = self.host
+        folder = self.release()
+        h.command[0] = str(folder / "agentdrome")
+        samples = {"routing-fixed": ("routing.compare", snapshot()),
+                   "kicker": ("kicker.check", windows()), "lmfpd": ("lmfpd.inspect", detection())}
+        processes = {name for name, row in self.original.items() if process_program(row)}
+        linked = linked_plugins(self.original.values())
+        expected = {}
+        for name in linked:
+            action, body = samples[name]
+            program = folder / ("agentdrome-" + name)
+            self.assertFalse(program.exists())
+            expected[name] = h.invoke(action, body, app="codex")
+            marked_program(program, self.original[name]["manifest"], self.marker)
+
+        # An unrecognized declaration on disk cannot create a host entry.
+        fake = {**self.original["accounts"]["manifest"], "id": "unregistered-linked"}
+        marked_program(folder / "agentdrome-unregistered-linked", fake, self.marker)
+        (folder / "agentdrome-distribution.json").write_text(json.dumps({
+            "format": 1, "plugins": [{"id": fake["id"], "manifest": fake, "execution": "builtin"}],
+        }))
+        manifest(folder)
+        self.assertEqual(catalog(h), self.original)
+        self.check_damage(set())
+        for name, result in expected.items():
+            action, body = samples[name]
+            self.assertEqual(h.invoke(action, body, app="codex"), result)
+        self.assertFalse(self.marker.exists())
+
+        # Cover every executable in this particular build, including the
+        # three references while testing a process-only distribution.
+        for name in processes:
+            with (folder / ("agentdrome-" + name)).open("ab") as program:
+                program.write(b"\0")
+        manifest(folder)
+        rows = catalog(h)
+        self.assertEqual({name for name, row in rows.items() if row["status"] == "failed"}, processes)
+        for name in linked:
+            self.assertEqual(rows[name], self.original[name])
+        self.check_damage(processes)
 
     def test_relocated_release_cannot_redefine_its_programs_with_new_checksums(self):
         h = self.host
@@ -236,11 +317,17 @@ class Distribution(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_installed_program_cannot_claim_distribution_grants(self):
+        self.check_installed_claim("static")
+
+    def test_installed_program_cannot_claim_a_linked_execution_kind(self):
+        self.check_installed_claim("builtin")
+
+    def check_installed_claim(self, execution):
         h = self.host
         name = "fixture-reader"
         description = {
             "id": name, "name": "Fixture", "protocol": 1, "version": "1",
-            "builtin": True, "source": "distribution", "execution": "static", "sha256": "",
+            "builtin": True, "source": "distribution", "execution": execution, "sha256": "",
             "requires": ["provider.references"],
             "capabilities": [{"id": "fixture.read", "title": "Read", "effect": "read"}],
         }

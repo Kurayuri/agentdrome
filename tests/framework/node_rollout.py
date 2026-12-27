@@ -14,7 +14,7 @@ import threading
 import unittest
 
 from support import BIN, Host, port, until
-from v03.source import copy_release, manifest, marked_program
+from v03.source import copy_program, copy_release, linked_plugins, manifest, marked_program, process_program
 
 
 SYSTEMCTL = """#!/usr/bin/python3
@@ -114,6 +114,11 @@ def packages(root, plugins):
         (folder / "web").mkdir(parents=True)
         (folder / "web/index.html").write_text(title)
         copy_release(folder, plugins)
+        # This distribution still ships the legacy executables needed by
+        # managers that preflight each enabled plugin by its program name.
+        for linked in linked_plugins(plugins):
+            program = "agentdrome-" + linked
+            copy_program(BIN.with_name(program), folder / program)
         # Both installations use the current build even while it shares
         # 0.2.1's version string. Legacy packages are tested separately.
         shutil.copytree(BIN.parent / "runtime/cordis", folder / "runtime/cordis")
@@ -134,8 +139,10 @@ class ManagedNode(unittest.TestCase):
         h.pair(Host(root, "peer", "node"))
         snapshot = h.json("capabilities")
         self.version = snapshot["host_version"]
+        # Damage an actual file while keeping the health gate's required
+        # set inclusive of the linked implementations.
         self.enabled = next(p["manifest"]["id"] for p in snapshot["plugins"]
-                            if p["builtin"] and p["enabled"])
+                            if process_program(p) and p["enabled"])
         self.old, self.new, self.before, self.after = packages(root, snapshot["plugins"])
         tools = h.root / "tools"
         tools.mkdir()

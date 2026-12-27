@@ -9,6 +9,44 @@ use uuid::Uuid;
 
 pub const LIMIT: usize = 32;
 
+/// Bound work *before* serde allocates owned vectors, field names or strings.
+/// The v1 schema has 12 top-level fields and three lists of flat records.
+/// The longest scalar is a 160-byte ASCII model name. Semantic checks remain
+/// in the shared parser so both execution paths rank the same snapshot.
+pub(super) fn check_bounds(value: &Value) -> Result<()> {
+    fn scalar(value: &Value) -> bool {
+        match value {
+            Value::String(s) => s.len() <= 160,
+            Value::Array(_) | Value::Object(_) => false,
+            _ => true,
+        }
+    }
+    fn record(value: &Value) -> bool {
+        value.as_object().is_some_and(|fields| {
+            fields.len() <= 9 && fields.iter().all(|(k, v)| k.len() <= 16 && scalar(v))
+        })
+    }
+
+    let Some(fields) = value.as_object() else {
+        anyhow::bail!("invalid routing request");
+    };
+    ensure!(fields.len() <= 12, "invalid routing request");
+    for (name, field) in fields {
+        match name.as_str() {
+            "authorized" | "candidates" | "attempts" => {
+                let Some(items) = field.as_array() else {
+                    anyhow::bail!("invalid routing request");
+                };
+                ensure!(items.len() <= LIMIT, "invalid routing set size");
+                ensure!(items.iter().all(record), "invalid routing request");
+            }
+            "preferred" => ensure!(record(field), "invalid routing request"),
+            _ => ensure!(name.len() <= 16 && scalar(field), "invalid routing request"),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, Clone, Copy, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {

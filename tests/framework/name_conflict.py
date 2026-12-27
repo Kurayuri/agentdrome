@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from host import probe
 from support import BIN, Host
-from v03.source import copy_program
+from v03.source import LINKED, copy_program, process_program
 
 
 def reader(name, marker):
@@ -32,6 +32,25 @@ class NameConflict(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = tmp.name
 
+    def test_reviewed_names_cannot_be_replaced_by_installing_an_external_program(self):
+        h = Host(self.root, "reserved", "standalone")
+        initial = h.json("capabilities")
+        for name in sorted(LINKED):
+            with self.subTest(name=name):
+                executable = h.root / ("agentdrome-" + name)
+                marker = h.root / (name + "-inspected")
+                executable.write_text(reader(name, marker))
+                executable.chmod(0o700)
+                # Explicit inspection may run the supplied file. It cannot
+                # change the distribution entry, regardless of its backend.
+                h.run("plugin", "install", executable, "--trust", fail=True)
+                self.assertTrue(marker.is_file())
+                marker.unlink()
+                snapshot = h.json("capabilities")
+                self.assertEqual(plugin(snapshot, name), plugin(initial, name))
+                self.assertEqual(snapshot["bindings"], initial["bindings"])
+                self.assertFalse(marker.exists())
+
     def test_reservation_covers_discovery_bindings_and_data_until_archived(self):
         h = Host(self.root, "studio", "standalone")
         old_marker = h.root / "external-started"
@@ -43,7 +62,7 @@ class NameConflict(unittest.TestCase):
         package.mkdir(mode=0o700)
         for p in h.json("plugin", "list"):
             binary = "agentdrome-" + p["manifest"]["id"]
-            if binary != "agentdrome-display":
+            if process_program(p) and binary != "agentdrome-display":
                 copy_program(BIN.with_name(binary), package / binary)
         bundled = package / "agentdrome-display"
         bundled.write_text(reader("display", new_marker))

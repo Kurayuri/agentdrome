@@ -48,6 +48,16 @@ fn valid_key(key: &str) -> bool {
 }
 
 pub fn check(value: &Value) -> Result<Value> {
+    // Bound collection sizes before serde allocates the owned metrics and
+    // anchors. Both the builtin and ProcessV1 callers also bound the frame.
+    ensure!(
+        ["metrics", "previous"].iter().all(|key| {
+            value[*key]
+                .as_array()
+                .is_none_or(|items| items.len() <= MAX_WINDOWS)
+        }),
+        "窗口数量或重置时间容差无效"
+    );
     // SDK errors are public. Never forward deserialization errors containing
     // caller-supplied fields or labels.
     let input = Input::deserialize(value).map_err(|_| anyhow!("额度窗口输入无效"))?;
@@ -58,9 +68,7 @@ pub fn check(value: &Value) -> Result<Value> {
         "额度观测时间无效或已过期"
     );
     ensure!(
-        input.tolerance_seconds <= MAX_TOLERANCE
-            && (1..=MAX_WINDOWS).contains(&input.metrics.len())
-            && input.previous.len() <= MAX_WINDOWS,
+        input.tolerance_seconds <= MAX_TOLERANCE && !input.metrics.is_empty(),
         "窗口数量或重置时间容差无效"
     );
     let mut previous = BTreeMap::new();

@@ -1,5 +1,6 @@
 //! The distribution chooses a plugin set, the default grants and the
 //! capability families that share state. The kernel has no product names.
+mod builtins;
 mod state;
 mod suites;
 use agentdrome_core::{Bundled, Grants};

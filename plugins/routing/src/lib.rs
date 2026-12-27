@@ -16,6 +16,20 @@ pub fn rank(app: &str, input: &Value, policy: Policy) -> Result<Value> {
     Ok(json!(select(&input::parse(app, input)?, policy)))
 }
 
+/// The distribution registers only the fixed policy. The two alternatives
+/// remain separate v1 programs, even when comparing all three offline.
+pub fn fixed_manifest() -> Manifest {
+    manifest(Policy::Fixed)
+}
+
+/// Evaluate a host-owned snapshot without a process context or callbacks.
+/// The host also validates the contract and bounds concurrent invocations.
+pub fn fixed(call: &Call) -> Result<Value> {
+    ensure!(call.node.len() <= 96, "routing requires a local read");
+    input::check_bounds(&call.input)?;
+    handle(Policy::Fixed, call)
+}
+
 fn manifest(policy: Policy) -> Manifest {
     let plugin = Manifest::new(
         policy.plugin(),
