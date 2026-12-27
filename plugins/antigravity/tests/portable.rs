@@ -12,11 +12,30 @@ use std::time::{Duration, Instant};
 
 fn mock(args: &str, mode: &str) -> i32 {
     match args {
+        // This family prints all help to stderr and advertises usage but
+        // neither login nor server. Unknown commands may be treated as prompts.
+        "--help" if mode == "stderr" => eprintln!(
+            "Usage of agy:\n  --json-schema  Schema\nAvailable subcommands:\n  acp  Agent\n  usage  Show account quota usage"
+        ),
+        "--help" if mode == "no_commands" => (),
         "--help" => {
             println!("Commands:\n  login  Sign in\n  server  Inspect\n  usage  Show limits")
         }
+        "login --help" if mode == "no_status" => eprintln!("Options:\n  --status-json"),
         "login --help" => println!("Options:\n  --status    Check login"),
         "server --help" => println!("Commands:\n   status  Inspect\n   stop  Interrupt"),
+        "usage --help" if mode == "stderr" => eprintln!(
+            "Usage: agy usage [flags]\n\nFlags:\n  -h  Show help\n  --help  Show help\n  --json  Shorthand for --output-format json\n  --output-format  Output format"
+        ),
+        "usage --help" if mode == "schema" => eprintln!("Flags:\n  --json-schema  Schema"),
+        "usage --help" if mode == "combined_limit" => {
+            println!("Options:\n  --json\n{}", "x".repeat(512 * 1024));
+            eprintln!("{}", "x".repeat(512 * 1024));
+        }
+        "usage --help" if mode == "failed_help" => {
+            eprintln!("Flags:\n  --json");
+            return 1;
+        }
         "usage --help" if mode == "plain" => {
             println!("Options:\n  --output-format  No --json flag")
         }
@@ -85,7 +104,31 @@ fn main() {
         assert_eq!(f.trace(), "--help\nserver --help\nserver status\n");
     }
 
-    for mode in ["plain", "unknown"] {
+    for mode in ["stderr", "no_commands"] {
+        f.mode(mode);
+        assert_eq!(f.query("account.status")["status"], "unknown");
+        assert_eq!(f.trace(), "--help\n");
+        f.mode(mode);
+        assert_eq!(f.query("runtime.status")["status"], "unknown");
+        assert_eq!(f.trace(), "--help\n");
+    }
+    f.mode("no_status");
+    assert_eq!(f.query("account.status")["status"], "unknown");
+    assert_eq!(f.trace(), "--help\nlogin --help\n");
+
+    f.mode("stderr");
+    let quota = f.collect();
+    assert_eq!(quota["status"], "ok");
+    assert_eq!(quota["metrics"][0]["percent"], 75.0);
+    assert_eq!(f.trace(), "--help\nusage --help\nusage --json\n");
+
+    for mode in [
+        "plain",
+        "unknown",
+        "schema",
+        "combined_limit",
+        "failed_help",
+    ] {
         f.mode(mode);
         assert_eq!(f.collect()["status"], "unsupported");
         assert_eq!(f.trace(), "--help\nusage --help\n");
