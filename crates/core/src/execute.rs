@@ -6,14 +6,19 @@ use crate::{
 use agentdrome_contracts::*;
 use serde_json::Value;
 use std::{future::Future, pin::Pin, time::Duration};
-use tokio::{sync::mpsc::Sender, time::timeout};
+use tokio::{sync::mpsc::Sender, time::timeout_at};
 
 pub type Stream = Sender<Value>;
 
 use crate::Grants;
 mod batch;
 mod callbacks;
+mod context;
+pub use context::StreamGuard;
+use context::{Context, deadline};
 mod resolved;
+#[cfg(all(test, unix))]
+mod stream_tests;
 
 pub struct Executor<'a> {
     pub store: &'a Store,
@@ -61,103 +66,156 @@ impl Executor<'_> {
         stream: Option<Stream>,
         dispatched: Option<&mut bool>,
     ) -> Outcome<Value> {
-        let seconds = if stream.is_some() { 600 } else { 90 };
-        timeout(
-            Duration::from_secs(seconds),
-            self.run(plugin, call, Vec::new(), stream, dispatched),
-        )
-        .await
-        .map_err(|_| Fault::new("plugin_timeout", "Plugin deadline exceeded"))?
+        let context = Context::root(self.registry, plugin, call, stream.is_some());
+        self.run(context, stream, dispatched).await
     }
+
+    pub(crate) async fn stream(
+        &self,
+        plugin: &Plugin,
+        call: &Call,
+        stream: Stream,
+        admit: impl FnOnce(StreamGuard) -> Outcome<()> + Send,
+    ) -> Outcome<Value> {
+        let context = Context::root(self.registry, plugin, call, true);
+        admit(StreamGuard(context.lease.clone()))?;
+        self.run(context, Some(stream), None).await
+    }
+
     fn run<'a>(
         &'a self,
-        plugin: &'a Plugin,
-        call: &'a Call,
-        mut stack: Vec<String>,
+        context: Context<'a>,
         stream: Option<Stream>,
         dispatched: Option<&'a mut bool>,
     ) -> Pin<Box<dyn Future<Output = Outcome<Value>> + Send + 'a>> {
         Box::pin(async move {
-            if stack.len() >= 8 || stack.contains(&call.capability) {
-                return Err(bad("Cyclic plugin dependency or depth limit exceeded"));
-            }
-            stack.push(call.capability.clone());
-            let cap = plugin.capability(&call.capability)?;
-            if !validate(&cap.input_schema, &call.input) {
-                return Err(bad("Input does not match the capability schema"));
-            }
-            self.registry
-                .check_injected(self.grants, call.into(), plugin, cap, &stack)
-                .map_err(|_| Fault::new("unavailable", "Required plugin service unavailable"))?;
-            let resolved = self.resolved(plugin, call, cap);
-            let environment = self.grants.environment(plugin.id());
-            let verified = self.registry.verified(plugin)?;
-            let mut session = verified
-                .backend()
-                .invoke(Launch {
-                    home: self.store.home(),
-                    plugin: plugin.id(),
-                    extra_env: &environment,
-                    call,
-                    resolved,
-                })
-                .await?;
-            // No await between dispatch and recording the possible mutation.
-            if let Some(sent) = dispatched {
-                *sent = true;
-            }
-            let dedicated = self
-                .grants
-                .stream_callbacks
-                .get(plugin.id())
-                .copied()
-                .filter(|_| plugin.is_distribution() && stream.is_some());
-            let mut calls = callbacks::Budget::new(dedicated);
-            let value = loop {
-                session = match session.next().await? {
-                    Event::Complete(value) => break value,
-                    Event::Emit(next, payload) => {
-                        let tx = stream
-                            .as_ref()
-                            .ok_or_else(|| bad("No streaming consumer"))?;
-                        tx.send(payload)
-                            .await
-                            .map_err(|_| Fault::new("cancelled", "Stream closed"))?;
-                        next
-                    }
-                    Event::Request {
-                        mut next,
-                        id,
-                        params,
-                        batch,
-                    } => {
-                        calls.charge(&params, batch)?;
-                        let result = if batch {
-                            self.batch(plugin, call, &params, &stack).await
-                        } else {
-                            self.dependency(plugin, call, &params, stack.clone()).await
-                        };
-                        next.respond(id, result).await?;
-                        next
-                    }
-                };
+            context.check(self.registry)?;
+            // Dropping this future cancels the outstanding backend operation
+            // together with its descendants. No scope can extend its parent.
+            let result = tokio::select! {
+                biased;
+                _ = context.lease.revoked() => Err(Fault::new("forbidden", "Plugin authorization was revoked")),
+                result = timeout_at(context.deadline, self.execute(&context, stream, dispatched)) => result.map_err(|_| deadline())?,
             };
-            if call.phase != Phase::Preview && !validate(&cap.output_schema, &value) {
-                return Err(Fault::new(
-                    "plugin_protocol",
-                    "Plugin result does not match the capability schema",
-                ));
-            }
-            Ok(value)
+            context.check(self.registry)?;
+            result.map_err(|error| {
+                // Plugin text may echo arbitrary input. Only the local
+                // distribution may explain a top-level refusal verbatim.
+                if error.code == "plugin_error" && context.parent.is_some() {
+                    Fault::new("plugin_error", "Dependency failed")
+                } else if error.code == "plugin_error" && !context.plugin.is_distribution() {
+                    Fault::new("plugin_error", "Plugin refused request")
+                } else {
+                    error
+                }
+            })
         })
     }
+
+    async fn execute(
+        &self,
+        context: &Context<'_>,
+        stream: Option<Stream>,
+        dispatched: Option<&mut bool>,
+    ) -> Outcome<Value> {
+        let plugin = context.plugin;
+        let call = context.call;
+        let cap = plugin.capability(&call.capability)?;
+        if (cap.effect == Effect::Read) != (call.phase == Phase::Query) {
+            return Err(bad("Invalid phase for the selected service"));
+        }
+        if !validate(&cap.input_schema, &call.input) {
+            return Err(bad("Input does not match the capability schema"));
+        }
+        self.registry
+            .check_injected(
+                self.grants,
+                call.into(),
+                plugin,
+                cap,
+                &context.path,
+                Some(&context.lease),
+            )
+            .map_err(|_| Fault::new("unavailable", "Required plugin service unavailable"))?;
+        let resolved = self.resolved(plugin, call, cap);
+        let environment = self.grants.environment(plugin.id());
+        let verified = self.registry.verified(plugin)?;
+        context.check(self.registry)?;
+        let mut session = verified
+            .backend()
+            .invoke(Launch {
+                home: self.store.home(),
+                plugin: plugin.id(),
+                extra_env: &environment,
+                call,
+                resolved,
+            })
+            .await?;
+        // No await between dispatch and recording the possible mutation.
+        if let Some(sent) = dispatched {
+            *sent = true;
+        }
+        let dedicated = self
+            .grants
+            .stream_callbacks
+            .get(plugin.id())
+            .copied()
+            .filter(|_| plugin.is_distribution() && stream.is_some());
+        let mut calls = callbacks::Budget::new(dedicated);
+        let value = loop {
+            session = match session.next().await? {
+                Event::Complete(value) => break value,
+                Event::Emit(next, payload) => {
+                    let tx = stream
+                        .as_ref()
+                        .ok_or_else(|| bad("No streaming consumer"))?;
+                    let permit = tx
+                        .reserve()
+                        .await
+                        .map_err(|_| Fault::new("cancelled", "Stream closed"))?;
+                    context.check(self.registry)?;
+                    permit.send(payload);
+                    next
+                }
+                Event::Request {
+                    mut next,
+                    id,
+                    params,
+                    batch,
+                } => {
+                    calls.charge(&params, batch)?;
+                    context.check(self.registry)?;
+                    let result = if !callbacks::valid_parameters(&params, batch) {
+                        Err(bad("Invalid dependency parameters"))
+                    } else if batch {
+                        self.batch(context, &params).await
+                    } else {
+                        self.dependency(context, &params, None).await
+                    };
+                    context.check(self.registry)?;
+                    next.respond(id, result).await?;
+                    next
+                }
+            };
+        };
+        if call.phase != Phase::Preview && !validate(&cap.output_schema, &value) {
+            return Err(Fault::new(
+                "plugin_protocol",
+                "Plugin result does not match the capability schema",
+            ));
+        }
+        Ok(value)
+    }
+
     async fn dependency(
         &self,
-        caller: &Plugin,
-        parent: &Call,
+        context: &Context<'_>,
         params: &Value,
-        stack: Vec<String>,
+        maximum: Option<Duration>,
     ) -> Outcome<Value> {
+        context.check(self.registry)?;
+        let caller = context.plugin;
+        let parent = context.call;
         let name = params["capability"]
             .as_str()
             .ok_or_else(|| bad("Missing dependency name"))?;
@@ -194,18 +252,14 @@ impl Executor<'_> {
             preview: None,
             capability: req.capability,
         };
-        let run = self.run(target, &child, stack, None, None);
-        if let Some((_, _, seconds)) = self
+        let policy = self
             .grants
             .deadlines
             .iter()
             .find(|(p, c, _)| *p == caller.id() && *c == name)
-        {
-            timeout(Duration::from_secs(*seconds), run)
-                .await
-                .map_err(|_| Fault::new("plugin_timeout", "Dependency deadline exceeded"))?
-        } else {
-            run.await
-        }
+            .map(|(_, _, seconds)| Duration::from_secs(*seconds));
+        let budget = policy.into_iter().chain(maximum).min();
+        self.run(context.child(target, &child, budget)?, None, None)
+            .await
     }
 }

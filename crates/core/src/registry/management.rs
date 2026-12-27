@@ -1,7 +1,6 @@
 //! Changes to the registry are persisted before they become visible to a caller.
 use super::{Plugin, Registry, Settings, bad, release::Candidate};
-use crate::policy::Scope;
-use crate::{Store, internal_error};
+use crate::{Store, policy::Scope};
 use agentdrome_contracts::*;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -309,10 +308,11 @@ impl Registry {
         Ok((b, summary))
     }
     pub(crate) fn publish_binding(&mut self, store: &Store, mut draft: Self) -> Outcome<()> {
-        store
-            .set("registry", &draft.config)
-            .map_err(internal_error)?;
-        draft.generation += 1;
+        if draft.generation != self.generation || !self.revocations.same_channel(&draft.revocations)
+        {
+            return Err(Fault::new("conflict", "Registry changed. Preview again."));
+        }
+        draft.generation = self.publish_config(store, &draft.config)?;
         *self = draft;
         Ok(())
     }

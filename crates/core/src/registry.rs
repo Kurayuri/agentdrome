@@ -6,12 +6,16 @@ mod management;
 mod program;
 mod release;
 mod resolve;
+mod revocation;
+mod state;
 mod suite;
 mod target;
 mod web;
 pub use catalog::{CatalogEntry, check_manifest};
 pub use program::Bundled;
 use program::{Program, Verified, digest};
+pub(crate) use revocation::Lease;
+pub(crate) use state::State;
 pub use suite::{Member, Suite};
 pub use web::{WebCandidate, WebChange};
 #[cfg(test)]
@@ -221,6 +225,7 @@ impl Plugin {
 pub struct Registry {
     pub(crate) plugins: BTreeMap<String, Plugin>,
     config: Settings,
+    revocations: revocation::Revocations,
     target_owners: BTreeMap<(&'static str, &'static str), &'static str>,
     serialized: BTreeSet<&'static str>,
     direct: BTreeSet<&'static str>,
@@ -372,6 +377,7 @@ impl Registry {
         let mut registry = Self {
             plugins: BTreeMap::new(),
             config,
+            revocations: Default::default(),
             target_owners,
             serialized: policy.serialized.clone(),
             stateful,
@@ -498,10 +504,23 @@ impl Registry {
             .get(id)
             .ok_or_else(|| Fault::new("not_found", "Plugin not installed"))
     }
+    /// Check revocations since this routing snapshot. The caller still has to
+    /// establish that the plugin and its requested operation are authorized.
+    pub(crate) fn lease(&self, plugin_id: &str) -> Lease {
+        Lease::new(self, plugin_id)
+    }
+    fn publish_config(&self, store: &Store, next: &Settings) -> Outcome<u64> {
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| bad("Registry generation exhausted"))?;
+        store.set("registry", next).map_err(internal_error)?;
+        self.record_revocations(next, generation);
+        Ok(generation)
+    }
     fn persist(&mut self, store: &Store, settings: Settings) -> Outcome<()> {
-        store.set("registry", &settings).map_err(internal_error)?;
+        self.generation = self.publish_config(store, &settings)?;
         self.config = settings;
-        self.generation += 1;
         Ok(())
     }
     pub(crate) fn host_only(&self, id: &str) -> bool {

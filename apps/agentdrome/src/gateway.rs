@@ -84,13 +84,17 @@ impl App {
         local: Option<&Value>,
     ) -> Outcome<Value> {
         let (tx, mut rx) = mpsc::channel::<Value>(8);
+        let delivery = std::sync::OnceLock::new();
         let mut local_source = None;
         // A gateway can emit a final observation and then report a transport
         // error. Drain those frames before propagating its error.
         let call = async {
             Ok(self
                 .core
-                .stream_checked(req, peer, tx, |cap, plugin, digest, source| {
+                .stream_guarded(req, peer, tx, |cap, plugin, digest, source, guard| {
+                    delivery
+                        .set(guard)
+                        .map_err(|_| Fault::new("conflict", "Duplicate stream admission"))?;
                     if let Some(route) = local {
                         let approved = &route["adapter"];
                         if cap.visibility != Visibility::Private
@@ -158,15 +162,24 @@ impl App {
                 } else {
                     return Err(Fault::new("plugin_protocol", "Invalid gateway frame"));
                 };
-                events
-                    .send(public)
-                    .await
-                    .map_err(|_| Fault::new("cancelled", "Peer closed stream"))?;
+                let guard = delivery
+                    .get()
+                    .ok_or_else(|| Fault::new("forbidden", "Missing stream admission"))?;
+                // Withhold queued output on revocation, but keep draining
+                // accounting observations already produced by the adapter.
+                if let Err(error) = guard.publish(&events, public).await
+                    && error.code != "forbidden"
+                {
+                    return Err(error);
+                }
             }
             Ok((published_sse, measured, possibly_billed))
         };
         let (result, (published_sse, measured, possibly_billed)) = tokio::try_join!(call, pump)?;
         let result = result?;
+        if let Some(guard) = delivery.get() {
+            guard.check()?;
+        }
         let bundled = local_source == Some(PluginSource::Distribution);
         if local.is_some() && published_sse.is_none() {
             // The private retry signal is never forwarded to a peer and can

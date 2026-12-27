@@ -1,7 +1,7 @@
 //! Validate only mandatory edges of the single selected implementation.
 //! Optional callbacks still resolve and authorize at their point of use.
 use super::{Plugin, Registry, Service};
-use crate::Grants;
+use crate::{Grants, registry::Lease};
 use agentdrome_contracts::{Call, Capability, Effect, Invoke, Visibility};
 use serde::Serialize;
 use serde_json::Value;
@@ -100,6 +100,7 @@ impl Registry {
         root: &Plugin,
         cap: &Capability,
         ancestors: &[String],
+        lease: Option<&Lease>,
     ) -> Result<(), Waiting> {
         if cap.inject.is_empty() {
             return Ok(());
@@ -167,8 +168,13 @@ impl Registry {
             if checked.contains(&key) {
                 continue;
             }
-            if verified.insert(id) && self.verify_executable(service.provider).is_err() {
-                return Err(fail("missing", Some(id)));
+            if verified.insert(id) {
+                if let Some(lease) = lease {
+                    lease.include(id).map_err(|_| fail("forbidden", Some(id)))?;
+                }
+                if self.verify_executable(service.provider).is_err() {
+                    return Err(fail("missing", Some(id)));
+                }
             }
             path.insert(key);
             stack.push(child);

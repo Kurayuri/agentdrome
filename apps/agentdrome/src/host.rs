@@ -319,6 +319,9 @@ impl App {
             "confirm" if read_only => Err(management_required()),
             "confirm" => {
                 let c: Confirm = serde_json::from_value(req.params).map_err(|_| invalid())?;
+                if !self.local(&c.node) {
+                    return Err(forbidden());
+                }
                 // Losing a client or peer must not interrupt an approved write
                 // between its first side effect and the terminal audit record.
                 let core = self.core.clone();

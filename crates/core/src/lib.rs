@@ -20,7 +20,7 @@ use agentdrome_contracts::*;
 #[cfg(target_os = "linux")]
 pub use cordis::{CordisPlugin, CordisScope, CordisService, CordisSupervisor};
 use execute::Executor;
-pub use execute::Stream;
+pub use execute::{Stream, StreamGuard};
 pub use policy::Grants;
 pub use registry::{Bundled, CatalogEntry, Member, Suite, WebCandidate, WebChange, check_manifest};
 use registry::{Registry, bad};
@@ -75,7 +75,7 @@ pub struct Core {
     pub node: Node,
     pairing: SyncMutex<Pairing>,
     store: Store,
-    registry: RwLock<Registry>,
+    registry: registry::State,
     pending: Mutex<HashMap<String, Pending>>,
     mutation: RwLock<()>,
     permits: Semaphore,
@@ -106,7 +106,7 @@ impl Core {
             node,
             pairing: SyncMutex::default(),
             store,
-            registry: RwLock::new(registry),
+            registry: registry::State::new(registry),
             pending: Mutex::new(HashMap::new()),
             mutation: RwLock::new(()),
             permits: Semaphore::new(32),
@@ -176,7 +176,7 @@ impl Core {
     /// Supply a private local report only to the reviewed bundled reader
     /// selected by the registry. Never fall back to a replacement reader.
     pub async fn builtin_query(&self, req: &Invoke, id: &str, generation: u64) -> Outcome<Value> {
-        let registry = self.registry.read().await;
+        let registry = self.registry.pin().await;
         let p = registry.select(req)?;
         if registry.generation != generation
             || !p.is_distribution()
@@ -238,7 +238,7 @@ impl Core {
             .collect()
     }
     pub async fn diagnose(&self) -> Outcome<Value> {
-        let registry = self.registry.read().await.clone();
+        let registry = self.registry.pin().await;
         tokio::task::spawn_blocking(move || registry.diagnostics())
             .await
             .map_err(internal_error)
@@ -330,10 +330,11 @@ impl Core {
         if req.instance.is_empty() {
             req.instance = "default".into();
         }
-        if req
-            .expected_plugin
-            .as_ref()
-            .is_some_and(|p| !valid_id(p) || req.capability.starts_with("plugin."))
+        if (!req.node.is_empty() && req.node != self.node.id)
+            || req
+                .expected_plugin
+                .as_ref()
+                .is_some_and(|p| !valid_id(p) || req.capability.starts_with("plugin."))
             || !valid_id(&req.capability)
             || !valid_id(&req.instance)
             || (!req.app.is_empty() && !valid_id(&req.app))
@@ -379,7 +380,7 @@ impl Core {
                 )
             }
         } else {
-            let registry = self.registry.read().await;
+            let registry = self.registry.pin().await;
             let p = registry.select(&req)?;
             let cap = p.capability(&req.capability)?;
             if let Origin::Scoped {
@@ -663,16 +664,47 @@ impl Core {
         stream: Stream,
         admit: impl FnOnce(&Capability, &PluginInfo, Option<&str>, PluginSource) -> Outcome<()> + Send,
     ) -> Outcome<Value> {
-        let snapshot = self.registry.read().await.clone();
+        self.stream_guarded(req, source, stream, |cap, info, digest, origin, _| {
+            admit(cap, info, digest, origin)
+        })
+        .await
+    }
+
+    /// Public stream relays must also check queued frames after withdrawal.
+    pub async fn stream_guarded(
+        &self,
+        req: &Invoke,
+        source: &str,
+        stream: Stream,
+        admit: impl FnOnce(
+            &Capability,
+            &PluginInfo,
+            Option<&str>,
+            PluginSource,
+            StreamGuard,
+        ) -> Outcome<()>
+        + Send,
+    ) -> Outcome<Value> {
+        let snapshot = self.registry.pin().await;
         let p = snapshot.select(req)?;
-        admit(
-            p.capability(&req.capability)?,
-            &p.info,
-            snapshot.installed_digest(p.id()),
-            p.source,
-        )?;
-        let call = self.prepare(req, source, Phase::Apply, None);
-        self.executor(&snapshot).call(p, &call, Some(stream)).await
+        let cap = p.capability(&req.capability)?;
+        let phase = if cap.effect == Effect::Read {
+            Phase::Query
+        } else {
+            Phase::Apply
+        };
+        let call = self.prepare(req, source, phase, None);
+        self.executor(&snapshot)
+            .stream(p, &call, stream, |guard| {
+                admit(
+                    cap,
+                    &p.info,
+                    snapshot.installed_digest(p.id()),
+                    p.source,
+                    guard,
+                )
+            })
+            .await
     }
 
     /// Admission is checked against the exact manifest pinned for the call.
@@ -725,7 +757,7 @@ impl Core {
         } else {
             None
         };
-        let registry = self.registry.read().await;
+        let registry = self.registry.pin().await;
         let p = registry.select(req)?;
         let cap = p.capability(&req.capability)?;
         admit(cap)?;

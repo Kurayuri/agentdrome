@@ -2,6 +2,20 @@
 //! callbacks. Charge invalid calls too, before dispatching to another plugin.
 use super::{Outcome, Value, bad};
 
+/// Target fields belong to the host. Input itself remains opaque until the
+/// selected service validates it, even if it contains keys such as "node".
+pub(super) fn valid_parameters(params: &Value, batch: bool) -> bool {
+    params.as_object().is_some_and(|fields| {
+        fields.keys().all(|key| {
+            if batch {
+                matches!(key.as_str(), "capability" | "inputs" | "timeout_s")
+            } else {
+                matches!(key.as_str(), "capability" | "input")
+            }
+        })
+    })
+}
+
 pub(super) struct Budget {
     remaining: usize,
     dedicated: Option<(&'static str, usize)>,

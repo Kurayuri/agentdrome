@@ -81,7 +81,7 @@ impl Core {
         generation: u64,
         effect: Effect,
     ) -> Outcome<Value> {
-        let registry = self.registry.read().await;
+        let registry = self.registry.pin().await;
         let plugin = selected(&registry, req, id, generation, &effect)?;
         let call = self.prepare(req, &self.node.id, Phase::Preview, None);
         self.executor(&registry).call(plugin, &call, None).await

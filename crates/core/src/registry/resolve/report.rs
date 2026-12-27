@@ -33,7 +33,7 @@ impl Core {
         // A caller's node, an authenticated peer and the hub destination
         // can all differ. Only this host owns the registry being examined.
         let node = self.node.id.clone();
-        let snapshot = self.registry.read().await.clone();
+        let snapshot = self.registry.pin().await;
         let grants = self.grants.clone();
         tokio::task::spawn_blocking(move || snapshot.explain(&grants, &node, &req, query.version))
             .await
@@ -58,15 +58,15 @@ impl Registry {
                 app: &req.app,
                 instance: &req.instance,
             };
-            dependencies = match self.check_injected(grants, target, s.provider, s.capability, &[])
-            {
-                Ok(()) => json!({"status":"ready", "reason":null, "chain":[]}),
-                Err(blocked) => {
-                    let mut report = json!(blocked);
-                    report["status"] = json!("waiting");
-                    report
-                }
-            };
+            dependencies =
+                match self.check_injected(grants, target, s.provider, s.capability, &[], None) {
+                    Ok(()) => json!({"status":"ready", "reason":null, "chain":[]}),
+                    Err(blocked) => {
+                        let mut report = json!(blocked);
+                        report["status"] = json!("waiting");
+                        report
+                    }
+                };
             Ok(s.provider.id())
         });
         let (via, binding) = match owner {
