@@ -1,0 +1,3 @@
+# SHA256SUMS pins the bytes consumed by the Node runtime on Linux.
+* text=auto eol=lf
+*.tgz binary

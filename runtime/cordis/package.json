@@ -1,0 +1,14 @@
+{
+  "name": "@agentdrome/cordis-runtime",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "file:vendor/deepseek-ai-cordis-4.3.0.tgz",
+    "@deepseek-ai/cosmokit": "file:vendor/deepseek-ai-cosmokit-1.11.0.tgz",
+    "@standard-schema/spec": "file:vendor/standard-schema-spec-1.1.0.tgz"
+  }
+}
