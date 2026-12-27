@@ -27,6 +27,28 @@ def write_zip(folder, output):
                 archive.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
 
+def client_guide(windows):
+    if windows:
+        return r"""Windows 需要真正的 codex.exe 或 agy.exe。以下示例在 PowerShell 中执行。
+
+    $env:AGENTDROME_CODEX_BIN = 'C:\可信安装目录\codex.exe'
+    if ($env:AGENTDROME_CODEX_HOME) { $env:CODEX_HOME = $env:AGENTDROME_CODEX_HOME }
+    & $env:AGENTDROME_CODEX_BIN login
+
+    $env:AGENTDROME_AGY_BIN = 'C:\可信安装目录\agy.exe'
+    if ($env:AGENTDROME_AGY_HOME) { $env:GEMINI_CLI_HOME = $env:AGENTDROME_AGY_HOME }
+    & $env:AGENTDROME_AGY_BIN"""
+    return '''macOS 需要可执行的原生程序 codex 或 agy。以下示例在终端中执行。
+
+    export AGENTDROME_CODEX_BIN='/可信安装目录/codex'
+    if [ -n "$AGENTDROME_CODEX_HOME" ]; then export CODEX_HOME="$AGENTDROME_CODEX_HOME"; fi
+    "$AGENTDROME_CODEX_BIN" login
+
+    export AGENTDROME_AGY_BIN='/可信安装目录/agy'
+    if [ -n "$AGENTDROME_AGY_HOME" ]; then export GEMINI_CLI_HOME="$AGENTDROME_AGY_HOME"; fi
+    "$AGENTDROME_AGY_BIN"'''
+
+
 def guide(target, version, executable, desktop_example):
     windows = target.endswith(("windows-gnu", "windows-msvc"))
     prefix = ".\\" if windows else "./"
@@ -49,6 +71,16 @@ def guide(target, version, executable, desktop_example):
         if windows else
         "先在终端执行 umask 077，在个人主目录内解压，避免使用软链接或他人可写的上级目录。"
     )
+    service_help = (
+        "需要当前用户的 PowerShell 和 ScheduledTasks 模块。依次预览并确认 Install、Enable、Start。"
+        "Enable 会启用登录自启。Stop 会立即停止进程，先结束写入，再按需用 Disable 关闭自启。"
+        "执行上述启停动作时只保留 -DataDirectory 和对应的 -Action。每次核对后，给原命令加上 "
+        "-Apply -Expect 和本次 PlanSha256 才会执行。"
+        if windows else
+        "需要当前用户的图形登录会话和 Python 3.10+。先安装 install，再用 start 启动，stop 停止。"
+        "enable 和 disable 只改变下次登录自启。执行上述启停动作时只保留动作名和 --home 参数。"
+        "每次核对后，给原命令加上 --apply --expect 和本次 plan_sha256 才会执行。"
+    )
     return f"""# Agentdrome {version} · {target}
 
 用于隔离试用的原生节点构建，未签名。使用普通用户权限，遵守系统签名检查。
@@ -66,28 +98,41 @@ def guide(target, version, executable, desktop_example):
     {cmd} ui
 
 输出的私有链接仅供本机浏览器使用，不要对外转发。Ctrl+C 仅停止当前前台服务。
+首次查看本机用量时，在「用量与配额」选择对应应用的同步操作，核对范围后确认。
+刷新页面只读取账本。需要周期采集时，在「本机设置」中分别启用用量和配额计划。
 Codex 和 Antigravity 的默认实例提供本机状态、登录、账号验证和额度采集入口。
 这些操作需要对应的本机客户端，实际可用性取决于客户端版本和登录状态。此包不含托管实例。
 不要直接覆盖已有节点的程序文件或状态目录。
 
 ## 可选客户端与配额
 
-在执行 serve 的终端设置所需应用的环境变量，再启动节点。只指定可信的原生程序绝对路径，
-Windows 选择 .exe。不要填入脚本、快捷方式、参数或凭据。使用非默认配置时填写已有目录。
+只指定可信的原生程序绝对路径。不要填入脚本、快捷方式、参数或凭据。使用非默认配置时，
+先为所选应用设置下表中的 AGENTDROME 配置目录，使用已存在的绝对路径。
 
 | 客户端 | 程序路径 | 可选配置目录 | 本机终端登录 |
 | --- | --- | --- | --- |
 | Codex | AGENTDROME_CODEX_BIN | AGENTDROME_CODEX_HOME 对应 CODEX_HOME | codex login |
 | Antigravity | AGENTDROME_AGY_BIN | AGENTDROME_AGY_HOME 对应 GEMINI_CLI_HOME | agy |
 
-请用上表所选的同一程序和配置登录。授权过程在官方客户端中完成。下面以 Codex 为例，
-查询当前登录状态并预览额度操作。检查 Antigravity 时将 --app 后的值换成 agy。
+以下两组命令按需选择，将示例路径替换为官方程序的实际安装位置。
+只在官方客户端完成授权。已登录时可跳过每组最后一行。退出客户端后在同一终端启动 serve。
+如果节点已经在运行，变更启动环境后需要重启节点。
+
+{client_guide(windows)}
+
+保持 serve 运行，另开终端进入相同的解压目录。以下命令核实当前登录并预览额度查询。
+检查 Antigravity 时将 --app 后的值换成 agy。
 如果客户端缺少核实指令，状态保留未知，请在客户端内确认当前账号。
 
     {cmd} invoke account.verify --app codex
     {cmd} invoke quota.collect --app codex
 
-只有确认后才查询配额，可能联网。后台同步还需在启动环境为所选应用单独设置
+核对预览中的应用和联网范围后，如需查询，请将占位符换成此次预览返回的 operation_id，
+向同一运行中的节点确认。此命令可能联网，只返回本次配额，不写入历史账本。
+
+    {cmd} confirm "<operation_id>"
+
+后台同步还需在启动环境为所选应用单独设置
 AGENTDROME_CODEX_QUOTA=1 或 AGENTDROME_AGY_QUOTA=1，定时采集还需在本机设置中单独开启。
 临时终端变量不会自动传给新登录会话中的用户服务。
 
@@ -112,6 +157,8 @@ AGENTDROME_CODEX_QUOTA=1 或 AGENTDROME_AGY_QUOTA=1，定时采集还需在本�
 以下命令只显示计划，不注册或启动服务。升级前保留旧发行目录并验证停机备份。
 
     {preview}
+
+{service_help}
 """.encode("utf-8")
 
 

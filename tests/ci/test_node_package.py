@@ -110,13 +110,30 @@ class NodeArchive(unittest.TestCase):
             launcher = r"py -3 -I .\apps\desktop\agentdrome-desktop"
             home = r'"$env:LOCALAPPDATA\Agentdrome-Lab"'
             preview = rf".\scripts\windows-service.ps1 -Action Install -DataDirectory {home}"
+            setup = ("codex.exe", "agy.exe", "& $env:AGENTDROME_CODEX_BIN login",
+                     "& $env:AGENTDROME_AGY_BIN", "$env:CODEX_HOME = $env:AGENTDROME_CODEX_HOME",
+                     "$env:GEMINI_CLI_HOME = $env:AGENTDROME_AGY_HOME")
+            self.assertIn("Install、Enable、Start", readme)
+            self.assertIn("-Apply -Expect", readme)
         else:
             launcher = "python3 -I ./apps/desktop/agentdrome-desktop"
             home = '"$HOME/Library/Application Support/Agentdrome-Lab"'
             preview = f"./scripts/macos-service install --home {home}"
+            setup = ("export AGENTDROME_CODEX_BIN=", "export AGENTDROME_AGY_BIN=",
+                     '"$AGENTDROME_CODEX_BIN" login', '"$AGENTDROME_AGY_BIN"',
+                     'export CODEX_HOME="$AGENTDROME_CODEX_HOME"', 'export GEMINI_CLI_HOME="$AGENTDROME_AGY_HOME"')
+            self.assertIn("--apply --expect", readme)
+        for text in setup:
+            self.assertIn(text, readme)
         self.assertIn(f"{binary.name} --home {home} serve", readme)
         self.assertIn(preview, readme)
-        self.assertNotIn("-apply", readme.lower())
+        # Confirmation is described separately. No executable example can
+        # install a service or authorize a query by pasting a whole block.
+        commands = [line.strip() for line in readme.splitlines() if line.startswith("    ")]
+        self.assertNotIn("-apply", "\n".join(commands).lower())
+        self.assertNotIn("AGENTDROME_AGY_BIN login", "\n".join(commands))
+        self.assertNotIn('AGENTDROME_AGY_BIN" login', "\n".join(commands))
+        self.assertIn(f'{binary.name} --home {home} confirm "<operation_id>"', readme)
         for app in ("CODEX", "AGY"):
             for key in ("BIN", "HOME", "QUOTA"):
                 self.assertIn(f"AGENTDROME_{app}_{key}", readme)

@@ -68,7 +68,7 @@ $setup = @{
 $switch = @{
     Action = 'Upgrade'
     DataDirectory = $data
-    Release = "$env:LOCALAPPDATA\Apps\Agentdrome\v0.2.1"
+    Release = "$env:LOCALAPPDATA\Apps\Agentdrome\next"
     ManifestSha256 = '<新包清单摘要>'
 }
 & $service @switch

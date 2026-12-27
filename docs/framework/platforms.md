@@ -33,7 +33,14 @@ Windows 和 macOS 在给出默认目录前，检查旧的 XDG 和 `HOME/.local/s
 
 ## 原生客户端和采集范围
 
-Windows 和 macOS 自带 [Codex](../../plugins/codex/README.md) 和 [Antigravity](../../plugins/antigravity/README.md) 的默认实例适配。在启动宿主的环境中设置 `AGENTDROME_CODEX_BIN` 或 `AGENTDROME_AGY_BIN`，值须为可信的原生程序绝对路径。Windows 要求实际的 `.exe`。可以用 `AGENTDROME_CODEX_HOME` 或 `AGENTDROME_AGY_HOME` 选择已存在的配置目录。环境变更需在下次宿主启动时生效。
+Windows 和 macOS 自带 [Codex](../../plugins/codex/README.md) 和 [Antigravity](../../plugins/antigravity/README.md) 的默认实例适配。在启动宿主的终端指定可信原生程序的绝对路径。程序名称不区分 ASCII 大小写，脚本与快捷方式不可用。更改配置后要重启节点。
+
+| 应用 | 节点启动变量 | Windows 文件名 | macOS 文件名 | 节点选择的配置目录 | 手动登录用的配置变量 |
+| --- | --- | --- | --- | --- | --- |
+| Codex | AGENTDROME_CODEX_BIN | codex.exe | codex | AGENTDROME_CODEX_HOME | CODEX_HOME |
+| Antigravity | AGENTDROME_AGY_BIN | agy.exe | agy | AGENTDROME_AGY_HOME | GEMINI_CLI_HOME |
+
+若指定非默认目录，请使用现有目录的绝对路径，把最后两列指向同一位置。客户端路径和配置变量的 PowerShell 与终端命令见对应节点包的说明文件。
 
 - 在目标机终端使用相同程序和配置完成官方登录。本机可查询 CLI 状态、阅读登录指引、核实当前登录和确认一次配额查询。远端控制台无法代查这些能力。没有官方客户端时显示不可用，仍可独立记账。
 - 只有本机明确设置相应的 `AGENTDROME_CODEX_QUOTA=1` 或 `AGENTDROME_AGY_QUOTA=1` 并选择了程序，默认适配器才可由同步任务调用。实际定时采集仍需在「本机设置」启用配额计划。查询可能连接官方服务，不发送模型请求。
