@@ -1,0 +1,1134 @@
+{
+  "platform": "linux-x64",
+  "revision": "068a703c5e575b6fcff8dfa01e76172c2ab6f707",
+  "command": "node apps/web/test/v03/acceptance/index.mjs",
+  "matrix_sha256": "1a8e9619a29064a078f45c0dee9a1e15e11890f5d83c53878aeb897929195c21",
+  "checks_sha256": "bb4150870846d499c6849e272174a2ef55f6e2e5a82488434c5db1d28dd81bb1",
+  "input": "Disposable hub, two fresh nodes and one standalone control. Synthetic clients and loopback upstream.",
+  "started": "2026-12-27T09:01:26.571Z",
+  "path": "target/v03-w16/acceptance.json",
+  "steps": [
+    "installation",
+    "trust",
+    "navigation",
+    "development",
+    "plugins",
+    "filters",
+    "sessions",
+    "handoff",
+    "accounts",
+    "operations",
+    "refresh",
+    "ledger",
+    "pricing",
+    "analysis",
+    "automation",
+    "updates",
+    "services",
+    "disconnect"
+  ],
+  "rows": [
+    {
+      "id": "A01",
+      "workflow": "初装",
+      "matrix": "docs/v0.3/operations.md#L33",
+      "checks": [
+        {
+          "step": "trust",
+          "target": "W16 Central",
+          "expected": "四台空白主机分别登记",
+          "observed": "四个独立目录和身份，初始配对及委托均为空，一次性引导凭据已移除",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:126:3"
+        }
+      ]
+    },
+    {
+      "id": "A02",
+      "workflow": "连接控制台",
+      "matrix": "docs/v0.3/operations.md#L34",
+      "checks": [
+        {
+          "step": "trust",
+          "target": "W16 Central",
+          "expected": "中心凭通行密钥重新登录",
+          "observed": "配对后退出并重新登录，无需重新获取管理链接",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:144:3"
+        },
+        {
+          "step": "updates",
+          "target": "W16 Central",
+          "expected": "中心切版和回退后原管理员仍可用浏览器凭据登录",
+          "observed": "同一标签页两次重登，回读原升级批次，甲乙均恢复在线",
+          "source": "apps/web/test/v03/acceptance/updates.mjs:22:7"
+        }
+      ]
+    },
+    {
+      "id": "A03",
+      "workflow": "本机设置 / 浏览器登录",
+      "matrix": "docs/v0.3/operations.md#L35",
+      "checks": [
+        {
+          "step": "trust",
+          "target": "W16 Central",
+          "expected": "普通浏览器无管理权，仅能自行撤销",
+          "observed": "两个临时浏览器分别自撤与管理员撤销，刷新后均需重新登录",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:128:3"
+        }
+      ]
+    },
+    {
+      "id": "A04",
+      "workflow": "概览 / 节点管理",
+      "matrix": "docs/v0.3/operations.md#L36",
+      "checks": [
+        {
+          "step": "navigation",
+          "target": "W16 Central",
+          "expected": "刷新只查询在线观测",
+          "observed": "中心显示甲乙实时状态，登录、配额、采集任务和上游次数保持不变",
+          "source": "apps/web/test/v03/acceptance/navigation.mjs:64:3"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Central",
+          "expected": "离线显示最后观测，重连恢复在线",
+          "observed": "甲重启期间显示最后在线，乙持续在线，未改动中心与乙的计划",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:196:3"
+        }
+      ]
+    },
+    {
+      "id": "A05",
+      "workflow": "节点管理 / 应用能力、插件管理",
+      "matrix": "docs/v0.3/operations.md#L37",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "管理视图显示目标版本、能力可见性和绑定",
+          "observed": "新插件摘要与目标登记一致，fixture.read 为 v1 公开读取，尚未绑定",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:52:3"
+        }
+      ]
+    },
+    {
+      "id": "A06",
+      "workflow": "快速操作 / 插件能力 / 业务页面",
+      "matrix": "docs/v0.3/operations.md#L38",
+      "checks": [
+        {
+          "step": "trust",
+          "target": "W16 Control",
+          "expected": "未授予采集写权限的对照节点不可修改",
+          "observed": "两台节点及单机引导页已关闭，中心切到乙时只能查看采集计划",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:166:3"
+        },
+        {
+          "step": "development",
+          "target": "W16 Control",
+          "expected": "乙的供应商目录仅可查看",
+          "observed": "未委托登记密钥和保存供应商，两个按钮保持禁用",
+          "source": "apps/web/test/v03/acceptance/development.mjs:188:3"
+        },
+        {
+          "step": "plugins",
+          "target": "W16 Control",
+          "expected": "乙只委托特定 Codex 实例，不能代行全应用绑定",
+          "observed": "按应用的采集器预演禁用，绑定原样保留，乙也未获得甲的上传目录",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:209:3"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "修改采集参数必须重新预演",
+          "observed": "取消 1800 秒的预演后，3600 秒获得新的操作 ID。确认只带新 ID 和凭据，目标仅保存新计划",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:82:3"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Control",
+          "expected": "待确认操作不能通过切换目标继续提交",
+          "observed": "甲的待确认 ID 在乙查询无记录。返回甲可见原预演且仅能取消，无法从历史窗口继续确认",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:169:3"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "重启后未确认的预演失效",
+          "observed": "甲重启后原预演失效，未提交确认，另外两台主机仍无采集计划",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:197:3"
+        }
+      ]
+    },
+    {
+      "id": "A07",
+      "workflow": "预览对话框 / 操作记录",
+      "matrix": "docs/v0.3/operations.md#L39",
+      "checks": [
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "取消、双击和丢回执后均按目标操作 ID 回查",
+          "observed": "双击只送达一次，丢回执显示结果未知，刷新后读到暂停成功且未重发",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:115:3"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "跨目标服务重启核对旧操作",
+          "observed": "未提交的恢复预演已过期，已完成的暂停记录仍可查询，未增加确认请求",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:198:3"
+        }
+      ]
+    },
+    {
+      "id": "A08",
+      "workflow": "节点管理 / 配对向导",
+      "matrix": "docs/v0.3/operations.md#L40",
+      "checks": [
+        {
+          "step": "trust",
+          "target": "W16 Control",
+          "expected": "主动取消后旧邀请失效",
+          "observed": "乙尝试已取消的邀请，两端仍无配对和委托",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:56:3"
+        },
+        {
+          "step": "trust",
+          "target": "W16 Control",
+          "expected": "真实超时后拒绝旧邀请",
+          "observed": "中心历史显示已过期，乙在核准前得到过期提示，双方未建立信任",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:67:3"
+        },
+        {
+          "step": "trust",
+          "target": "W16 Central",
+          "expected": "两端核对后配对，拒绝已消费的邀请码",
+          "observed": "甲乙委托和双方指纹一致，复用邀请未产生配对或授权",
+          "source": "apps/web/test/v03/acceptance/trust.mjs:156:3"
+        }
+      ]
+    },
+    {
+      "id": "A09",
+      "workflow": "节点管理 / 节点列表",
+      "matrix": "docs/v0.3/operations.md#L41",
+      "checks": [
+        {
+          "step": "disconnect",
+          "target": "W16 Central",
+          "expected": "中心取消预演不掉线，核准后仅解除指定节点",
+          "observed": "刷新后甲已移除，乙仍在线，中心审计记录唯一一次解除，目标本机信任需独立移除",
+          "source": "apps/web/test/v03/acceptance/disconnect.mjs:31:3"
+        }
+      ]
+    },
+    {
+      "id": "A10",
+      "workflow": "节点管理 / 菜单整理、分组、排序与隐藏",
+      "matrix": "docs/v0.3/operations.md#L42",
+      "checks": [
+        {
+          "step": "navigation",
+          "target": "W16 Central",
+          "expected": "分组、隐藏、排序与恢复按节点保存",
+          "observed": "隐藏后快速搜索无结果，重新显示后位置不变，中心与甲的布局独立跨刷新保留",
+          "source": "apps/web/test/v03/acceptance/navigation.mjs:58:3"
+        }
+      ]
+    },
+    {
+      "id": "B01",
+      "workflow": "运行概览 / Agent 实例",
+      "matrix": "docs/v0.3/operations.md#L43",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "按目标查看受管状态",
+          "observed": "中心显示运行后读到对应子进程及账号目录，停止后未增加模拟请求",
+          "source": "apps/web/test/v03/acceptance/development.mjs:198:3"
+        }
+      ]
+    },
+    {
+      "id": "B02",
+      "workflow": "账号与供应商 / 原生登录、默认工作区",
+      "matrix": "docs/v0.3/operations.md#L44",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "目标单独核准登录、取消、过期后重试并确认工作区",
+          "observed": "取消预演未启动设备码流程，首次等待可取消，第二次过期清除设备码，第三次合成登录成功，乙未发起登录",
+          "source": "apps/web/test/v03/acceptance/development.mjs:71:3"
+        }
+      ]
+    },
+    {
+      "id": "B03",
+      "workflow": "账号与供应商 / 托管账号、批量检查、选择建议",
+      "matrix": "docs/v0.3/operations.md#L45",
+      "checks": [
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "账号迁入、资料更新、检查建议和删除",
+          "observed": "分块传输后仅迁入所选应用，标签分组与修订已回读。检查与建议后，账号资料、登录选择及修订均未变，未唤起登录，单独确认移除",
+          "source": "apps/web/test/v03/acceptance/accounts.mjs:77:3"
+        }
+      ]
+    },
+    {
+      "id": "B04",
+      "workflow": "账号与供应商 / 分配、拓扑及记录",
+      "matrix": "docs/v0.3/operations.md#L46",
+      "checks": [
+        {
+          "step": "accounts",
+          "target": "W16 Central",
+          "expected": "核准查看中心匿名拓扑并撤销",
+          "observed": "账号、供应商和已授权设备各一项，图中两条连线与限时授权相符。沙盒无真实名称和标识，不调用布局插件，取消不显示，撤销后移除",
+          "source": "apps/web/test/v03/acceptance/accounts-demo.mjs:140:7"
+        },
+        {
+          "step": "accounts",
+          "target": "W16 Central",
+          "expected": "限时分配和撤回中心授权",
+          "observed": "拓扑与历史匹配真实授权变更。甲收到中心路由并在撤回后清除，乙始终没有此路由",
+          "source": "apps/web/test/v03/acceptance/accounts.mjs:134:3"
+        },
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "只在明确授权的目标核准并演练可选插件",
+          "observed": "未启用状态不可执行，取消后没有记录。目标演练库准确记录八次动作，拒绝超范围、离线撤销待确认、重连确认后拒绝，实际账号未改变",
+          "source": "apps/web/test/v03/acceptance/accounts-demo.mjs:83:7"
+        }
+      ]
+    },
+    {
+      "id": "B05",
+      "workflow": "Agent 实例 / 进程控制、共享配置、SSH Hub 版本",
+      "matrix": "docs/v0.3/operations.md#L47",
+      "checks": [
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "核实原生进程、共享配置、版本和不同授权",
+          "observed": "合成 daemon 真实 PID 随重启更换，单项开关只写一次，停止后进程退出。SSH Hub 本机无安装，联网预演取消，无安装和回退操作",
+          "source": "apps/web/test/v03/acceptance/accounts-native.mjs:152:3"
+        }
+      ]
+    },
+    {
+      "id": "B06",
+      "workflow": "账号与供应商 / 受管实例",
+      "matrix": "docs/v0.3/operations.md#L48",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "确认消息一次，断开与重连沿用同一进程",
+          "observed": "输出一致，实际进程、工作目录一致，停止后子进程及代理临时目录释放",
+          "source": "apps/web/test/v03/acceptance/development.mjs:202:3"
+        },
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "删除指定的已停止实例",
+          "observed": "创建及删除临时定义未启动进程，原交互实例标识保留",
+          "source": "apps/web/test/v03/acceptance/development.mjs:87:3"
+        }
+      ]
+    },
+    {
+      "id": "B07",
+      "workflow": "内部凭据辅助程序",
+      "matrix": "docs/v0.3/operations.md#L49",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "仅目标保存密钥，页面及进程参数不返回密钥",
+          "observed": "甲凭据密文可用，乙、中心和对照机无凭据库，参数和管理审计无敏感值",
+          "source": "apps/web/test/v03/acceptance/development.mjs:209:3"
+        }
+      ]
+    },
+    {
+      "id": "B08",
+      "workflow": "账号与供应商 / 供应商、模型、导入和回退",
+      "matrix": "docs/v0.3/operations.md#L50",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "明确登记密钥、模型与供应商后才启用",
+          "observed": "核准账号和模型后路由就绪，启动前模拟上游请求为零",
+          "source": "apps/web/test/v03/acceptance/development.mjs:199:3"
+        },
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "公开清单与旧目录迁入、模板、复用、别名和原生选择回退",
+          "observed": "导出文件只有五个公开字段，额外账号字段在本地拒绝。新增账号均待授权，复用和别名未改变源记录。取消写入零次，启用和回退各一次，未触发上游请求",
+          "source": "apps/web/test/v03/acceptance/accounts-exchange.mjs:149:7"
+        }
+      ]
+    },
+    {
+      "id": "B09",
+      "workflow": "本机代理 / 路由与历史",
+      "matrix": "docs/v0.3/operations.md#L51",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "从中心读取目标的实际代理历史",
+          "observed": "页面请求编号和结果匹配目标唯一一条尝试，刷新无额外转发",
+          "source": "apps/web/test/v03/acceptance/development.mjs:219:3"
+        },
+        {
+          "step": "filters",
+          "target": "W16 Target",
+          "expected": "上游已接收请求但回执丢失时不重发",
+          "observed": "外部客户端收到失败，上游记录一个 POST，目标只记一次尝试",
+          "source": "apps/web/test/v03/acceptance/filters.mjs:75:3"
+        }
+      ]
+    },
+    {
+      "id": "B10",
+      "workflow": "本机代理 / 候选与过滤",
+      "matrix": "docs/v0.3/operations.md#L52",
+      "checks": [
+        {
+          "step": "filters",
+          "target": "W16 Target",
+          "expected": "绑定及取消预演均不授予正文，核准后仅指定阶段生效",
+          "observed": "未核准时处理器零调用，核准后仅调用一次，合成上游收到处理后的 store=false",
+          "source": "apps/web/test/v03/acceptance/filters.mjs:91:3"
+        },
+        {
+          "step": "filters",
+          "target": "W16 Target",
+          "expected": "摘要变化必须重新授权，撤销与重启代理不恢复旧授权",
+          "observed": "换绑显示旧授权失效，撤回后上游再次收到原始请求，卸载并重新启用代理后无处理器授权",
+          "source": "apps/web/test/v03/acceptance/filters.mjs:117:3"
+        }
+      ]
+    },
+    {
+      "id": "B11",
+      "workflow": "本机代理 / 按次使用",
+      "matrix": "docs/v0.3/operations.md#L53",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "代理启动不影响普通启动",
+          "observed": "代理前后普通客户端沿用原账号与模型，合成上游只收到单次经授权的 POST",
+          "source": "apps/web/test/v03/acceptance/development.mjs:206:3"
+        },
+        {
+          "step": "filters",
+          "target": "W16 Target",
+          "expected": "失败请求也能回查实际路径和次数",
+          "observed": "请求路径的失败行与目标数据库的请求编号和第 1 次尝试相符",
+          "source": "apps/web/test/v03/acceptance/filters.mjs:76:3"
+        }
+      ]
+    },
+    {
+      "id": "B12",
+      "workflow": "本机代理调用方、离线比较及模拟",
+      "matrix": "docs/v0.3/operations.md#L54",
+      "checks": [
+        {
+          "step": "development",
+          "target": "W16 Target",
+          "expected": "尝试按调用方计数",
+          "observed": "目标核准的单一调用方当天用量为一次，取消和重连未计数",
+          "source": "apps/web/test/v03/acceptance/development.mjs:222:3"
+        },
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "并发、每日限额、准入审计与旧授权不复活",
+          "observed": "并发 1、日额 2 的四次初始尝试中，上游只收到两次。并发与日额分别拒绝一次，页面和账本一致。撤回后扩额重授，旧进程仍无法发送，已用次数保持为 2",
+          "source": "apps/web/test/v03/acceptance/accounts-limits.mjs:140:7"
+        },
+        {
+          "step": "accounts",
+          "target": "W16 Central",
+          "expected": "在中心本机运行合成路由比较",
+          "observed": "三种策略计算完成。余量与价格变化后，自适应策略切换数从 1 降为 0，切换应用后恢复初始样本",
+          "source": "apps/web/test/v03/acceptance/accounts-limits.mjs:42:7"
+        }
+      ]
+    },
+    {
+      "id": "B13",
+      "workflow": "项目配置 / MCP、技能、提示词、引用包",
+      "matrix": "docs/v0.3/operations.md#L55",
+      "checks": [
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "技能登记、启用、版本更新和回退分别核准",
+          "observed": "仅甲的 Codex 收到技能文件，取消发布不落盘，新版单独发布后可逐字回退到旧版，停用和移除不改提示词",
+          "source": "apps/web/test/v03/acceptance/accounts-projects.mjs:113:3"
+        },
+        {
+          "step": "accounts",
+          "target": "W16 Target",
+          "expected": "目录、原生发布和引用包分开核准",
+          "observed": "MCP 和提示词写入后按回执还原原文，用户改动阻断回退，引用包无路径和正文，接收时必须显式匹配",
+          "source": "apps/web/test/v03/acceptance/accounts-projects.mjs:209:7"
+        }
+      ]
+    },
+    {
+      "id": "C01",
+      "workflow": "插件管理 / 检查插件",
+      "matrix": "docs/v0.3/operations.md#L56",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "只读检查依赖与冲突并提供修复条件",
+          "observed": "未授权依赖和多实现冲突均可发现，两次检查均未增加声明或实际调用",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:76:3"
+        }
+      ]
+    },
+    {
+      "id": "C02",
+      "workflow": "插件管理 / 自建索引",
+      "matrix": "docs/v0.3/operations.md#L57",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "目标受信目录按来源和摘要单独核准",
+          "observed": "取消未启动目录程序，核准后一次核对，安装后保持停用",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:73:3"
+        }
+      ]
+    },
+    {
+      "id": "C03",
+      "workflow": "插件管理 / 节点管理 / 可选采集器",
+      "matrix": "docs/v0.3/operations.md#L58",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "上传与未批准预览不执行，核对摘要后才执行声明查询",
+          "observed": "分块上传、取消与发布均未执行程序，核准后仅发生一次声明查询，新登记默认停用",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:47:3"
+        }
+      ]
+    },
+    {
+      "id": "C04",
+      "workflow": "插件管理 / 已安装插件",
+      "matrix": "docs/v0.3/operations.md#L59",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "停用并解除绑定后才能卸载，私有数据保留",
+          "observed": "两个实现均从目标注销，绑定已移除，原数据文件仍在",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:223:7"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "重新加载后不复活已卸载程序",
+          "observed": "已卸载的目录插件和绑定均未恢复，私有文件与共享套件仍在",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:194:5"
+        }
+      ]
+    },
+    {
+      "id": "C05",
+      "workflow": "插件管理 / 版本",
+      "matrix": "docs/v0.3/operations.md#L60",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "拒绝权限扩张，更新与回退均核对执行版本、摘要及授权差异",
+          "observed": "新增依赖的版本未获发布，v2 获准调用后异常退出，回退再执行 v1 成功，绑定保留且旧授权未继承",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:173:3"
+        }
+      ]
+    },
+    {
+      "id": "C06",
+      "workflow": "插件管理 / 本机套件",
+      "matrix": "docs/v0.3/operations.md#L61",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "显示套件版本、推荐依赖、共享关系及显式选择",
+          "observed": "可核对进程协议、账号依赖、两个套件的共享引用和显式用量绑定",
+          "source": "apps/web/test/v03/acceptance/suites.mjs:69:3"
+        }
+      ]
+    },
+    {
+      "id": "C07",
+      "workflow": "插件管理 / 本机套件",
+      "matrix": "docs/v0.3/operations.md#L62",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "安装可选组件、更新后再移除套件",
+          "observed": "models 已登记，移除 Codex 后 Antigravity 与共享账号库仍在，原绑定和授权完全保留",
+          "source": "apps/web/test/v03/acceptance/suites.mjs:73:3"
+        }
+      ]
+    },
+    {
+      "id": "C08",
+      "workflow": "插件管理 / 能力与权限",
+      "matrix": "docs/v0.3/operations.md#L63",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "私有依赖仅在授权窗口内可调用",
+          "observed": "目标真实回调依次拒绝、返回零引用、再次拒绝，另一项授权保持不变",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:129:3"
+        }
+      ]
+    },
+    {
+      "id": "C09",
+      "workflow": "插件管理 / 切换实现、显式绑定，本机代理 / 处理阶段",
+      "matrix": "docs/v0.3/operations.md#L64",
+      "checks": [
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "按应用和实例分别绑定同一公开能力，绑定不授予私有回调",
+          "observed": "Codex 指定实例和 Antigravity 默认实例分别执行两个核准程序，回调权限彼此独立",
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:137:3"
+        },
+        {
+          "step": "plugins",
+          "target": "W16 Target",
+          "expected": "用量采集器经覆盖检查后按应用绑定",
+          "observed": "合成来源记录数大于零，Codex 全应用绑定 usage，回读有效且授权未扩大",
+          "source": "apps/web/test/v03/acceptance/suites.mjs:28:3"
+        }
+      ]
+    },
+    {
+      "id": "C10",
+      "workflow": "插件管理 / 账号库、受管选择迁移",
+      "matrix": "docs/v0.3/operations.md#L65",
+      "checks": [
+        {
+          "step": "handoff",
+          "target": "W16 Target",
+          "expected": "回切必须携带替代实现活动期间新增的费率。",
+          "observed": "初始 1 条，替代库独立新增 1 条，原库仍为 1 条。回切后逐值核对两条费率，再通过页面撤销两条测试覆盖。",
+          "source": "apps/web/test/v03/acceptance/handoff.mjs:59:3"
+        },
+        {
+          "step": "handoff",
+          "target": "W16 Target",
+          "expected": "核对来源及目标原有记录总数、计划摘要和双向回执，独立比对存储内容。",
+          "observed": "账本 5 条、队列 1 条、供应商 1 条，双向内容摘要一致。启动定义库 1 条，回切后复核同一实例。",
+          "source": "apps/web/test/v03/acceptance/handoff.mjs:71:3"
+        },
+        {
+          "step": "handoff",
+          "target": "W16 Target",
+          "expected": "六组整组交接并带当前状态回切，账号需逐次重新授权",
+          "observed": "六组均回读原实现，受管定义一致，原账号 ID 保留且修订增加两次，代理按新修订重新核准",
+          "source": "apps/web/test/v03/acceptance/handoff.mjs:98:3"
+        }
+      ]
+    },
+    {
+      "id": "D01",
+      "workflow": "会话阅读器 / 临时访问码",
+      "matrix": "docs/v0.3/operations.md#L66",
+      "checks": [
+        {
+          "step": "sessions",
+          "target": "W16 Control",
+          "expected": "限时阅读到期后清空内容",
+          "observed": "乙的 30 秒授权自然到期，正文、搜索条件和浏览器存储均不再含合成文本",
+          "source": "apps/web/test/v03/acceptance/sessions.mjs:28:3"
+        },
+        {
+          "step": "sessions",
+          "target": "W16 Target",
+          "expected": "目标限时授权阅读，撤权后清空",
+          "observed": "撤销后回到申请界面，正文不再出现在页面、地址或浏览器存储",
+          "source": "apps/web/test/v03/acceptance/sessions.mjs:71:3"
+        }
+      ]
+    },
+    {
+      "id": "D02",
+      "workflow": "会话阅读器 / 搜索、阅读、导入导出、分类",
+      "matrix": "docs/v0.3/operations.md#L67",
+      "checks": [
+        {
+          "step": "sessions",
+          "target": "W16 Control",
+          "expected": "乙只委托阅读，不能导出、编辑或迁移",
+          "observed": "归档、导出与导入均不可用，离开阅读页清空内容，备份页不提供读取索引入口",
+          "source": "apps/web/test/v03/acceptance/sessions.mjs:36:3"
+        },
+        {
+          "step": "sessions",
+          "target": "W16 Target",
+          "expected": "检索、导出、分类、导入与阅读各自受控",
+          "observed": "下载内容可回读，归档与导入范围匹配，中心与甲的审计均不含正文",
+          "source": "apps/web/test/v03/acceptance/sessions.mjs:72:3"
+        }
+      ]
+    },
+    {
+      "id": "D03",
+      "workflow": "会话阅读器 / 备份、恢复和续跑",
+      "matrix": "docs/v0.3/operations.md#L68",
+      "checks": [
+        {
+          "step": "sessions",
+          "target": "W16 Target",
+          "expected": "预演后源文件发生变化须阻止备份，恢复预演可以取消",
+          "observed": "源文件冲突时实际备份目录不存在，重新核准后备份两条，取消恢复未产生副本",
+          "source": "apps/web/test/v03/acceptance/sessions.mjs:106:3"
+        },
+        {
+          "step": "sessions",
+          "target": "W16 Target",
+          "expected": "备份、映射、隔离恢复、选分支续跑依次确认",
+          "observed": "保留原始父子关系与源文件，指定实例仅派生一次选中分支，未发消息或请求上游",
+          "source": "apps/web/test/v03/acceptance/sessions.mjs:134:3"
+        }
+      ]
+    },
+    {
+      "id": "D04",
+      "workflow": "本机设置 / 账本备份与恢复",
+      "matrix": "docs/v0.3/operations.md#L69",
+      "checks": [
+        {
+          "step": "ledger",
+          "target": "W16 Target",
+          "expected": "从页面恢复缺失项，再备份并回读校验；重复导入不重记",
+          "observed": "恢复 7 项，独立复算备份摘要、全部账本行和来源节点，重复导入后账本逐项相同",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:63:3"
+        },
+        {
+          "step": "ledger",
+          "target": "W16 Target",
+          "expected": "一条冲突阻止整批合并，金额和四类 Token 原样保留",
+          "observed": "新增与冲突混合备份无法批准。独立读取金额 0.008642000000000002、未知 2 次、四类 Token 68 / 16 / 12 / 10",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:71:3"
+        }
+      ]
+    },
+    {
+      "id": "D05",
+      "workflow": "本机设置 / 本机数据维护",
+      "matrix": "docs/v0.3/operations.md#L70",
+      "checks": [
+        {
+          "step": "ledger",
+          "target": "W16 Target",
+          "expected": "执行节点和来源节点独立核对，取消压缩不写，确认只处理单个 UTC 日",
+          "observed": "按来源压缩 4 行，逐项核对四类 Token、金额、未知计数和其余全部账本行均不变",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:112:3"
+        },
+        {
+          "step": "ledger",
+          "target": "W16 Target",
+          "expected": "清理单独预演、取消、确认，保留配额和去重标记",
+          "observed": "所选来源的当日用量清空，原明细标记保留，其他来源和配额逐项不变",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:117:3"
+        }
+      ]
+    },
+    {
+      "id": "D06",
+      "workflow": "用量与配额 / 分析看板、历史、对账",
+      "matrix": "docs/v0.3/operations.md#L71",
+      "checks": [
+        {
+          "step": "analysis",
+          "target": "W16 Central",
+          "expected": "相同用量下区分缺价与明确的零金额",
+          "observed": "未定价的请求显示未计价及 1 次费用未知。经备份恢复的零金额记录显示 $0.00，没有未知提示。",
+          "source": "apps/web/test/v03/acceptance/analysis.mjs:118:7"
+        },
+        {
+          "step": "analysis",
+          "target": "W16 Central",
+          "expected": "中心按节点、模型和应用筛选后与原账本逐项核对，网关与会话分开",
+          "observed": "甲及中心均显示同一条会话请求，24 个 Token（输入 17、缓存读取 3、输出 4）。配额样本不足不预测，核账区分两侧，原账本摘要与客户端、上游请求次数未变",
+          "source": "apps/web/test/v03/acceptance/analysis.mjs:126:5"
+        }
+      ]
+    },
+    {
+      "id": "D07",
+      "workflow": "本机设置 / 投递来源、冲突、排除项及重试",
+      "matrix": "docs/v0.3/operations.md#L72",
+      "checks": [
+        {
+          "step": "ledger",
+          "target": "W16 Central",
+          "expected": "中心已有同一来源、事件与修订时，重复投递不增加账单",
+          "observed": "先在中心恢复合成记录，再由目标同步同一记录和新记录。待传清空，新记录入账，重复记录逐项不变",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:164:3"
+        },
+        {
+          "step": "ledger",
+          "target": "W16 Target",
+          "expected": "页面可核对来源、排除原因、待传和原位隔离记录",
+          "observed": "日汇总覆盖一条明细。同批另一条已投递，冲突记录单独隔离，取消重试后游标、摘要和隔离项未变",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:173:3"
+        },
+        {
+          "step": "ledger",
+          "target": "W16 Target",
+          "expected": "只重试已核对的一条。已被更高修订取代的旧项不能重新投递",
+          "observed": "两次修订后中心仅保留一条。显式重试移除隔离，目标游标、投递批次号和中心记录未变",
+          "source": "apps/web/test/v03/acceptance/ledger.mjs:200:3"
+        }
+      ]
+    },
+    {
+      "id": "D08",
+      "workflow": "插件能力 / 价格、导入和重计价",
+      "matrix": "docs/v0.3/operations.md#L73",
+      "checks": [
+        {
+          "step": "pricing",
+          "target": "W16 Target",
+          "expected": "试算显示报价依据，未填缓存价为未知。联网下载必须单独确认。",
+          "observed": "每百万输入 2 美元。两种试算均为 2 美元，加一个缓存读取后均未知。已核对固定来源并取消联网。",
+          "source": "apps/web/test/v03/acceptance/pricing.mjs:20:3"
+        },
+        {
+          "step": "pricing",
+          "target": "W16 Target",
+          "expected": "取消导入不写账本，重复导入保留原数据。",
+          "observed": "第一次插入 3 条，第二次跳过 3 条。独立回读记录完全一致。",
+          "source": "apps/web/test/v03/acceptance/pricing.mjs:34:3"
+        },
+        {
+          "step": "pricing",
+          "target": "W16 Target",
+          "expected": "保留记录金额和缺价历史，只补本页未知明细。",
+          "observed": "1 条补齐 2 美元并保存报价依据。已有 7.25 美元未改变，另一个无价模型仍未知。",
+          "source": "apps/web/test/v03/acceptance/pricing.mjs:53:3"
+        },
+        {
+          "step": "pricing",
+          "target": "W16 Target",
+          "expected": "覆盖与规则独立，目录变更不重写账本。",
+          "observed": "已核对合并、别名、规则移除、离线导入与取消覆盖。2 美元叠加档位 1.5 倍与供应商 2 倍得到 6 美元。目录报价 3 美元，回退内置后仍为未知。三条历史记录保持不变。",
+          "source": "apps/web/test/v03/acceptance/pricing.mjs:56:3"
+        }
+      ]
+    },
+    {
+      "id": "E01",
+      "workflow": "本机设置 / 定时采集记录",
+      "matrix": "docs/v0.3/operations.md#L74",
+      "checks": [
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "仅浏览不采集，确认后显示实际执行记录与下次调度",
+          "observed": "甲识别本次唯一一条定时样本，状态时间和历史记录齐全",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:91:3"
+        },
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "单个来源失败不阻断其他来源，展示退避时间",
+          "observed": "Codex 配额不可用并退避，Antigravity 成功入账",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:137:3"
+        }
+      ]
+    },
+    {
+      "id": "E02",
+      "workflow": "本机设置 / 配置本机索引",
+      "matrix": "docs/v0.3/operations.md#L75",
+      "checks": [
+        {
+          "step": "operations",
+          "target": "W16 Target",
+          "expected": "用量与联网分别核准，暂停和恢复逐一回读",
+          "observed": "目标最终为修订 5 并暂停，合成配额只请求一次并新增一条记录",
+          "source": "apps/web/test/v03/acceptance/operations.mjs:145:3"
+        }
+      ]
+    },
+    {
+      "id": "E03",
+      "workflow": "用量与配额 / 目标和观测",
+      "matrix": "docs/v0.3/operations.md#L76",
+      "checks": [
+        {
+          "step": "refresh",
+          "target": "W16 Target",
+          "expected": "查询失败仍显示同修订上次成功值，回读不发起配额请求",
+          "observed": "最近查询受限，上次成功已用 25%，共新增两条目标观测",
+          "source": "apps/web/test/v03/acceptance/refresh.mjs:144:3"
+        },
+        {
+          "step": "refresh",
+          "target": "W16 Central",
+          "expected": "在中心本地账本选择目标的来源并核对已投递的唯一观测",
+          "observed": "按甲的节点 ID 和本次新增的观测 ID 精确匹配一条，中心与甲的观测内容一致，来源切换未追加请求",
+          "source": "apps/web/test/v03/acceptance/refresh.mjs:167:3"
+        }
+      ]
+    },
+    {
+      "id": "E04",
+      "workflow": "用量与配额 / 指定目标查询和记录",
+      "matrix": "docs/v0.3/operations.md#L77",
+      "checks": [
+        {
+          "step": "refresh",
+          "target": "W16 Target",
+          "expected": "单次查询不入账，预演后身份变化使旧选择失效，重新核准后只记录一次",
+          "observed": "目标实际请求两次，旧预演未联网，同修订新增一条成功观测",
+          "source": "apps/web/test/v03/acceptance/refresh.mjs:130:3"
+        }
+      ]
+    },
+    {
+      "id": "E05",
+      "workflow": "用量与配额 / 手动同步、原生配额、可选来源",
+      "matrix": "docs/v0.3/operations.md#L78",
+      "checks": [
+        {
+          "step": "refresh",
+          "target": "W16 Target",
+          "expected": "进入页面不采集，重复手动扫描沿用已确认的游标",
+          "observed": "两次扫描只新增一条 Codex 记录，计量 17、3、4，不含正文",
+          "source": "apps/web/test/v03/acceptance/refresh.mjs:63:3"
+        },
+        {
+          "step": "refresh",
+          "target": "W16 Target",
+          "expected": "从目标的可信目录核准并启用可选来源",
+          "observed": "Claude Code 仅新增一条用量，未开放原生配额",
+          "source": "apps/web/test/v03/acceptance/refresh.mjs:82:3"
+        },
+        {
+          "step": "refresh",
+          "target": "W16 Target",
+          "expected": "手动查询当前原生登录并独立记录",
+          "observed": "新增一条无稳定绑定的原生观测，不归给账号",
+          "source": "apps/web/test/v03/acceptance/refresh.mjs:152:3"
+        }
+      ]
+    },
+    {
+      "id": "E06",
+      "workflow": "任务与检测 / 本机模型探测",
+      "matrix": "docs/v0.3/operations.md#L79",
+      "checks": [
+        {
+          "step": "automation",
+          "target": "W16 Control",
+          "expected": "已有报告和缺失的配额窗口只做离线判定",
+          "observed": "无样本拒绝推断，已有报告显示指纹不匹配，未上传正文，模型及配额调用均为零",
+          "source": "apps/web/test/v03/acceptance/automation.mjs:43:5"
+        },
+        {
+          "step": "automation",
+          "target": "W16 Control",
+          "expected": "刷新后只判读已有配额",
+          "observed": "已消耗 98% 和 5% 的两条记录均不符合空窗口条件，未再次联网或启动模型",
+          "source": "apps/web/test/v03/acceptance/automation.mjs:161:3"
+        }
+      ]
+    },
+    {
+      "id": "E07",
+      "workflow": "任务与检测 / 本机终端操作说明",
+      "matrix": "docs/v0.3/operations.md#L80",
+      "checks": [
+        {
+          "step": "automation",
+          "target": "W16 Control",
+          "expected": "取消不发起探测，独立授权和每日预算生效，停止后保留已用记录",
+          "observed": "每日限两次，合成客户端只启动一次。间隔满 60 秒后，自动和手动检查均因当日预算不足跳过。停止计划后保留预扣 10000 微美元，审计不含正文",
+          "source": "apps/web/test/v03/acceptance/automation.mjs:101:3"
+        }
+      ]
+    },
+    {
+      "id": "E08",
+      "workflow": "本机设置 / 通知",
+      "matrix": "docs/v0.3/operations.md#L81",
+      "checks": [
+        {
+          "step": "automation",
+          "target": "W16 Control",
+          "expected": "浏览器显式许可，目标偏好隔离，重复观察不重复发送",
+          "observed": "仅乙获准。重新核对后浏览器再次记录同一低额度条件，模拟桌面仅提醒一次。手动刷新一次，切换节点核实偏好后已关闭",
+          "source": "apps/web/test/v03/acceptance/automation.mjs:162:3"
+        }
+      ]
+    },
+    {
+      "id": "F01",
+      "workflow": "节点管理 / 本机服务、机群总览",
+      "matrix": "docs/v0.3/operations.md#L82",
+      "checks": [
+        {
+          "step": "installation",
+          "target": "W16 Standalone",
+          "expected": "单机对照缺少独立管理组件",
+          "observed": "引导时已显示缺失，未提供启停与安装控件",
+          "source": "apps/web/test/v03/acceptance/services.mjs:18:3"
+        },
+        {
+          "step": "services",
+          "target": "W16 Target",
+          "expected": "业务离线时仅剩独立管理与维护端点",
+          "observed": "业务 PID 已退出，独立管理 PID 未变，维护端点可查停机回执",
+          "source": "apps/web/test/v03/acceptance/services.mjs:33:3"
+        }
+      ]
+    },
+    {
+      "id": "F02",
+      "workflow": "本机设置 / Linux 后台服务",
+      "matrix": "docs/v0.3/operations.md#L83",
+      "checks": [
+        {
+          "step": "services",
+          "target": "W16 Target",
+          "expected": "目标专用单元完成前后台交接与卸载",
+          "observed": "模拟用户管理器核验了启动参数，旧管理进程已退出，卸载后节点身份和配对保留",
+          "source": "apps/web/test/v03/acceptance/services.mjs:78:3"
+        }
+      ]
+    },
+    {
+      "id": "F03",
+      "workflow": "本机设置 / Linux 后台服务",
+      "matrix": "docs/v0.3/operations.md#L84",
+      "checks": [
+        {
+          "step": "services",
+          "target": "W16 Target",
+          "expected": "停止、启动和重启均产生可校验的进程变化",
+          "observed": "中心可控制已停业务重新上线，重启后子进程更新，管理 PID 保持不变",
+          "source": "apps/web/test/v03/acceptance/services.mjs:47:3"
+        }
+      ]
+    },
+    {
+      "id": "F04",
+      "workflow": "本机设置 / Linux 后台服务",
+      "matrix": "docs/v0.3/operations.md#L85",
+      "checks": [
+        {
+          "step": "services",
+          "target": "W16 Target",
+          "expected": "只更改目标专用单元的自启",
+          "observed": "启用与关闭各一次，用户级 linger 显示关闭，中心与乙未修改单元",
+          "source": "apps/web/test/v03/acceptance/services.mjs:79:3"
+        }
+      ]
+    },
+    {
+      "id": "F05",
+      "workflow": "节点管理 / 升级记录",
+      "matrix": "docs/v0.3/operations.md#L86",
+      "checks": [
+        {
+          "step": "updates",
+          "target": "W16 Central",
+          "expected": "中心升级后重新登录并回读原批次、版本、摘要和执行 ID",
+          "observed": "中心 0.2.1 → 0.2.2，批次与切换回执一致，清单摘要已核对",
+          "source": "apps/web/test/v03/updates-wave.mjs:104:3"
+        }
+      ]
+    },
+    {
+      "id": "F06",
+      "workflow": "升级记录 / 在设备本机维护",
+      "matrix": "docs/v0.3/operations.md#L87",
+      "checks": [
+        {
+          "step": "updates",
+          "target": "W16 Target",
+          "expected": "试点在隔离健康检查阶段中断",
+          "observed": "试点自动回退，中心阻止扩批，第二台无安装记录",
+          "source": "apps/web/test/v03/updates-wave.mjs:129:5"
+        },
+        {
+          "step": "updates",
+          "target": "W16 Control",
+          "expected": "一台试点回报实际健康后才放行扩批",
+          "observed": "两台切换到相同清单，试点和扩批均有独立备份与目标回执",
+          "source": "apps/web/test/v03/updates-wave.mjs:153:3"
+        },
+        {
+          "step": "updates",
+          "target": "W16 Target",
+          "expected": "回退时使用最新状态",
+          "observed": "回退后仍能独立核对试点切版后新增的恢复操作",
+          "source": "apps/web/test/v03/updates-wave.mjs:164:3"
+        }
+      ]
+    },
+    {
+      "id": "F07",
+      "workflow": "升级记录 / 在设备本机维护",
+      "matrix": "docs/v0.3/operations.md#L88",
+      "checks": [
+        {
+          "step": "updates",
+          "target": "W16 Target",
+          "expected": "目标独立冷备份、核验和隔离恢复",
+          "observed": "浏览器回读三次操作，独立副本未保留管理员设备和中心委托",
+          "source": "apps/web/test/v03/updates-wave.mjs:155:3"
+        }
+      ]
+    }
+  ],
+  "result": "complete",
+  "missing": [],
+  "host_sha256": "f0db7180c27dd8c123c2174111514d9db96fbff4ebdd631b37a82b4f8b6ffb41",
+  "web_index_sha256": "cb4f4073c4aa48c0f0dfb550a6de97d77e7d1730d53643f96bc1c40d59916bd1",
+  "releases": [
+    {
+      "id": "base",
+      "version": "0.2.1",
+      "sha256": "fc51b586f0b7aeaeb79dd0da5ff27b9b00242c4ef3447fec0841e733b1d371b9"
+    },
+    {
+      "id": "next",
+      "version": "0.2.2",
+      "sha256": "75ca3570ece8f1ee857c228198b9ede3410b73c1112f5ceaf17262879f81e0f4"
+    }
+  ],
+  "ended": "2026-12-27T09:14:29.389Z"
+}
