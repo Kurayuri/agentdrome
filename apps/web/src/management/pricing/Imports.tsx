@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import type { Fields } from '../../contracts'
 import { Notice, number, time } from '../../ui'
 import { SnapshotUpload } from '../SnapshotUpload'
 import { useControl } from '../control'
@@ -9,10 +8,9 @@ import { useReport } from './model'
 type File = { id: string; sha256: string; complete: boolean; offset: number; size: number; expires_at: number }
 type Choice = { selected: boolean; central: boolean; offset: string }
 
-export function Imports() {
+export function Imports({ report }: { report(message: string): void }) {
   const { node, local, preview } = useControl()
   const [config, set] = useState<Record<string, Choice>>({})
-  const [receipt, read] = useState<Fields>()
   const { data, error } = useReport<{ files: File[] }>('pricing.files')
   const files = data?.files ?? []
   const selected = files.filter(f => f.complete && config[f.id]?.selected)
@@ -28,8 +26,10 @@ export function Imports() {
         const { central, offset } = config[id]
         return { id, sha256, central, utc_offset_minutes: offset === '' ? undefined : Number(offset) }
       })
-      read(undefined)
-      void preview('pricing.import', { files }, read)
+      report('')
+      void preview('pricing.import', { files }, ({ inserted, updated, duplicates, conflicts, verified }) => {
+        report(`已合并账本 · 新增 ${inserted} · 更新 ${updated} · 重复 ${duplicates} · 冲突 ${conflicts} · 核实 ${verified} 条`)
+      })
     }}>
       {files.map(file => {
         const row = config[file.id] ?? { selected: false, central: false, offset: '' }
@@ -57,7 +57,5 @@ export function Imports() {
       })}
       {!!files.length && <div><button className="btn primary" disabled={!selected.length} type="submit">预演合并账本</button></div>}
     </form>
-    {receipt && <p role="status">已合并账本 · 新增 {String(receipt.inserted)} · 更新 {String(receipt.updated)} · 重复 {String(receipt.duplicates)}
-      {' '}· 冲突 {String(receipt.conflicts)} · 核实 {String(receipt.verified)} 条</p>}
   </>
 }

@@ -1,23 +1,22 @@
 import { useState } from 'react'
-import type { Fields } from '../../contracts'
 import { Notice } from '../../ui'
 import { useControl } from '../control'
 import { optional, type Program } from './model'
 
-export function Reprice({ target }: { target: Program }) {
+export function Reprice({ target, report }: { target: Program; report(message: string): void }) {
   const { scopes, preview, local, node } = useControl()
   const global = !scopes || scopes.includes('pricing.reprice')
   const grants = scopes?.filter(key => key.startsWith('pricing.reprice:')).map(key => key.split(':')) ?? []
   const [app, choose] = useState(global ? 'codex' : grants[0]?.[1] ?? '')
   const [instance, select] = useState(global ? '' : grants[0]?.[2] ?? '')
   const [offset, skip] = useState(0)
-  const [receipt, show] = useState<Fields>()
+  const [next, advance] = useState<number>()
   const [error, alert] = useState('')
   const valid = global || grants.some(([, a, i]) => a === app && i === instance)
   return <>
     <h2>补齐已有明细的未知金额</h2>
     <p>仅处理此目标账本的一页记录，按时间从新到旧。已计价明细、日汇总和未计量明细跳过，缺少费率的记录仍为未知。每页单独确认。</p>
-    <form className="grid gap-3" onChange={() => { show(undefined); alert('') }} onSubmit={e => {
+    <form className="grid gap-3" onChange={() => { report(''); advance(undefined); alert('') }} onSubmit={e => {
       e.preventDefault()
       const form = new FormData(e.currentTarget)
       const read = (name: string) => optional(String(form.get(name) ?? ''))
@@ -28,9 +27,14 @@ export function Reprice({ target }: { target: Program }) {
       const from = date('start')
       const to = date('end')
       if (to !== undefined && to <= (from ?? 0)) return alert('结束时间必须晚于起始时间。')
+      report('')
+      advance(undefined)
       void preview('pricing.reprice', { target, app, instance: optional(instance), app_wide: !instance.trim(),
         model: read('model'), provider: read('provider'), tier: read('tier'), source: read('source'), channel: read('channel'),
-        node: read('node'), offset, limit: Number(form.get('limit')), from, to }, show)
+        node: read('node'), offset, limit: Number(form.get('limit')), from, to }, result => {
+        report(`本页扫描 ${result.scanned} 条 · 补齐 ${result.repriced} 条 · 估算 ${result.estimated_usd} 美元 · 仍未知 ${result.unknown} 条`)
+        if (typeof result.next_offset === 'number') advance(result.next_offset)
+      })
     }}>
       <div className="grid gap-2 sm:grid-cols-3">
         <label className="field">历史应用<input required maxLength={64} value={app} onChange={e => choose(e.target.value)} /></label>
@@ -52,11 +56,8 @@ export function Reprice({ target }: { target: Program }) {
       {error && <Notice>{error}</Notice>}
       <div><button type="submit" disabled={!valid} className="btn primary">预演历史重计价</button></div>
     </form>
-    {receipt && <>
-      <p role="status">本页扫描 {String(receipt.scanned)} 条 · 补齐 {String(receipt.repriced)} 条 · 估算 {String(receipt.estimated_usd)} 美元 · 仍未知 {String(receipt.unknown)} 条</p>
-      {typeof receipt.next_offset === 'number' && <div><button className="btn" onClick={() => {
-        skip(Number(receipt.next_offset)); show(undefined)
-      }}>转到下一页</button></div>}
-    </>}
+    {next !== undefined && <div><button className="btn" onClick={() => {
+      skip(next); advance(undefined); report('')
+    }}>转到下一页</button></div>}
   </>
 }

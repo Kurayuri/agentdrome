@@ -34,6 +34,8 @@
 
 预演列出待补齐的估算、报价依据和跳过数量。已有记录金额和已有估算均保留。日汇总、未测量明细和仍然无价的记录不会获得新金额。逐页核准，任何账本、报价、程序登记或委托变化导致预演失效时，重新核对再提交。
 
+如果核对期间管理员验证过期，页面会清空文件选择和筛选条件。预演仍有效时，重新验证并确认后可以看到本次导入或补价的汇总。继续下一页前请重新指定筛选范围和跳过条数。若结果未知，请先到「操作记录」核对该操作 ID，避免重复提交。
+
 ## 权限和验证
 
 | 目标授予的权限 | 可使用的操作 |
@@ -55,7 +57,10 @@
 cargo test --offline -p agentdrome-core -p agentdrome -p agentdrome-pricing
 cargo build --offline --workspace
 npm --prefix apps/web run build
+npm --prefix apps/web test -- test/v03/pricing-receipts.test.tsx
 node apps/web/test/v03/acceptance/index.mjs --only=pricing
 node apps/web/test/v03/pricing.mjs
 node apps/web/test/v03/pricing-candidates.mjs
+# 让一次预演跨过真实验证期限，约需五分钟
+node apps/web/test/v03/pricing-verification.mjs
 ```
