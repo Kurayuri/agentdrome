@@ -26,7 +26,7 @@ mod suite;
 
 use crate::{
     client::{Client, is_running},
-    host::App,
+    host::{App, Startup},
     http::{self, Endpoint},
     native,
 };
@@ -507,7 +507,16 @@ impl Cli {
             ),
             Command::Pair { command } => command.run(&dir).await?,
             cmd => {
-                let client = Client::open(&dir).await?;
+                let startup = match &cmd {
+                    Command::Plugin {
+                        command: PluginCommand::List | PluginCommand::Doctor,
+                    }
+                    | Command::Capabilities
+                    | Command::Nodes
+                    | Command::Audit => Startup::Inventory,
+                    _ => Startup::Standard,
+                };
+                let client = Client::open(&dir, startup).await?;
                 match cmd {
                     Command::Collection { command } => command.run(&client).await?,
                     Command::Proxy { command } => command.run(&client, &dir).await?,

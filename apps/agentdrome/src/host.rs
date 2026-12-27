@@ -20,6 +20,12 @@ use std::{
     time::Instant,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Startup {
+    Standard,
+    Inventory,
+}
+
 pub struct App {
     pub core: Arc<Core>,
     pub network: Arc<Network>,
@@ -49,6 +55,15 @@ fn forbidden() -> Fault {
 
 impl App {
     pub async fn open(dir: &Path, role: Option<Role>, name: Option<&str>) -> Result<Arc<Self>> {
+        Self::open_with(dir, role, name, Startup::Standard).await
+    }
+
+    pub(crate) async fn open_with(
+        dir: &Path,
+        role: Option<Role>,
+        name: Option<&str>,
+        startup: Startup,
+    ) -> Result<Arc<Self>> {
         let opened = Instant::now();
         let store = Store::open(dir)?;
         // Exclusive ownership proves that a previous session's marker is
@@ -68,15 +83,21 @@ impl App {
         let peers = store.get("paired")?.unwrap_or_default();
         let network = Network::new(node.clone(), identity, peers)?;
         let new_home = store.get::<Node>("identity")?.is_none();
+        let policy = grants(new_home);
+        let policy = if startup == Startup::Inventory {
+            policy.cached_manifests_only()
+        } else {
+            policy
+        };
         #[cfg(target_os = "linux")]
         let core = if crate::supervisor::maintenance() {
             ensure!(!new_home, "maintenance requires an existing installation");
             Core::maintenance(store, node)
         } else {
-            Core::open(store, node, plugins()?, grants(new_home)).await?
+            Core::open(store, node, plugins()?, policy).await?
         };
         #[cfg(not(target_os = "linux"))]
-        let core = Core::open(store, node, plugins()?, grants(new_home)).await?;
+        let core = Core::open(store, node, plugins()?, policy).await?;
         if let Some(identity) = network.hub_identity() {
             core.pin_hub(identity)?;
         }

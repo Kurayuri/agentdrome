@@ -45,7 +45,7 @@ impl Registry {
         let mut settings = self.config.clone();
         if let Some(old) = self.plugins.get(&id) {
             if settings.installed.get(&id) != Some(&hash)
-                || old.info.builtin
+                || old.is_distribution()
                 || settings
                     .manifests
                     .get(&id)
@@ -61,7 +61,8 @@ impl Registry {
                 ));
             }
         } else {
-            settings.installed.insert(id.clone(), hash);
+            settings.unregistered.remove(&id);
+            settings.installed.insert(id.clone(), hash.clone());
             settings
                 .grants
                 .insert(id.clone(), allow.iter().cloned().collect());
@@ -82,13 +83,15 @@ impl Registry {
         let info = PluginInfo {
             manifest,
             builtin: false,
+            source: Some(PluginSource::Installed),
+            execution: Some(ExecutionKind::ProcessV1),
             enabled,
             grants,
             missing_grants: vec![],
             status: if enabled { "ready" } else { "disabled" }.into(),
             error: None,
         };
-        let plugin = Plugin { info, exe: path };
+        let plugin = Plugin::installed(info, path, hash);
         let advertised = self.advertised(&plugin);
         self.plugins.insert(id, plugin);
         Ok(advertised)
@@ -243,7 +246,9 @@ impl Registry {
         for member in &family {
             self.check_binding(member)?;
         }
-        let missing = self.missing_grants(self.plugin(&b.plugin)?);
+        let chosen = self.plugin(&b.plugin)?;
+        self.verify_executable(chosen)?;
+        let missing = self.missing_grants(chosen);
         let scope = self.group(&b.capability).map_or(Scope::Target, |g| g.scope);
         // Older versions allowed per-target bindings for catalogs.
         // Show all rows removed by the new scope before committing.
@@ -325,7 +330,7 @@ impl Registry {
                         .map_err(|_| bad("Invalid grants"))?;
                 let plugin = self.plugin(id)?;
                 if self.name_conflict(id).is_some()
-                    || plugin.info.builtin
+                    || plugin.is_distribution()
                     || grants
                         .iter()
                         .any(|id| self.host_only(id) || !plugin.info.manifest.requires.contains(id))
@@ -333,6 +338,10 @@ impl Registry {
                     return Err(bad(
                         "Only declared dependencies of external plugins can be granted",
                     ));
+                }
+                // A withdrawal must remain available when the file is lost.
+                if grants.iter().any(|g| !plugin.info.grants.contains(g)) {
+                    self.verify_executable(plugin)?;
                 }
                 let report = json!({"id":id,"previous":plugin.info.grants,"next":grants});
                 if apply {
@@ -388,7 +397,7 @@ impl Registry {
                     .as_str()
                     .ok_or_else(|| bad("Missing plugin ID"))?;
                 let p = self.plugin(id)?;
-                if p.info.builtin
+                if p.is_distribution()
                     || p.info.enabled
                     || settings.bindings.iter().any(|b| b.plugin == id)
                 {
@@ -401,6 +410,7 @@ impl Registry {
                 if apply {
                     settings.disabled.remove(id);
                     settings.installed.remove(id);
+                    settings.unregistered.insert(id.to_owned());
                     settings.previous.remove(id);
                     settings.manifests.remove(id);
                     settings.grants.remove(id);
@@ -416,8 +426,11 @@ impl Registry {
                 let p = self.plugin(id)?;
                 let failed = p.info.status == "failed";
                 let enabled = req.capability == "plugin.enable";
-                if failed && enabled {
-                    return Err(bad("Plugin failed discovery"));
+                if enabled {
+                    if failed {
+                        return Err(bad("Plugin failed discovery"));
+                    }
+                    self.verify_executable(p)?;
                 }
                 if apply {
                     settings.suites.release(id);

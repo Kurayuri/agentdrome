@@ -88,8 +88,8 @@ impl Executor<'_> {
             }
             let resolved = self.resolved(plugin, call);
             let environment = self.grants.environment(plugin.id());
-            self.registry.verify_executable(plugin)?;
-            let mut session = plugin
+            let verified = self.registry.verified(plugin)?;
+            let mut session = verified
                 .backend()
                 .invoke(Launch {
                     home: self.store.home(),
@@ -108,7 +108,7 @@ impl Executor<'_> {
                 .stream_callbacks
                 .get(plugin.id())
                 .copied()
-                .filter(|_| plugin.info.builtin && stream.is_some());
+                .filter(|_| plugin.is_distribution() && stream.is_some());
             let mut calls = callbacks::Budget::new(dedicated);
             let value = loop {
                 session = match session.next().await? {

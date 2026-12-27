@@ -78,6 +78,6 @@ JSON
 
 ```sh
 cargo test --offline --locked -j 5 -p agentdrome-checks
-cargo build --offline --locked -j 5 --workspace --bins
+CARGO_BUILD_JOBS=5 python3 -B scripts/distribution.py build --offline
 python3 -B tests/framework/checks.py
 ```

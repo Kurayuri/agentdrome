@@ -235,29 +235,28 @@ def release_build(target, *, node):
         env.update(msvc_release_env(roots))
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     wanted, include, scope = release_selection(project, host, node)
-    output = cargo("build", "--target", target, "--release", *scope,
-                   "--message-format=json-render-diagnostics",
-                   env=env, capture=True)
-    binaries = {}
-    for record in map(json.loads, output.splitlines()):
-        if record["reason"] != "compiler-artifact" or not record.get("executable"):
-            continue
-        name = record["target"]["name"]
-        if wanted.get(name) != record["package_id"] or "bin" not in record["target"]["kind"]:
-            continue
-        path = Path(record["executable"])
-        if path.is_symlink() or not path.is_file() or name in binaries:
-            raise SystemExit(f"{target}: expected one regular executable for {name}")
-        binaries[name] = path
-    if wanted.keys() != binaries.keys():
-        raise SystemExit(f"{target}: missing executables {sorted(wanted.keys() - binaries.keys())}")
     if node:
-        # One release build covers all default binary targets. The full smoke
-        # suite needs the Linux-only stubs, but the shipped service does not.
-        for path in binaries.values():
-            verify_binary(path, target)
+        # Native packaging binds the portable program subset. The full smoke
+        # suite also exercises Linux-only stubs, which never enter the table.
+        native = runpy.run_path(str(ROOT / "scripts/distribution.py"))
+        binaries = native["build"](project, ["--target", target, "--release", "--offline"],
+                                   env=env, target=target, verify=verify_binary)
+        if binaries.keys() != wanted.keys():
+            raise SystemExit(f"{target}: release programs do not match the selected targets")
         print(f"{target}: {len(binaries)} executables checked, shipping {len(include)}", flush=True)
         smoke(binaries["agentdrome"])
+    else:
+        # Diagnostics may be cross-linked and never discover native programs.
+        env.pop("AGENTDROME_DISTRIBUTION", None)
+        output = cargo("build", "--target", target, "--release", *scope,
+                       "--message-format=json-render-diagnostics", env=env, capture=True)
+        paths = [Path(record["executable"]) for record in map(json.loads, output.splitlines())
+                 if record["reason"] == "compiler-artifact" and record.get("executable")
+                 and record["package_id"] == host["id"]
+                 and record["target"]["name"] == "agentdrome" and "bin" in record["target"]["kind"]]
+        if len(paths) != 1 or paths[0].is_symlink() or not paths[0].is_file():
+            raise SystemExit(f"{target}: expected one regular executable for agentdrome")
+        binaries = {"agentdrome": paths[0]}
     return host["version"], {k: v for k, v in binaries.items() if k in include}, roots
 
 

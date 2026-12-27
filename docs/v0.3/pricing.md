@@ -55,7 +55,7 @@
 
 ```sh
 cargo test --offline -p agentdrome-core -p agentdrome -p agentdrome-pricing
-cargo build --offline --workspace
+python3 -B scripts/distribution.py build --offline
 npm --prefix apps/web run build
 npm --prefix apps/web test -- test/v03/pricing-receipts.test.tsx
 node apps/web/test/v03/acceptance/index.mjs --only=pricing

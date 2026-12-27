@@ -131,7 +131,7 @@ async function exercise(hub, target, fixture) {
   await install(second, first)
   await network(target, false)
 
-  step('Restart with the stock v1 plugin, no mirror or fixture CA, and verify the selected program')
+  step('Restart with the stock host and plugin, no mirror or fixture CA, and verify the selected program')
   await switchTarget(page, hub.name)
   await openPairing(page)
   await host.stop()
@@ -139,7 +139,7 @@ async function exercise(hub, target, fixture) {
   delete fixture.env.SSL_CERT_FILE
   delete fixture.env.HTTPS_PROXY
   delete fixture.env.NO_PROXY
-  fixture.env.AGENTDROME_PLUGIN_DIR = process.env.AGENTDROME_TEST_PLUGINS
+  fixture.restoreStock()
   await host.start()
   await peerCard(page, name).getByText('在线', { exact: true }).waitFor()
   await closeManagement(page)
@@ -165,7 +165,7 @@ async function run() {
     hub = await prepareConsole(context, {
       role: 'hub', name: 'B05 Center', env: { AGENTDROME_PLUGIN_DIR: process.env.AGENTDROME_TEST_PLUGINS },
     })
-    target = await prepareConsole(context, { name: 'B05 Node', env: fixture.env })
+    target = await prepareConsole(context, { name: 'B05 Node', bin: fixture.bin, env: fixture.env })
     await exercise(hub, target, fixture)
     assert.deepEqual(errors, [])
     step('PASS')

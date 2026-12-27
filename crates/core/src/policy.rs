@@ -39,6 +39,7 @@ pub(crate) struct DefaultBinding {
 /// Policies are provided by the application composition root.
 #[derive(Default)]
 pub struct Grants {
+    pub(crate) cached_manifests_only: bool,
     pub(crate) target_owners: Vec<(&'static str, &'static str, &'static str)>,
     pub(crate) serialized: std::collections::BTreeSet<&'static str>,
     pub(crate) direct: std::collections::BTreeSet<&'static str>,
@@ -58,6 +59,13 @@ pub struct Grants {
     pub(crate) builtin_only: std::collections::BTreeMap<&'static str, &'static str>,
 }
 impl Grants {
+    /// A read-only inventory or diagnostic must not start legacy programs
+    /// merely because their installation predates cached manifests.
+    pub fn cached_manifests_only(mut self) -> Self {
+        self.cached_manifests_only = true;
+        self
+    }
+
     /// Keep this implementation available to the local confirmation flow, but
     /// exclude it from timers and nested calls. Other implementations of the
     /// same capability still follow their own policies after a binding change.

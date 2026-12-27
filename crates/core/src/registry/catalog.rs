@@ -154,7 +154,7 @@ impl Registry {
             "permissions":differences(permissions,&m.permissions),"requires":differences(requires,&m.requires),
             "dependencies":details["dependencies"],"groups":details["groups"],
             "current_version":old.map(|m|&m.version),"current_sha256":details["current_sha256"],
-            "current_builtin":current.map(|p|p.info.builtin),"current_status":current.map(|p|&p.info.status),
+            "current_builtin":current.map(|p|p.is_distribution()),"current_status":current.map(|p|&p.info.status),
             "current_apps":old.map(|m|&m.apps),"current_instances":old.map(|m|&m.instances),
             "current_enabled":current.map(|p|p.info.enabled),"grants":details["grants"],"bindings":bindings,
             "changes_grants":false,"changes_bindings":false,"install_enabled":false,

@@ -99,6 +99,8 @@ impl Chain {
             }
             let stage = Stage::deserialize(&item["stage"]).map_err(|_| Stage::Request.failure())?;
             let pin = Pin::deserialize(item).map_err(|_| stage.failure())?;
+            // The host verifies this gateway's source before dispatch. Reject
+            // a stale or incompatible route returned by proxy.resolve as well.
             if route["adapter"]["id"] != "gateway"
                 || !route["adapter"]["digest"].is_null()
                 || (stage == Stage::Request && !matches!(wire, "responses" | "chat"))

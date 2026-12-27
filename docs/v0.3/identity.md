@@ -19,7 +19,7 @@ Linux x86_64，隔离 HOME，Chromium 虚拟认证器。测试命令在仓库根
 
 ```sh
 cargo test --locked --offline -p agentdrome identity::
-cargo build --locked --offline --workspace
+python3 -B scripts/distribution.py build --offline
 npm --prefix apps/web run build
 node apps/web/test/v03/identity.mjs
 python3 -B tests/framework/node_recovery.py --bin "$PWD/target/debug/agentdrome" -v

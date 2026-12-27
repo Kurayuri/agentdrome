@@ -1,5 +1,8 @@
 //! A command either owns a short-lived local host or reuses its active service.
-use crate::{host::App, http::Endpoint};
+use crate::{
+    host::{App, Startup},
+    http::Endpoint,
+};
 use agentdrome_contracts::{Invoke, Snapshot};
 use agentdrome_transport::Request;
 use anyhow::Result;
@@ -23,13 +26,13 @@ pub fn is_running(home: &Path) -> Result<bool> {
     }
 }
 impl Client {
-    pub async fn open(home: &Path) -> Result<Self> {
+    pub(crate) async fn open(home: &Path, startup: Startup) -> Result<Self> {
         agentdrome_core::private_dir(home)?;
         // A concurrent one-shot command owns the lock but publishes no HTTP
         // endpoint. Wait for its lock, or for a new service to finish booting.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            match App::open(home, None, None).await {
+            match App::open_with(home, None, None, startup).await {
                 Ok(app) => return Ok(Self::Direct(app)),
                 Err(error) if error.is::<agentdrome_core::HostBusy>() => {
                     if let Ok(endpoint) = Endpoint::read(home) {

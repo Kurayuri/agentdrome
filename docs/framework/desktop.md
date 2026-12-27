@@ -161,7 +161,7 @@ py -3 -I .\agentdrome_taskbar.py --distribution Ubuntu-24.04 --release /opt/agen
 
 ## 验证范围
 
-源码树执行 `cargo build --offline --locked --workspace` 后运行 `python3 -B tests/framework/desktop.py -v`。临时宿主使用合成数据。安装了系统 GTK 3、`dbus-run-session`、`xvfb-run`、Xvfb 和 xauth 时，测试还会在专用虚拟显示器和私有总线上模拟托盘宿主与通知接收端，不打开真实浏览器、不向用户桌面发送通知。缺少这些可选依赖时只跳过该图形用例。
+源码树执行 `python3 -B scripts/distribution.py build --offline` 后运行 `python3 -B tests/framework/desktop.py -v`。临时宿主使用合成数据。安装了系统 GTK 3、`dbus-run-session`、`xvfb-run`、Xvfb 和 xauth 时，测试还会在专用虚拟显示器和私有总线上模拟托盘宿主与通知接收端，不打开真实浏览器、不向用户桌面发送通知。缺少这些可选依赖时只跳过该图形用例。
 
 运行 `python3 -B tests/framework/taskbar.py -v` 验证任务栏小窗。测试使用模拟的 WSL 参数传输、隔离的 Linux 宿主和实际摘要助手。安装 Tk 和 Xvfb 后还会检查窗口清空与退出。没有调用真实 Windows 或 WSL。
 

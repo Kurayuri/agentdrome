@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Grants, Store};
-use agentdrome_contracts::{Binding, Capability, Effect, PluginInfo};
+use agentdrome_contracts::{Binding, Capability, Effect, PluginSource};
 #[cfg(unix)]
 use std::fs;
 use std::path::Path;
@@ -98,20 +98,16 @@ async fn interactive_sources_can_be_selected_but_are_never_scheduled() {
     for id in ["manual", "automatic"] {
         registry.plugins.insert(
             id.into(),
-            crate::registry::Plugin {
-                info: PluginInfo {
-                    manifest: Manifest::new(id, "Example", "").app("one").capability(
-                        Capability::new("example.refresh", "Sample", Effect::Refresh),
-                    ),
-                    builtin: true,
-                    enabled: true,
-                    status: "ready".into(),
-                    error: None,
-                    grants: vec![],
-                    missing_grants: vec![],
-                },
-                exe: Default::default(),
-            },
+            crate::registry::Plugin::fixture(
+                Manifest::new(id, "Example", "")
+                    .app("one")
+                    .capability(Capability::new(
+                        "example.refresh",
+                        "Sample",
+                        Effect::Refresh,
+                    )),
+                PluginSource::Distribution,
+            ),
         );
     }
     let req = Invoke::new("example.refresh", json!({})).app("one");
@@ -146,18 +142,7 @@ async fn legacy_sibling_binding_pins_the_implementation_of_a_dependency() {
             .capability(Capability::new("pair.write", "Write", Effect::Write));
         registry.plugins.insert(
             id.into(),
-            crate::registry::Plugin {
-                info: PluginInfo {
-                    manifest,
-                    builtin: false,
-                    enabled: true,
-                    status: "ready".into(),
-                    error: None,
-                    grants: vec![],
-                    missing_grants: vec![],
-                },
-                exe: Default::default(),
-            },
+            crate::registry::Plugin::fixture(manifest, PluginSource::Installed),
         );
     }
     // An older host had only pair.write when it recorded the user's choice.

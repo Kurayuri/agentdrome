@@ -193,7 +193,7 @@ cargo test -p agentdrome-usage -p agentdrome-pricing -p agentdrome-sync -p agent
 cargo build -p agentdrome-usage -p agentdrome-pricing -p agentdrome-sync -p agentdrome-telemetry
 python3 -B plugins/sync/tests/isolated.py -v
 python3 -B examples/alternate-telemetry/test_roundtrip.py -v
-cargo build --workspace
+python3 -B scripts/distribution.py build
 python3 -B tests/framework/telemetry.py --bin "$PWD/target/debug/agentdrome" -v
 python3 -B tests/framework/extra_ingest.py --bin "$PWD/target/debug/agentdrome" -v
 ```

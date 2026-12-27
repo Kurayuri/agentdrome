@@ -5,11 +5,12 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { copyPlugins, copyProgram, digest, distribution } from './distribution-fixture.mjs'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const feed = 'antigravity-hub-auto-updater-974169037036.us-central1.run.app'
@@ -18,23 +19,32 @@ const storage = 'storage.googleapis.com'
 export function runIsolated(script) {
   const work = mkdtempSync(join(tmpdir(), 'agentdrome-hub-'))
   try {
-    const build = join(work, 'build')
-    execFileSync('cargo', [
-      'build', '--locked', '--offline', '--quiet', '--target-dir', build,
-      '-p', 'agentdrome-antigravity', '--bin', 'agentdrome-antigravity',
-      '--features', 'reqwest/rustls-tls-native-roots,reqwest/system-proxy',
-    ], { cwd: root, stdio: 'inherit' })
     const bin = resolve(process.env.AGENTDROME_TEST_BIN || join(root, 'target/debug/agentdrome'))
     const stock = resolve(process.env.AGENTDROME_TEST_PLUGINS || dirname(bin))
-    const bundled = readFileSync(join(root, 'apps/agentdrome/src/distribution.rs'), 'utf8')
-      .split('const BUNDLED:')[1].split('];')[0]
+    const { table } = distribution(bin)
+    const antigravity = table.plugins.find(plugin => plugin.id === 'antigravity')
+    assert(antigravity)
     const plugins = join(work, 'plugins')
     mkdirSync(plugins, { mode: 0o700 })
-    for (const [, id] of bundled.matchAll(/^\s*"([a-z0-9-]+)",/gm)) {
-      const name = 'agentdrome-' + id
-      const source = id === 'antigravity' ? join(build, 'debug') : stock
-      copyFileSync(join(source, name), join(plugins, name))
-    }
+    copyPlugins(table, stock, plugins)
+    const build = join(work, 'build')
+    const cargo = ['build', '--locked', '--offline', '--quiet', '--target-dir', build]
+    const env = { ...process.env, CARGO_PROFILE_DEV_DEBUG: '0' }
+    execFileSync('cargo', [...cargo,
+      '-p', 'agentdrome-antigravity', '--bin', 'agentdrome-antigravity',
+      '--features', 'reqwest/rustls-tls-native-roots,reqwest/system-proxy',
+    ], { cwd: root, stdio: 'inherit', env })
+    const variant = join(plugins, 'agentdrome-antigravity')
+    copyProgram(join(build, 'debug/agentdrome-antigravity'), variant)
+    const hash = digest(variant)
+    assert.notEqual(hash, antigravity.sha256, 'Expected a dedicated TLS test binary')
+    antigravity.sha256 = hash
+    const index = join(work, 'agentdrome-distribution.json')
+    writeFileSync(index, JSON.stringify(table), { mode: 0o600 })
+    execFileSync('cargo', [...cargo, '-p', 'agentdrome', '--bin', 'agentdrome'], {
+      cwd: root, stdio: 'inherit', env: { ...env, AGENTDROME_DISTRIBUTION: index },
+    })
+    copyProgram(join(build, 'debug/agentdrome'), join(plugins, 'agentdrome'))
     execFileSync('bwrap', [
       '--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/',
       '--proc', '/proc', '--dev', '/dev', '--bind', work, work,
@@ -125,14 +135,24 @@ export async function mirror() {
   })
   listener.listen(0, '127.0.0.1')
   await once(listener, 'listening')
+  const plugins = join(tmpdir(), 'plugins')
+  const bin = join(plugins, 'agentdrome')
   return {
+    bin,
     env: {
-      AGENTDROME_PLUGIN_DIR: join(tmpdir(), 'plugins'),
       SSL_CERT_FILE: join(dir, 'ca.pem'), HTTPS_PROXY: 'http://127.0.0.1:' + listener.address().port,
       NO_PROXY: '127.0.0.1,localhost',
     },
     releases, calls, errors,
     offer(index) { current = releases[index] },
+    restoreStock() {
+      // Only after host.stop(). Preserve the node home and executable path,
+      // replacing both the TLS test host and its programs with stock bytes.
+      const stock = process.env.AGENTDROME_TEST_BIN
+      copyPlugins(distribution(stock).table, process.env.AGENTDROME_TEST_PLUGINS, plugins)
+      copyProgram(stock, bin)
+      assert.equal(digest(bin), digest(stock))
+    },
     close() { if (listener.listening) listener.close() },
   }
 }

@@ -114,21 +114,19 @@ async fn admission_requires_the_original_builtin_and_an_explicit_binding() {
     let policy = Grants::default().builtin_only("authorizer", &["check", "list"]);
     let mut registry = Registry::load(&store, vec![], &policy).await.unwrap();
     let request = Invoke::new("check", json!({})).app("sample");
-    let example = |name: &str, builtin| Plugin {
-        info: PluginInfo {
-            manifest: Manifest::new(name, "Example", "").capability(Capability::new(
+    let example = |name: &str, builtin| {
+        Plugin::fixture(
+            Manifest::new(name, "Example", "").capability(Capability::new(
                 "check",
                 "Check",
                 Effect::Read,
             )),
-            builtin,
-            enabled: true,
-            status: "ready".into(),
-            error: None,
-            grants: vec![],
-            missing_grants: vec![],
-        },
-        exe: PathBuf::new(),
+            if builtin {
+                PluginSource::Distribution
+            } else {
+                PluginSource::Installed
+            },
+        )
     };
     registry
         .plugins
@@ -182,6 +180,21 @@ async fn overlapping_policies_cannot_create_multiple_owners() {
     }
 }
 
+// Successful external bindings require real, independently verified bytes.
+// The fixture is never executed by these registry-only planning tests.
+fn pin_for_binding(registry: &mut Registry, store: &Store, id: &str) {
+    let exe = store.home().join(id);
+    fs::write(&exe, b"#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let sha256 = digest(&exe).unwrap();
+    registry.config.installed.insert(id.into(), sha256.clone());
+    registry.plugins.get_mut(id).unwrap().program = Program { exe, sha256 };
+}
+
 #[tokio::test]
 async fn preview_replaces_all_legacy_scopes_before_global_reads_resume() {
     let temp = tempfile::tempdir().unwrap();
@@ -193,19 +206,9 @@ async fn preview_replaces_all_legacy_scopes_before_global_reads_resume() {
         .capability(Capability::new("edit", "Edit", Effect::Write));
     registry.plugins.insert(
         "catalog".into(),
-        Plugin {
-            info: PluginInfo {
-                manifest,
-                builtin: false,
-                enabled: true,
-                status: "ready".into(),
-                error: None,
-                grants: vec![],
-                missing_grants: vec![],
-            },
-            exe: PathBuf::new(),
-        },
+        Plugin::fixture(manifest, PluginSource::Installed),
     );
+    pin_for_binding(&mut registry, &store, "catalog");
     let old = vec![
         binding("list", "previous", "one"),
         binding("edit", "other", "two"),
@@ -321,22 +324,19 @@ async fn protected_global_repair_preserves_one_owner_or_fails_closed() {
     for name in ["initial", "alternate"] {
         registry.plugins.insert(
             name.into(),
-            Plugin {
-                info: PluginInfo {
-                    manifest: Manifest::new(name, "Global catalog", "")
-                        .capability(Capability::new("list", "List", Effect::Read))
-                        .capability(Capability::new("edit", "Edit", Effect::Write)),
-                    builtin: name == "initial",
-                    enabled: true,
-                    status: "ready".into(),
-                    error: None,
-                    grants: vec![],
-                    missing_grants: vec![],
+            Plugin::fixture(
+                Manifest::new(name, "Global catalog", "")
+                    .capability(Capability::new("list", "List", Effect::Read))
+                    .capability(Capability::new("edit", "Edit", Effect::Write)),
+                if name == "initial" {
+                    PluginSource::Distribution
+                } else {
+                    PluginSource::Installed
                 },
-                exe: PathBuf::new(),
-            },
+            ),
         );
     }
+    pin_for_binding(&mut registry, &store, "alternate");
     let bind =
         |plugin: &str| Invoke::new("plugin.bind", json!({"capability":"list","plugin":plugin}));
     let read = Invoke::new("list", json!({})).app("one");
@@ -405,5 +405,112 @@ async fn protected_global_repair_preserves_one_owner_or_fails_closed() {
             binding("list", "alternate", ""),
             binding("edit", "alternate", "")
         ]
+    );
+}
+
+#[tokio::test]
+async fn quarantined_names_cannot_gain_new_store_bindings_or_allow_implicit_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("state")).unwrap();
+    let policy = Grants::default().own("new-owner", &["read", "write"]);
+    let mut old = Settings::default();
+    old.installed.insert("new-owner".into(), "ab".repeat(32));
+    for had_data in [false, true] {
+        if had_data {
+            old.bindings.push(binding("read", "new-owner", ""));
+        }
+        store.set("registry", &old).unwrap();
+        let bundled = Bundled::process_v1(
+            temp.path().join("missing"),
+            "cd".repeat(32),
+            Manifest::new("new-owner", "Store", ""),
+        )
+        .unwrap();
+        let mut registry = Registry::load(&store, vec![bundled], &policy)
+            .await
+            .unwrap();
+        let saved: Settings = store.get("registry").unwrap().unwrap();
+        assert_eq!(saved.bindings, old.bindings);
+        let m = Manifest::new("alternative", "Unused", "").capability(Capability::new(
+            "write",
+            "Write",
+            Effect::Write,
+        ));
+        registry
+            .plugins
+            .insert(m.id.clone(), Plugin::fixture(m, PluginSource::Installed));
+        let req = Invoke::new("write", json!({}));
+        assert!(matches!(registry.select(&req), Err(e) if e.code == "unavailable"));
+        let issues = registry.diagnostics();
+        let item = issues["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["code"] == "bundled_name_conflict")
+            .unwrap();
+        assert_eq!(
+            item["repair"].as_str().unwrap().contains("原发行版"),
+            had_data
+        );
+        let disable = Invoke::new("plugin.disable", json!({"id":"new-owner"}));
+        registry.manage(&store, &disable, true).unwrap();
+        let remove = Invoke::new("plugin.uninstall", json!({"id":"new-owner"}));
+        assert_eq!(registry.manage(&store, &remove, false).is_err(), had_data);
+    }
+}
+
+#[test]
+fn a_transport_projection_cannot_make_an_installed_program_trusted() {
+    let mut plugin = Plugin::fixture(
+        Manifest::new("external", "Example", ""),
+        PluginSource::Installed,
+    );
+    plugin.info.builtin = true;
+    plugin.info.source = Some(PluginSource::Distribution);
+    assert!(!plugin.is_distribution());
+    assert!(Registry::default().verify_executable(&plugin).is_err());
+}
+
+#[tokio::test]
+async fn uninstall_before_a_release_adds_the_name_still_preserves_external_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("state")).unwrap();
+    let policy = Grants::default();
+    let mut old = Settings::default();
+    old.installed.insert("future".into(), "ab".repeat(32));
+    old.disabled.insert("future".into());
+    store.set("registry", &old).unwrap();
+    let data = store.home().join("data/future");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("value"), "external").unwrap();
+    let mut registry = Registry::load(&store, vec![], &policy).await.unwrap();
+    registry
+        .manage(
+            &store,
+            &Invoke::new("plugin.uninstall", json!({"id":"future"})),
+            true,
+        )
+        .unwrap();
+    let release = || {
+        vec![Bundled::fixture(
+            std::env::current_exe().unwrap(),
+            Manifest::new("future", "Released", "").capability(Capability::new(
+                "future.read",
+                "Read",
+                Effect::Read,
+            )),
+        )]
+    };
+    let held = Registry::load(&store, release(), &policy).await.unwrap();
+    assert_eq!(held.name_conflict("future"), Some("retained_external_data"));
+    assert_eq!(held.plugin("future").unwrap().info.status, "failed");
+    let archive = temp.path().join("archive");
+    fs::rename(data, &archive).unwrap();
+    let restored = Registry::load(&store, release(), &policy).await.unwrap();
+    assert!(restored.name_conflict("future").is_none());
+    assert_eq!(restored.plugin("future").unwrap().info.status, "ready");
+    assert_eq!(
+        fs::read_to_string(archive.join("value")).unwrap(),
+        "external"
     );
 }

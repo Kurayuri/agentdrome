@@ -2,6 +2,8 @@
 
 在控制台选择目标机器，打开 **管理中心 → 插件与套件**。管理员也可以从「插件管理」直接打开。每次确认前请核对目标名称、节点 ID 和权限。中心只能操作节点明确委托的项目。
 
+来源、执行方式和同名冲突的处理见[宿主执行与诊断](execution.md)。
+
 ## 安装外部 v1 程序
 
 1. 从「安装与更新」选择单个文件。浏览器计算 SHA-256，目标收到确认后开始分块暂存，逐段核对偏移量并独立计算完整摘要。也可以选目标的受信目录条目，核对目录标识、版本、目录摘要、程序摘要和声明。
@@ -45,7 +47,7 @@
 以下命令在仓库根目录运行。浏览器脚本要求 Node.js 24、已安装的前端依赖和 Playwright Chromium。测试使用临时主目录、虚拟通行密钥、合成凭据及回环服务。服务启动后仅通过页面变更状态，使用只读 SQLite 连接核对结果。
 
 ```sh
-cargo build --workspace --bins --offline
+python3 -B scripts/distribution.py build --offline
 npm --prefix apps/web run build
 cargo test --offline -p agentdrome-core registry::web
 cargo test --offline -p agentdrome management::plugins

@@ -30,20 +30,7 @@ fn selector(ctx: &impl Host) -> Result<Adapter> {
         .and_then(|v| v.get("routing.select"))
         .filter(|s| s["bound"] == true)
         .context("请先为该应用明确绑定路由策略")?;
-    let id = string(selected, "id")?;
-    let digest = selected["digest"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    ensure!(
-        id == "routing-fixed" || digest.is_some(),
-        "未核实的路由策略"
-    );
-    Ok(Adapter {
-        id,
-        version: string(selected, "version")?,
-        digest,
-    })
+    Adapter::from_resolution(selected, "routing-fixed")
 }
 
 fn weight(input: &Value) -> Result<u16> {

@@ -72,7 +72,7 @@ impl Catalog {
             Self::Install(mut request) => {
                 request.index = std::path::absolute(request.index)?;
                 request.validate()?;
-                Client::open(home)
+                Client::open(home, crate::host::Startup::Inventory)
                     .await?
                     .rpc("catalog", json!(request))
                     .await

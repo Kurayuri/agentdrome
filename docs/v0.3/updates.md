@@ -52,7 +52,7 @@ W15 适用于 Linux x86_64 独立用户级管理组件。先完成[用户服务�
 
 ## 隔离验收
 
-在已构建 Linux 主程序、同目录插件及 Web 静态资源的工作区内，使用 Node.js 24、Playwright Chromium、Python 3、Rust 工具链和 GNU strip。
+在已构建 Linux 主程序、同目录插件及 Web 静态资源的工作区内，使用 Node.js 24、Playwright Chromium、Python 3 和 Rust 工具链。使用 `./scripts/framework build --offline` 准备测试构建。
 
 ```sh
 cargo test --locked --offline -p agentdrome --bin agentdrome -- supervisor:: management::updates:: management::services::
@@ -63,4 +63,4 @@ node apps/web/test/v03/updates.mjs
 node apps/web/test/v03/acceptance/index.mjs --only=updates,services,disconnect
 ```
 
-[发行夹具](../../apps/web/test/v03/updates-build.mjs) 在临时工作区用已锁定的依赖离线构建下一个补丁版本。可通过 `AGENTDROME_TEST_BIN`、`AGENTDROME_TEST_WEB`、`AGENTDROME_TEST_PLUGINS` 和 `AGENTDROME_TEST_NEXT_BIN` 明确指定两套测试构建和随包资源。测试生成临时签名密钥、独立 HOME 和私有目录，只使用回环网络和模拟的用户服务管理器。安装的是两套来自同一份源码的测试构建，未验证生产签名渠道、跨格式数据迁移或真实系统服务。
+[发行夹具](../../apps/web/test/v03/updates-build.mjs) 在临时工作区用已锁定的依赖离线构建下一个补丁版本。可通过 `AGENTDROME_TEST_BIN`、`AGENTDROME_TEST_WEB`、`AGENTDROME_TEST_PLUGINS` 和 `AGENTDROME_TEST_NEXT_BIN` 明确指定两套测试构建和随包资源。两个测试宿主旁均需保留构建时的 `agentdrome-distribution.json`，用于核对测试程序集一致。所有默认程序逐字节复制，不能在编译宿主后另行剥离调试信息。测试生成临时签名密钥、独立 HOME 和私有目录，只使用回环网络和模拟的用户服务管理器。安装的是两套来自同一份源码的测试构建，未验证生产签名渠道、跨格式数据迁移或真实系统服务。

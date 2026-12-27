@@ -28,6 +28,9 @@ impl Registry {
             return None;
         }
         if let Some(found) = first {
+            if self.config.name_conflicts.contains(found.id()) {
+                return None;
+            }
             return Some(found.id().to_owned());
         }
         // On a new installation reserve the bundled store even if its

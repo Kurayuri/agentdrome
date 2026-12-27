@@ -44,7 +44,7 @@
 在 Linux 仓库根目录构建主机与随附插件、完成 Web 依赖安装并准备 Playwright Chromium 后执行。浏览器测试使用临时私有目录、虚拟通行密钥、合成 Codex 客户端和回环模拟上游。主机、v1 插件、进程启动、节点配对与数据库均实际运行。测试不使用个人登录或真实模型。
 
 ```sh
-cargo build --locked --workspace
+python3 -B scripts/distribution.py build
 npm --prefix apps/web run build
 cargo test --locked -p agentdrome --bin agentdrome -- management::providers proxy::managed_tests
 node apps/web/test/v03/providers.mjs

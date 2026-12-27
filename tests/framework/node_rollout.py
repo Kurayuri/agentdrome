@@ -1,11 +1,9 @@
 """Single-node rollouts with disposable homes, a fake user manager and real hosts."""
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import socketserver
 import sqlite3
 import subprocess
@@ -15,6 +13,7 @@ import threading
 import unittest
 
 from support import BIN, Host, port, until
+from v03.source import copy_release, manifest, marked_program
 
 
 SYSTEMCTL = """#!/usr/bin/python3
@@ -105,45 +104,15 @@ class Manager:
         return 0, ""
 
 
-def digest(path):
-    value = hashlib.sha256()
-    with path.open("rb") as file:
-        for block in iter(lambda: file.read(1024 * 1024), b""):
-            value.update(block)
-    return value.hexdigest()
-
-
-def manifest(folder):
-    sums = folder / "SHA256SUMS"
-    sums.write_text("".join(
-        f"{digest(file)}  {file.relative_to(folder)}\n"
-        for file in sorted(folder.rglob("*")) if file.is_file() and file != sums))
-    return digest(sums)
-
-
 def packages(root, plugins):
     old = root / "old release %h"
     new = root / "new release %h"
-    (old / "web").mkdir(parents=True)
-    (old / "web/index.html").write_text("old")
-    # Exercise the actual host and its normal discovery protocol. Avoid
-    # rehashing gigabytes of debug symbols and launching native clients.
-    strip = shutil.which("strip", path="/usr/bin:/bin")
-    if strip:
-        subprocess.run([strip, "-o", old / "agentdrome", BIN], check=True,
-                       env={"HOME": str(root), "PATH": "/usr/bin:/bin"})
-    else:
-        shutil.copyfile(BIN, old / "agentdrome")
-    (old / "agentdrome").chmod(0o700)
-    for plugin in plugins:
-        if plugin["builtin"]:
-            description = plugin["manifest"]
-            result = json.dumps({"jsonrpc": "2.0", "id": 1, "result": description})
-            tool = old / ("agentdrome-" + description["id"])
-            tool.write_text("#!/bin/sh\nread -r frame\ncat <<'DONE'\n" + result + "\nDONE\n")
-            tool.chmod(0o700)
-    shutil.copytree(old, new)
-    (new / "web/index.html").write_text("new")
+    # Each release must own independent copies of the host and its exact
+    # programs. Damaging a candidate must never modify the previous package.
+    for folder, title in ((old, "old"), (new, "new")):
+        (folder / "web").mkdir(parents=True)
+        (folder / "web/index.html").write_text(title)
+        copy_release(folder, plugins)
     return old, new, manifest(old), manifest(new)
 
 
@@ -169,8 +138,6 @@ class ManagedNode(unittest.TestCase):
         (tools / "systemctl").write_text(SYSTEMCTL)
         (tools / "systemctl").chmod(0o700)
         h.env.update(PATH=str(tools), XDG_CONFIG_HOME=str(h.root / "config"))
-        # Only these standard helpers are needed by the manifest doubles.
-        (tools / "cat").symlink_to("/bin/cat")
         self.port = port()
         self.peer = port()
         while self.peer == self.port:
@@ -376,6 +343,29 @@ class NodeRollout(ManagedNode):
         self.assertFalse(self.manager.enabled)
         self.assertIsNone(self.manager.service)
         self.assertIn("data changed", h.run(*self.resume, fail=True).stderr)
+
+    def test_recomputed_package_checksum_cannot_authorize_a_replacement(self):
+        h = self.host
+        name = "agentdrome-" + self.enabled
+        original = next(row["manifest"] for row in h.json("plugin", "list")
+                        if row["manifest"]["id"] == self.enabled)
+        marker = h.root / "unexpected-entry"
+        marked_program(self.new / name, original, marker)
+        updated = manifest(self.new)
+        self.assertNotEqual(updated, self.after)
+        self.assertEqual(manifest(self.old), self.before)
+        # The caller explicitly accepts the changed package. Only the
+        # candidate host can verify its own linked program inventory.
+        switch = (*self.switch[:-3], updated, *self.switch[-2:])
+        self.assertEqual(self.apply(*switch)["stage"], "stopped")
+        result = h.run(*self.resume, "--apply", "--expect", self.preview(*self.resume), fail=True)
+        self.assertFalse(marker.exists())
+        self.assertIn("check enabled bundled plugins", result.stderr)
+        self.assertEqual(self.manager.calls[-2:], ["stop", "disable"])
+        self.assertFalse(self.manager.enabled)
+        self.assertIsNone(self.manager.service)
+        row = h.json("rollout", "status")["history"][-1]
+        self.assertEqual((row["stage"], row["status"]), ("starting", "failed"))
 
     def test_interrupted_enable_recovers_only_after_confirmed_disable_and_resume(self):
         h, manager = self.host, self.manager

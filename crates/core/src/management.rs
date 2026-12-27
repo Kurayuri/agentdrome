@@ -34,7 +34,7 @@ fn selected<'a>(
         return Err(changed());
     }
     let plugin = registry.select(req)?;
-    if !plugin.info.builtin
+    if !plugin.is_distribution()
         || plugin.id() != id
         || plugin.capability(&req.capability)?.effect != *effect
     {
@@ -64,7 +64,7 @@ impl Core {
         {
             return Err(changed());
         }
-        Ok((selected.id().to_owned(), selected.info.builtin))
+        Ok((selected.id().to_owned(), selected.is_distribution()))
     }
 
     /// Restrict a legacy UI or peer to reads after an installation opts into
@@ -159,7 +159,7 @@ esac
         let core = Core::open(
             store,
             node,
-            vec![("fixture".into(), script)],
+            vec![crate::Bundled::fixture(script, manifest)],
             Grants::default(),
         )
         .await?;

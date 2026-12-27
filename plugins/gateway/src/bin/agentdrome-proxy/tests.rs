@@ -43,7 +43,7 @@ impl Mock {
             advice: None,
             deps: json!({"gateway.local.responses":{"id":"gateway","version":"1",
                 "permissions":["model-content","network"],"grants":["provider.resolve","proxy.resolve"]},
-                "routing.select":{"id":"routing-ordered","version":"1","digest":"demo","bound":true},
+                "routing.select":{"id":"routing-ordered","version":"1","digest":"a".repeat(64),"bound":true},
                 "telemetry.quota_status":{},"quota.targets":{}}),
             quota: json!({"items":[]}),
             quota_reads: vec![],
@@ -208,9 +208,9 @@ fn stable_preview_pins_selector_provider_and_account_for_every_member() {
     let mut call = request("proxy.configure", config());
     call.preview = Some(invoke(&mut ctx, &call, &db, 1).unwrap());
     call.phase = Phase::Apply;
-    ctx.deps["routing.select"]["digest"] = json!("changed");
+    ctx.deps["routing.select"]["digest"] = json!("b".repeat(64));
     assert!(invoke(&mut ctx, &call, &db, 2).is_err());
-    ctx.deps["routing.select"]["digest"] = json!("demo");
+    ctx.deps["routing.select"]["digest"] = json!("a".repeat(64));
     ctx.profiles.get_mut(TWO).unwrap()["revision"] = json!(5);
     assert!(invoke(&mut ctx, &call, &db, 2).is_err());
     ctx.profiles.get_mut(TWO).unwrap()["revision"] = json!(4);
@@ -767,3 +767,4 @@ fn bounded_history_retains_inflight_attempts_and_exact_private_replay_receipts()
 
 mod balance;
 mod filtering;
+mod pins;

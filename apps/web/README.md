@@ -107,7 +107,7 @@ Vitest 使用 jsdom 和模拟接口覆盖能力选择、权限可见性、令牌
 在 Linux 上从仓库根目录运行以下命令。账号库测试由隔离宿主上的 CLI 进行双向交接，浏览器核对指引、原账号补录、节点授权和调用方入口。已安装当前 Playwright 对应 Chromium 的环境可省略浏览器安装步骤。
 
 ```sh
-cargo build --workspace
+python3 -B scripts/distribution.py build
 cd apps/web
 npm ci
 npm run build

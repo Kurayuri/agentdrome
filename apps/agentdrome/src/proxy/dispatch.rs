@@ -2,7 +2,7 @@
 //! may select one route per invocation. Neither the caller nor the controller
 //! can turn an ambiguous transport result into a second model request.
 mod choice;
-use super::{Scope, budget};
+use super::{Scope, VerifiedRoute, budget};
 use crate::host::App;
 use agentdrome_contracts::Invoke;
 use axum::http::StatusCode;
@@ -16,7 +16,7 @@ pub(super) struct Request {
     pub app: String,
     pub scope: Scope,
     pub boot: Uuid,
-    pub primary: Value,
+    pub primary: VerifiedRoute,
     pub input: Value,
 }
 
@@ -178,8 +178,8 @@ impl Request {
                     // Reject invalid commands before reserving scarce slots.
                     // No credential or upstream call is needed for this check.
                     let mut body = self.input.clone();
-                    body["protocol"] = self.primary["protocol"].clone();
-                    body["model"] = self.primary["model"].clone();
+                    body["protocol"] = self.primary.data["protocol"].clone();
+                    body["model"] = self.primary.data["model"].clone();
                     let validation = Invoke::new("gateway.validate", body).app(&self.app);
                     let checked = host
                         .local_service(&validation)

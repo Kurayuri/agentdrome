@@ -1,7 +1,9 @@
 //! The trusted CLI can scope a short-lived proxy lease to one caller. Only
 //! references and attempt outcomes cross the boundary into the budget store.
+use super::VerifiedRoute;
 use crate::host::{App, invalid};
 use agentdrome_contracts::{Fault, Invoke, Outcome, valid_id};
+use agentdrome_core::PluginSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
@@ -37,11 +39,11 @@ fn denied() -> Fault {
 }
 
 impl Checked {
-    fn admits(&self, app: &str, caller: &Caller, route: &Value) -> bool {
+    fn admits(&self, app: &str, caller: &Caller, verified: &VerifiedRoute) -> bool {
+        let route = &verified.data;
         let mut ids = BTreeSet::new();
         self.allowed
-            && route["adapter"]["id"] == "gateway"
-            && route["adapter"]["digest"].is_null()
+            && verified.source == PluginSource::Distribution
             && self.app == app
             && self.caller == caller.name
             && self.revision > 0
@@ -59,7 +61,12 @@ impl Checked {
 }
 
 impl Caller {
-    pub(super) async fn issue(host: &App, app: &str, name: String, route: &Value) -> Outcome<Self> {
+    pub(super) async fn issue(
+        host: &App,
+        app: &str,
+        name: String,
+        route: &VerifiedRoute,
+    ) -> Outcome<Self> {
         if !valid_id(&name) {
             return Err(invalid());
         }
@@ -86,7 +93,7 @@ impl Caller {
         &self,
         host: &App,
         app: &str,
-        route: &Value,
+        route: &VerifiedRoute,
     ) -> Outcome<Vec<Grant>> {
         let check = Self::check(
             host,
@@ -156,7 +163,11 @@ mod tests {
             name: "worker".into(),
             revision: 5,
         };
-        let route = json!({"provider_id":provider,"provider_revision":3,"model":"demo","adapter":{"id":"gateway","digest":null}});
+        let route = VerifiedRoute {
+            data: json!({"provider_id":provider,"provider_revision":3,"model":"demo",
+                "adapter":{"id":"gateway","digest":null,"builtin":true}}),
+            source: PluginSource::Distribution,
+        };
         let input = json!({"app":"codex","caller":"worker","revision":5,"allowed":true,
             "models":["demo"],"providers":[{"id":provider,"revision":3}]});
         let check = |v: Value| {
@@ -165,6 +176,15 @@ mod tests {
                 .admits("codex", &caller, &route)
         };
         assert!(check(input.clone()));
+        let installed = VerifiedRoute {
+            data: route.data.clone(),
+            source: PluginSource::Installed,
+        };
+        assert!(
+            !serde_json::from_value::<Checked>(input.clone())
+                .unwrap()
+                .admits("codex", &caller, &installed)
+        );
         for (field, value) in [
             ("/app", json!("agy")),
             ("/caller", json!("other")),

@@ -110,6 +110,8 @@ fn check_order(pins: &[Pin]) -> Result<()> {
 
 fn check_route(route: &Route, pins: &[Pin]) -> Result<()> {
     check_order(pins)?;
+    // Compatibility check for an existing v1 pin. The host also checks the
+    // selected implementation's source immediately before sending the body.
     ensure!(
         pins.is_empty() || (route.adapter.id == "gateway" && route.adapter.digest.is_none()),
         "仅内置协议实现可启用原文处理器"

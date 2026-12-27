@@ -1,25 +1,27 @@
 mod catalog;
 mod defaults;
 mod diagnostics;
+mod discovery;
 mod management;
+mod program;
 mod release;
 mod suite;
 mod target;
 mod web;
 pub use catalog::{CatalogEntry, check_manifest};
+pub use program::Bundled;
+use program::{Program, Verified, digest};
 pub use suite::{Member, Suite};
 pub use web::{WebCandidate, WebChange};
 #[cfg(test)]
 mod tests;
 use crate::policy::{Group, Scope};
-use crate::{Grants, backend::Backend, internal_error, storage::Store};
+use crate::{Grants, internal_error, storage::Store};
 use agentdrome_contracts::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
 };
 
 pub(crate) fn bad(message: impl Into<String>) -> Fault {
@@ -31,6 +33,10 @@ struct Settings {
     /// Both implementations would otherwise share the same private directory.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     name_conflicts: BTreeSet<String>,
+    /// A future distribution can add a previously unregistered external ID.
+    /// Retain provenance across uninstall until its data is explicitly archived.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unregistered: BTreeSet<String>,
     #[serde(default)]
     suites: suite::State,
     #[serde(default)]
@@ -87,16 +93,17 @@ pub(crate) fn recovered_files(raw: &str, policy: &Grants) -> anyhow::Result<BTre
 }
 
 impl Settings {
-    fn reserve_names(&mut self, store: &Store, bundled: &[(String, PathBuf)]) -> Outcome<bool> {
+    fn reserve_names(&mut self, store: &Store, bundled: &[Bundled]) -> Outcome<bool> {
         let mut names = BTreeSet::new();
         let mut changed = false;
-        for (id, _) in bundled {
+        for bundle in bundled {
+            let id = &bundle.manifest.id;
             if !valid_id(id) || !names.insert(id) {
                 return Err(bad("Invalid or duplicate bundled plugin identifier"));
             }
             if self.installed.contains_key(id) {
                 changed |= self.name_conflicts.insert(id.clone());
-            } else if self.name_conflicts.contains(id) {
+            } else if self.name_conflicts.contains(id) || self.unregistered.contains(id) {
                 // Only a confirmed absence is safe. An unreadable directory or
                 // dangling symlink still belongs to the previous installation.
                 let path = store.home().join("data").join(id);
@@ -104,6 +111,9 @@ impl Settings {
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 {
                     changed |= self.name_conflicts.remove(id);
+                    changed |= self.unregistered.remove(id);
+                } else {
+                    changed |= self.name_conflicts.insert(id.clone());
                 }
             }
         }
@@ -126,6 +136,11 @@ impl Settings {
         let owner = owners.next().unwrap_or(initial);
         if owners.any(|other| other != owner) {
             return Err(bad("Conflicting owners for a stateful capability family"));
+        }
+        // Preserve existing rows for recovery by the previous host. Never
+        // create a new protected binding to either side of a name collision.
+        if self.name_conflicts.contains(owner) {
+            return Ok(false);
         }
         let owner = owner.to_owned();
         let mut added = false;
@@ -152,11 +167,42 @@ impl Settings {
 #[derive(Clone)]
 pub struct Plugin {
     pub info: PluginInfo,
-    pub exe: PathBuf,
+    pub(crate) source: PluginSource,
+    program: Program,
 }
 impl Plugin {
-    pub(crate) fn backend(&self) -> Backend<'_> {
-        Backend::ProcessV1(&self.exe)
+    pub(crate) fn is_distribution(&self) -> bool {
+        self.source == PluginSource::Distribution
+    }
+
+    fn installed(info: PluginInfo, exe: std::path::PathBuf, sha256: String) -> Self {
+        Self {
+            info,
+            source: PluginSource::Installed,
+            program: Program { exe, sha256 },
+        }
+    }
+
+    #[cfg(test)]
+    fn fixture(manifest: Manifest, source: PluginSource) -> Self {
+        Self {
+            source,
+            info: PluginInfo {
+                manifest,
+                builtin: source == PluginSource::Distribution,
+                source: Some(source),
+                execution: Some(ExecutionKind::ProcessV1),
+                enabled: true,
+                status: "ready".into(),
+                error: None,
+                grants: vec![],
+                missing_grants: vec![],
+            },
+            program: Program {
+                exe: Default::default(),
+                sha256: String::new(),
+            },
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -240,15 +286,6 @@ fn verify(m: &Manifest) -> Outcome<()> {
     }
     Ok(())
 }
-fn digest(exe: &Path) -> Outcome<String> {
-    let mut hasher = Sha256::new();
-    std::io::copy(
-        &mut fs::File::open(exe).map_err(internal_error)?,
-        &mut hasher,
-    )
-    .map_err(internal_error)?;
-    Ok(hex::encode(hasher.finalize()))
-}
 impl Registry {
     fn name_conflict(&self, id: &str) -> Option<&'static str> {
         self.config.name_conflicts.contains(id).then(|| {
@@ -260,11 +297,7 @@ impl Registry {
         })
     }
 
-    pub async fn load(
-        store: &Store,
-        bundled: Vec<(String, PathBuf)>,
-        policy: &Grants,
-    ) -> Outcome<Self> {
+    pub async fn load(store: &Store, bundled: Vec<Bundled>, policy: &Grants) -> Outcome<Self> {
         let mut config: Settings = store
             .get("registry")
             .map_err(internal_error)?
@@ -337,87 +370,7 @@ impl Registry {
             groups: policy.groups.clone(),
             generation: 0,
         };
-        let mut candidates = bundled
-            .into_iter()
-            // Keep the installed registration addressable for an explicit
-            // disable, unbind and uninstall. Neither program is discovered.
-            .filter(|(id, _)| !registry.config.installed.contains_key(id))
-            .map(|(id, path)| (id, path, None))
-            .collect::<Vec<_>>();
-        for (id, hash) in &registry.config.installed {
-            if !valid_id(id) || !valid_id(hash) {
-                return Err(bad("Invalid registry entry"));
-            }
-            candidates.push((
-                id.clone(),
-                release::installed(store.home(), hash),
-                Some(hash.clone()),
-            ));
-        }
-        for (id, path, hash) in candidates {
-            if !valid_id(&id) || registry.plugins.contains_key(&id) {
-                return Err(bad("Invalid or duplicate plugin identifier"));
-            }
-            let discovered = async {
-                if let Some(code) = registry.name_conflict(&id) {
-                    return Err(bad(if code == "bundled_name_conflict" {
-                        format!("外部插件 {id} 与当前发行版同名，已隔离两种实现。请在本机检查绑定、停用并卸载外部插件，保留原数据。")
-                    } else {
-                        format!("插件 {id} 保留了同名外部插件的数据。请停服并手动归档 data/{id} 后重启。")
-                    }));
-                }
-                if let Some(ref hash) = hash
-                    && digest(&path)? != *hash
-                {
-                    return Err(bad("Installed executable was changed"));
-                }
-                let m = if hash.is_some()
-                    && let Some(m) = registry.config.manifests.get(&id)
-                {
-                    m.clone()
-                } else {
-                    Backend::ProcessV1(&path).discover(store.home()).await?
-                };
-                if m.id != id {
-                    return Err(bad("Plugin returned the wrong identity"));
-                }
-                registry.compatible(&m)?;
-                Ok(m)
-            }
-            .await;
-            let enabled = !registry.config.disabled.contains(&id);
-            let (manifest, status, error) = match discovered {
-                Ok(m) => (m, if enabled { "ready" } else { "disabled" }, None),
-                Err(e) => (Manifest::new(&id, &id, ""), "failed", Some(e.message)),
-            };
-            let grants = if hash.is_some() {
-                registry
-                    .config
-                    .grants
-                    .get(&id)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect()
-            } else {
-                policy
-                    .calls
-                    .iter()
-                    .filter(|(caller, _)| caller == &id)
-                    .map(|(_, cap)| cap.clone())
-                    .collect()
-            };
-            let info = PluginInfo {
-                manifest,
-                grants,
-                missing_grants: vec![],
-                builtin: hash.is_none(),
-                enabled,
-                status: status.into(),
-                error,
-            };
-            registry.plugins.insert(id, Plugin { info, exe: path });
-        }
+        seeded |= registry.discover(store, bundled, policy).await?;
         seeded |= registry.seed_defaults(policy)?;
         if seeded {
             store
@@ -464,7 +417,7 @@ impl Registry {
         let reserved = self.builtin_only.get(capability);
         self.plugins.values().filter(move |plugin| {
             plugin.info.status == "ready"
-                && reserved.is_none_or(|&id| plugin.info.builtin && plugin.id() == id)
+                && reserved.is_none_or(|&id| plugin.is_distribution() && plugin.id() == id)
                 && plugin.info.manifest.find(capability).is_some()
                 && group.is_none_or(|g| g.incompatibility(&plugin.info.manifest).is_none())
         })
@@ -631,8 +584,8 @@ impl Registry {
         };
         let owner = self.owner(req, group)?;
         if owner.is_none()
-            && group.is_some_and(|g| g.scope == Scope::Global)
             && self.stateful.contains(req.capability.as_str())
+            && !self.builtin_only.contains_key(req.capability.as_str())
         {
             return Err(Fault::new(
                 "unavailable",
@@ -640,7 +593,7 @@ impl Registry {
             ));
         }
         if let Some(&expected) = self.builtin_only.get(req.capability.as_str())
-            && (owner != Some(expected) || !self.plugin(expected)?.info.builtin)
+            && (owner != Some(expected) || !self.plugin(expected)?.is_distribution())
         {
             return Err(Fault::new(
                 "unavailable",
@@ -707,17 +660,25 @@ impl Registry {
             .cloned()
             .collect()
     }
-    pub fn verify_executable(&self, p: &Plugin) -> Outcome<()> {
-        if let Some(hash) = self.config.installed.get(p.id())
-            && digest(&p.exe).as_ref().ok() != Some(hash)
+    pub(crate) fn verified(&self, p: &Plugin) -> Outcome<Verified> {
+        if self.name_conflict(p.id()).is_some()
+            || match p.source {
+                PluginSource::Distribution => self.config.installed.contains_key(p.id()),
+                PluginSource::Installed => self.installed_digest(p.id()) != Some(&p.program.sha256),
+            }
         {
             return Err(Fault::new(
                 "plugin_unavailable",
-                "Installed executable is missing or changed. Reinstall the identical version.",
+                "Plugin source is inconsistent",
             ));
         }
-        Ok(())
+        p.program.verify(p.source)
     }
+
+    pub fn verify_executable(&self, p: &Plugin) -> Outcome<()> {
+        self.verified(p).map(drop)
+    }
+
     pub fn owns_group(&self, source: &str, group: &[&str]) -> bool {
         !self
             .config

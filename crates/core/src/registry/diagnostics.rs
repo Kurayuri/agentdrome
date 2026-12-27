@@ -14,21 +14,28 @@ impl Registry {
             let m = &info.manifest;
             let id = p.id();
             if let Some(code) = self.name_conflict(id) {
-                let repair = if code == "bundled_name_conflict" {
-                    "同名实现已隔离。核对绑定后停用、解绑并卸载外部插件。如果它管理账本，请先用原发行版转移账本"
+                let owns_data = self.config.bindings.iter().any(|b| {
+                    b.plugin == id
+                        && self.migration_required(&b.capability)
+                        && !self.builtin_only.contains_key(b.capability.as_str())
+                });
+                let repair = if owns_data {
+                    "同名插件仍绑定受保护数据。停服并保留整个数据目录，使用原发行版核对并交接数据，然后解除旧登记再升级。不要删除原库或改写绑定"
+                } else if code == "bundled_name_conflict" {
+                    "同名实现已隔离。核对绑定后停用、解绑并卸载外部插件"
                 } else {
                     "原数据仍在。请停服并手动归档 data/<插件 ID> 后重启"
                 };
-                issues.push(json!({"code":code,"plugin":id,"detail":info.error,"repair":repair}));
+                issues.push(json!({"code":code,"plugin":id,"source":p.source,"execution":info.execution,"detail":info.error,"repair":repair}));
                 continue;
             }
-            if !p.exe.is_file() || self.verify_executable(p).is_err() {
-                let repair = if info.builtin {
+            if self.verify_executable(p).is_err() {
+                let repair = if p.is_distribution() {
                     "恢复当前发行版中的配套程序"
                 } else {
                     "从可信来源重装相同摘要的程序，或回退到保留版本"
                 };
-                issues.push(json!({"plugin":id,"code":"file_changed","repair":repair}));
+                issues.push(json!({"plugin":id,"code":"file_changed","source":p.source,"execution":info.execution,"repair":repair}));
             } else if info.status == "failed" {
                 issues.push(
                     json!({"plugin":id,"code":"discovery_failed","detail":info.error,

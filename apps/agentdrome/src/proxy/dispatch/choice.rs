@@ -1,6 +1,7 @@
 //! A decision cannot add a destination, change the approved adapter, escape
 //! a caller grant, select a provider twice or opt the user into retries.
-use crate::proxy::budget::Grant;
+use crate::proxy::{VerifiedRoute, budget::Grant};
+use agentdrome_core::PluginSource;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -13,11 +14,12 @@ pub(super) struct Choice<'a> {
 }
 
 pub(super) fn validate<'a>(
-    primary: &Value,
+    verified: &VerifiedRoute,
     response: &'a Value,
     grants: Option<&[Grant]>,
     seen: &mut BTreeSet<Uuid>,
 ) -> Option<Choice<'a>> {
+    let primary = &verified.data;
     let route = &response["route"];
     let wire = route["protocol"].as_str()?;
     let policy = response["policy"].as_str()?;
@@ -71,7 +73,7 @@ pub(super) fn validate<'a>(
     }
     // The controller's allow_retry describes *another* attempt after
     // this one. It must be false for the last remaining candidate.
-    let trusted = route["adapter"]["id"] == "gateway" && route["adapter"]["digest"].is_null();
+    let trusted = verified.source == PluginSource::Distribution;
     let retryable = opted_in && trusted && response["allow_retry"].as_bool()?;
     if !first && !trusted {
         return None;
@@ -90,7 +92,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture() -> (Value, Value, Value) {
+    fn fixture() -> (VerifiedRoute, Value, Value) {
         let first = json!({
             "app":"codex","provider_id":Uuid::new_v4(),"provider_revision":2,"account_id":Uuid::new_v4(),
             "account_revision":9,"adapter":{"id":"gateway","version":"0.2.0","digest":null},
@@ -101,7 +103,14 @@ mod tests {
         let mut config = first.clone();
         config["routing"] = json!({"allow_retry":true,"selector":{"id":"routing-ordered"},
             "alternatives":[{"weight":1,"route":alt}]});
-        (config, first, alt)
+        (
+            VerifiedRoute {
+                data: config,
+                source: PluginSource::Distribution,
+            },
+            first,
+            alt,
+        )
     }
 
     #[test]
@@ -120,7 +129,7 @@ mod tests {
         }];
         assert!(validate(&config, &retry, Some(&authorized), &mut seen).is_none());
         let mut changed = config.clone();
-        changed["routing"]["allow_retry"] = json!(false);
+        changed.data["routing"]["allow_retry"] = json!(false);
         assert!(validate(&changed, &retry, None, &mut seen).is_none());
         for field in [
             "base_url",
@@ -164,8 +173,10 @@ mod tests {
         );
         send["allow_retry"] = json!(true);
         assert!(validate(&config, &send, None, &mut BTreeSet::new()).is_none());
-        config["adapter"]["id"] = json!("external");
-        first["adapter"] = config["adapter"].clone();
+        config.source = PluginSource::Installed;
+        config.data["adapter"]["id"] = json!("external");
+        config.data["adapter"]["digest"] = json!("a".repeat(64));
+        first["adapter"] = config.data["adapter"].clone();
         send["route"] = first;
         send["policy"] = json!("ordered");
         assert!(
@@ -173,5 +184,16 @@ mod tests {
                 .unwrap()
                 .retryable
         );
+    }
+
+    #[test]
+    fn a_route_with_a_bundled_pin_cannot_grant_retries_to_an_installed_adapter() {
+        let (mut config, first, alt) = fixture();
+        config.source = PluginSource::Installed;
+        let mut seen = BTreeSet::new();
+        let send = json!({"decision":"send","policy":"ordered","route":first,"allow_retry":true});
+        assert!(!validate(&config, &send, None, &mut seen).unwrap().retryable);
+        let retry = json!({"decision":"retry","policy":"ordered","route":alt,"allow_retry":false});
+        assert!(validate(&config, &retry, None, &mut seen).is_none());
     }
 }

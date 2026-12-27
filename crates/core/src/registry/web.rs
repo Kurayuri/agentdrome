@@ -43,19 +43,14 @@ fn changed() -> Fault {
 impl Registry {
     fn command(&self, change: &WebChange) -> Outcome<Invoke> {
         let request = match change {
-            WebChange::Enabled { id, enabled } => {
+            WebChange::Enabled { id, enabled } => Invoke::new(
                 if *enabled {
-                    self.verify_executable(self.plugin(id)?)?;
-                }
-                Invoke::new(
-                    if *enabled {
-                        "plugin.enable"
-                    } else {
-                        "plugin.disable"
-                    },
-                    json!({"id":id}),
-                )
-            }
+                    "plugin.enable"
+                } else {
+                    "plugin.disable"
+                },
+                json!({"id":id}),
+            ),
             WebChange::Uninstall { id } => Invoke::new("plugin.uninstall", json!({"id":id})),
             WebChange::Suite {
                 id,
@@ -73,7 +68,6 @@ impl Registry {
                 let p = self.plugin(id)?;
                 let mut grants = p.info.grants.iter().collect::<BTreeSet<_>>();
                 if *allow {
-                    self.verify_executable(p)?;
                     if !grants.insert(capability)
                         || self.dependency_providers(capability).next().is_none()
                     {
@@ -94,7 +88,6 @@ impl Registry {
                     if plugin.info.status != "ready" {
                         return Err(bad("Enable the implementation separately before binding"));
                     }
-                    self.verify_executable(plugin)?;
                 }
                 // An application group and the default instance of a target
                 // share the same wire address, but require different grants.
@@ -157,7 +150,7 @@ impl Registry {
             let plugin = self.plugin(id)?;
             result["version"] = json!(plugin.info.manifest.version);
             result["sha256"] = json!(self.installed_digest(id));
-            result["builtin"] = json!(plugin.info.builtin);
+            result["builtin"] = json!(plugin.is_distribution());
             result["current_enabled"] = json!(plugin.info.enabled);
             result["grants"] = json!(plugin.info.grants);
             if !matches!(change, WebChange::Binding { .. }) {
@@ -207,13 +200,13 @@ impl Core {
         let selected = registry.select(req)?;
         if registry.generation != generation
             || selected.id() != id
-            || selected.info.builtin
+            || selected.is_distribution()
             || !registry.has_binding(req)
             || registry.installed_digest(id) != Some(expected)
         {
             return Err(changed());
         }
-        let exe = selected.exe.clone();
+        let exe = selected.program.exe.clone();
         let expected = expected.to_owned();
         let verify = move || {
             if !std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file())
@@ -241,7 +234,7 @@ impl Core {
             }).collect::<Vec<_>>();
             let previous = registry.config.previous.get(p.id()).map(|v|
                 json!({"version":v.manifest.version,"sha256":v.hash}));
-            json!({"id":p.id(),"name":m.name,"version":m.version,"builtin":p.info.builtin,
+            json!({"id":p.id(),"name":m.name,"version":m.version,"builtin":p.is_distribution(),
                 "enabled":p.info.enabled,"status":p.info.status,"sha256":registry.installed_digest(p.id()),
                 "permissions":m.permissions,"requires":m.requires,"grants":p.info.grants,
                 "missing_grants":registry.missing_grants(p),"apps":m.apps,"instances":m.instances,

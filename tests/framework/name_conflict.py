@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from host import probe
 from support import BIN, Host
+from v03.source import copy_program
 
 
 def reader(name, marker):
@@ -43,7 +44,7 @@ class NameConflict(unittest.TestCase):
         for p in h.json("plugin", "list"):
             binary = "agentdrome-" + p["manifest"]["id"]
             if binary != "agentdrome-display":
-                (package / binary).symlink_to(BIN.with_name(binary))
+                copy_program(BIN.with_name(binary), package / binary)
         bundled = package / "agentdrome-display"
         bundled.write_text(reader("display", new_marker))
         bundled.chmod(0o700)

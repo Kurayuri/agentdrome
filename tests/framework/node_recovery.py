@@ -399,6 +399,8 @@ class NodeRecovery(unittest.TestCase):
         other = self.root / "other"
         private(other, os.urandom(32))
         probe = self.home / "data" / "probe"
+        # A clean host with a linked inventory needs no discovery working tree.
+        probe.parent.mkdir(mode=0o700, exist_ok=True)
         for create in [lambda: probe.symlink_to(other), lambda: probe.symlink_to(self.home),
                        lambda: os.link(other, probe), lambda: os.mkfifo(probe)]:
             create()

@@ -7,6 +7,7 @@ use crate::{
     native, relay,
 };
 use agentdrome_contracts::{Fault, Invoke, Outcome};
+use agentdrome_core::PluginSource;
 use axum::{
     Extension,
     body::Bytes,
@@ -140,7 +141,15 @@ fn application(app: &str) -> bool {
         .is_some_and(|spec| spec.direct.is_some() || !spec.proxy_only.is_empty())
 }
 
-async fn route(host: &App, app: &str, generation: Option<&str>) -> Outcome<Value> {
+/// Ephemeral selection for this lease check or request. Never serialize the
+/// host's trust decision into the route, the lease or a plugin call.
+#[derive(Clone)]
+struct VerifiedRoute {
+    data: Value,
+    source: PluginSource,
+}
+
+async fn route(host: &App, app: &str, generation: Option<&str>) -> Outcome<VerifiedRoute> {
     let params = generation.map_or_else(|| json!({}), |v| json!({"generation":v}));
     let result = host
         .local_service(&Invoke::new("proxy.resolve", params).app(app))
@@ -161,7 +170,16 @@ async fn route(host: &App, app: &str, generation: Option<&str>) -> Outcome<Value
     {
         return Err(invalid());
     }
-    Ok(result)
+    let wire = result["protocol"].as_str().ok_or_else(invalid)?;
+    let req = Invoke::new(format!("gateway.local.{wire}"), Value::Null).app(app);
+    let (id, source) = host.core.verified_source(&req).await?;
+    if !crate::gateway::matches_adapter(&result, &id, source) {
+        return Err(Fault::new("forbidden", "代理实现或授权已改变"));
+    }
+    Ok(VerifiedRoute {
+        data: result,
+        source,
+    })
 }
 
 impl Proxy {
@@ -234,10 +252,11 @@ impl Proxy {
         if !application(&app) {
             return Err(invalid());
         }
-        let route = route(host, &app, None).await?;
+        let verified = route(host, &app, None).await?;
+        let route = &verified.data;
         if managed
             .as_ref()
-            .is_some_and(|(expected, _, _)| **expected != route)
+            .is_some_and(|(expected, _, _)| *expected != route)
         {
             return Err(Fault::new("conflict", "Approved proxy route changed"));
         }
@@ -264,7 +283,7 @@ impl Proxy {
             .map_err(|_| Fault::new("invalid_model", "模型不适用于原生启动参数"))?;
         }
         let caller = match caller {
-            Some(name) => Some(budget::Caller::issue(host, &app, name, &route).await?),
+            Some(name) => Some(budget::Caller::issue(host, &app, name, &verified).await?),
             None => None,
         };
         let root = format!("http://127.0.0.1:{}/proxy/{app}", self.port);

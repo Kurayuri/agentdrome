@@ -8,7 +8,7 @@ import { button, loginAdmin } from './identity-fixture.mjs'
 import {
   closeManagement, management, openPairing, pairConsoles, review, selectPermission, switchTarget,
 } from './pairing-fixture.mjs'
-import { action, alive, consoleHost, latest, open, processes, until } from './services-fixture.mjs'
+import { action, alive, consoleHost, latest, open, processes, until, verifyPlugins } from './services-fixture.mjs'
 
 const step = label => console.log('W14 recovery · ' + label)
 
@@ -66,13 +66,13 @@ async function local(hub) {
   assert.equal(await button(panel, '安装用户服务').count(), 0)
 
   step('Stop the hub locally and sign back in to the maintenance console')
-  const loaded = hub.launches()
+  await verifyPlugins(page, hub)
   const stop = await action(page, hub, '停止业务')
   await loginAdmin(page, host)
   const recovery = await processes(page, true)
   assert.equal(recovery.manager, initial.manager)
   assert(!alive(initial.child))
-  assert.equal(hub.launches(), loaded)
+  await verifyPlugins(page, hub, true)
   await panel.getByText('操作 ID · ' + stop).waitFor()
   await button(panel, '操作记录').click()
   await panel.getByLabel('操作 ID', { exact: true }).fill(stop)
@@ -85,20 +85,19 @@ async function local(hub) {
   const stopped = await processes(page, true)
   assert(!alive(recovery.manager) && !alive(recovery.child))
   assert.notEqual(stopped.manager, recovery.manager)
-  assert.equal(hub.launches(), loaded)
+  await verifyPlugins(page, hub, true)
   await panel.getByText('操作 ID · ' + stop).waitFor()
   await action(page, hub, '启动业务')
   await loginAdmin(page, host)
   const resumed = await processes(page)
   assert.equal(stopped.manager, resumed.manager)
   assert(!alive(stopped.child))
-  assert(hub.launches() > loaded)
+  await verifyPlugins(page, hub)
   assert.deepEqual(mock.changes, [])
 
   step('A killed test process leaves an explicit failure notice and a working recovery console')
   const cmd = readFileSync('/proc/' + resumed.child + '/cmdline', 'utf8').split('\0')
   assert.deepEqual(cmd.slice(1, 5), ['--home', host.state, 'serve', '--management-channel'])
-  const before = hub.launches()
   const endpoint = () => readFileSync(join(host.state, 'endpoint.json'), 'utf8')
   const marker = endpoint()
   process.kill(resumed.child, 'SIGKILL')
@@ -109,12 +108,12 @@ async function local(hub) {
   const repaired = await processes(page, true)
   assert.equal(repaired.manager, resumed.manager)
   await panel.getByRole('alert').filter({ hasText: '意外退出' }).waitFor()
-  assert.equal(hub.launches(), before)
+  await verifyPlugins(page, hub, true)
   await action(page, hub, '启动业务')
   await loginAdmin(page, host)
   const final = await processes(page)
   assert.equal(final.manager, resumed.manager)
-  assert(hub.launches() > before)
+  await verifyPlugins(page, hub)
 }
 
 const browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
@@ -124,7 +123,7 @@ try {
   const errors = []
   context.on('weberror', error => errors.push(error.error().name))
   step('A delegated reader cannot start, stop or configure the service')
-  const hub = await consoleHost(context, { role: 'hub', name: 'Recovery hub' })
+  const hub = await consoleHost(context, { role: 'hub', name: 'Recovery hub', observePlugins: true })
   hosts.push(hub)
   const node = await consoleHost(context, { name: 'Recovery target' })
   hosts.push(node)

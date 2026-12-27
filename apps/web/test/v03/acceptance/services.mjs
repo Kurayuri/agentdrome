@@ -4,10 +4,11 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { button } from '../identity-fixture.mjs'
 import { closeManagement } from '../pairing-fixture.mjs'
-import { action, alive, open, processes, reconnect, until } from '../services-fixture.mjs'
+import { action, alive, open, processes, reconnect, until, verifyPlugins } from '../services-fixture.mjs'
 import { state } from './evidence.mjs'
 
 export const grants = ['service.read', 'service.control', 'service.install']
+export const installation = { target: { observePlugins: true } }
 
 export async function prepare({ standalone, evidence }) {
   const panel = await open(standalone.page)
@@ -20,13 +21,13 @@ export async function prepare({ standalone, evidence }) {
 
 async function restart({ page, hub, target, evidence }) {
   const running = await processes(page)
-  const initial = target.launches?.()
+  await verifyPlugins(page, target)
   const stopped = await action(page, target, '停止业务')
   assert(!alive(running.child) && alive(running.manager))
   let panel = await reconnect(hub, target)
   const maintenance = await processes(page, true)
   assert.equal(maintenance.manager, running.manager)
-  assert.equal(target.launches?.(), initial)
+  await verifyPlugins(page, target, true)
   await panel.getByText('操作 ID · ' + stopped).waitFor()
   assert.equal(await button(panel, '采集计划').count(), 0)
   assert.equal(await button(panel, '插件与套件').count(), 0)
@@ -36,7 +37,7 @@ async function restart({ page, hub, target, evidence }) {
   await reconnect(hub, target)
   const started = await processes(page)
   assert.equal(started.manager, running.manager)
-  if (target.launches) assert(target.launches() > initial)
+  await verifyPlugins(page, target)
   await action(page, target, '重启业务')
   assert(!alive(started.child))
   panel = await reconnect(hub, target)

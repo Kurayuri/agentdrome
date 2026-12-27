@@ -14,7 +14,7 @@ RUST="$PWD/examples/minimal/agentdrome-example-rust"
 使用源码时，在工作区根目录构建并改用以下路径。构建全工作区可同时准备宿主所需的内置程序。
 
 ```sh
-cargo build --locked --workspace --bins
+python3 -B scripts/distribution.py build
 AD="$PWD/target/debug/agentdrome"
 RUST="$PWD/target/debug/agentdrome-example-rust"
 ```

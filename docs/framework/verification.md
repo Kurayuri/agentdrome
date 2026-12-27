@@ -107,7 +107,7 @@ python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/de
 要验证事件次数上限，建议用同一份 release 构建加 `--check-limit`。这还会发送第 5 次请求。前 4096 个心跳块全部通过，第 4097 块包含终态用量，网关保留该次计量并中断传输，客户端不能收到该块。每块都要核对外装程序摘要和启动进程，调试程序的大小及机器负载会显著影响结果。上游请求限时 570 秒，宿主整次流式调用限时 600 秒，可能在达到次数上限前超时。请用与部署一致的构建评估吞吐量。
 
 ```sh
-CARGO_BUILD_JOBS=5 cargo build --locked --offline --release --workspace
+CARGO_BUILD_JOBS=5 python3 -B scripts/distribution.py build --release --offline
 python3 -B tests/framework/stress/gateway_filter_stream.py --bin "$PWD/target/release/agentdrome" --check-limit
 ```
 

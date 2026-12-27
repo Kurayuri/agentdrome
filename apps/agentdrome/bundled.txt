@@ -1,0 +1,31 @@
+# Default v1 programs in discovery order. Other binaries require explicit installation.
+# ID followed by * or comma-separated Rust target_os values.
+accounts *
+account-manual *
+providers *
+presets *
+models *
+routing-fixed *
+simulation *
+codex linux,macos,windows
+antigravity linux,macos,windows
+pricing *
+litellm *
+usage *
+quota *
+balance *
+callers *
+kicker *
+lmfpd *
+reader linux
+session-migration linux
+mcp linux
+resources linux
+projects linux
+telemetry *
+analysis *
+display *
+sync *
+gateway *
+proxy *
+importer *

@@ -234,7 +234,7 @@ impl Registry {
                     changes.problem(m, "install_trusted_plugin");
                     continue;
                 };
-                if !plugin.info.builtin
+                if !plugin.is_distribution()
                     || plugin.info.status != "disabled"
                     || !plugin.supports(&target)
                     || self.verify_executable(plugin).is_err()
@@ -282,7 +282,7 @@ impl Registry {
             .plugins
             .get_mut(id)
             .ok_or_else(|| bad("Missing suite plugin"))?;
-        if !plugin.info.builtin {
+        if !plugin.is_distribution() {
             return Err(bad("External modules must be managed individually"));
         }
         let Settings {

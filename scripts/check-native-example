@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
 import sys
@@ -33,11 +34,13 @@ def main():
     env.setdefault("CARGO_BUILD_JOBS", "6")
     if args.offline:
         env["CARGO_NET_OFFLINE"] = "true"
-    feature = ["--features", "agentdrome-native-spec/example", "--target-dir", target]
-    run("cargo", "build", "--locked", "--workspace", *feature, env=env)
+    env["CARGO_TARGET_DIR"] = str(target)
+    feature = ["--features", "agentdrome-native-spec/example"]
+    native = runpy.run_path(str(ROOT / "scripts/distribution.py"))
+    programs = native["build"](native["metadata"](env), feature, env=env)
     run("cargo", "build", "--locked", "-p", "agentdrome-agent-adapter",
         *feature, "--example", EXAMPLE, env=env)
-    binary = target / "debug"
+    binary = programs["agentdrome"].parent
     tests = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
     suite = ["--bin", binary / "agentdrome", "-v"]
     run(sys.executable, "-B", "tests/framework/native_catalog.py", *suite, "--example", env=tests)

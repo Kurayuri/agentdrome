@@ -36,7 +36,7 @@ impl Core {
         let capability = owner.capability(&req.capability)?;
         if req.expected_plugin.as_deref() != Some(owner.id())
             || registry.generation != generation
-            || owner.info.builtin
+            || owner.is_distribution()
             || registry.installed_digest(owner.id()) != Some(digest)
             || registry.host_only(&req.capability)
             || req.capability.starts_with("plugin.")

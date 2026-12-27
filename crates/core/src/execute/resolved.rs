@@ -37,11 +37,11 @@ impl Executor<'_> {
                 // Trusted controllers need the effective dependency
                 // surface before they may disclose any private input.
                 if dep.visibility == Visibility::Private
-                    && (dep.effect == Effect::Write || plugin.info.builtin)
+                    && (dep.effect == Effect::Write || plugin.is_distribution())
                 {
                     resolved[name]["permissions"] = json!(provider.info.manifest.permissions);
                     resolved[name]["grants"] = json!(provider.info.grants);
-                    if plugin.info.builtin {
+                    if plugin.is_distribution() {
                         resolved[name]["requires"] = json!(provider.info.manifest.requires);
                         resolved[name]["effect"] = json!(dep.effect);
                         if dep.effect == Effect::Read {

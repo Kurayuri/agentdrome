@@ -34,7 +34,7 @@ esac
     let host = Core::open(
         store,
         node,
-        vec![("fixture".into(), script)],
+        vec![crate::Bundled::fixture(script, manifest)],
         Grants::default(),
     )
     .await?;

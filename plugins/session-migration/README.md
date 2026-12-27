@@ -93,7 +93,7 @@ agentdrome --json invoke session_migration.socket --app codex --input '{"session
 ## 验证
 
 ```sh
-cargo build --locked --workspace
+python3 -B scripts/distribution.py build
 cargo test --locked -p agentdrome-session-migration
 python3 -B tests/framework/session_migration.py --bin "$PWD/target/debug/agentdrome" -v
 ```

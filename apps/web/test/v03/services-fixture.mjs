@@ -6,11 +6,13 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { copyPlugins, distribution } from './distribution-fixture.mjs'
+import { observeBusiness, watchProgram } from './services-observation-fixture.mjs'
 import { operation } from './operations-fixture.mjs'
 import { button, createHost } from './identity-fixture.mjs'
 import { attachConsole, management, openPairing, peerAddress, peerCard, review, switchTarget } from './pairing-fixture.mjs'
@@ -131,74 +133,64 @@ function manager(host, env, peerListen, binary, web) {
   }
 }
 
-// Normal development builds use an instrumented analysis plugin. Signed
-// releases must use the exact plugins shipped with the selected binary.
-function instrument(sandbox) {
-  const programs = join(sandbox, 'plugins')
-  mkdirSync(programs, { mode: 0o700 })
-  const sentinel = join(sandbox, 'plugin-calls')
-  writeFileSync(sentinel, '', { mode: 0o600 })
-  for (const file of readdirSync(plugins)) {
-    if (!file.startsWith('agentdrome-') || file.endsWith('.d')) continue
-    const path = join(plugins, file)
-    if (file === 'agentdrome-analysis') {
-      writeFileSync(join(programs, file), `#!/usr/bin/python3
-import os, sys
-with open(${JSON.stringify(sentinel)}, 'a') as log:
-    log.write('load\\n')
-os.execv(${JSON.stringify(path)}, sys.argv)
-`, { mode: 0o700 })
-    } else {
-      symlinkSync(path, join(programs, file))
-    }
-  }
-  return {
-    programs,
-    launches: () => readFileSync(sentinel, 'utf8').trim().split('\n').filter(Boolean).length,
-  }
-}
-
 export async function consoleHost(context, {
-  name = 'Service node', role = 'node', supervised = true,
+  name = 'Service node', role = 'node', supervised = true, observePlugins = false,
   bin, web = defaultWeb, env: extraEnv = {}, args = [], prepare,
 } = {}) {
   const sandbox = mkdtempSync(join(tmpdir(), 'agentdrome-manager-'))
-  const adapters = join(sandbox, 'bin')
-  mkdirSync(adapters, { mode: 0o700 })
-  for (const tool of ['systemctl', 'loginctl']) writeFileSync(join(adapters, tool), adapter, { mode: 0o700 })
-  const probe = bin ? undefined : instrument(sandbox)
-  const env = {
-    LANG: 'C.UTF-8', ...(probe && { AGENTDROME_PLUGIN_DIR: probe.programs }),
-    ...extraEnv, PATH: [adapters, extraEnv.PATH].filter(Boolean).join(':'),
-  }
-  const binary = resolve(bin || defaultBinary)
-  const peerListen = role === 'hub' ? await peerAddress() : undefined
-  const host = await createHost({
-    role, name, peerListen, env, bin: binary, web, startImmediately: false,
-    args: supervised ? ['--supervise', ...args] : args,
-  })
-  const managerServer = manager(host, env, peerListen, binary, resolve(web))
-  let console
+  let host, managerServer, console, observer
   async function close() {
     try {
-      await managerServer.close()
+      await managerServer?.close()
       await console?.page.close()
     } finally {
-      await host.close()
-      rmSync(sandbox, { recursive: true, force: true })
+      try {
+        await host?.close()
+        await observer?.close()
+      } finally {
+        rmSync(sandbox, { recursive: true, force: true })
+      }
     }
   }
   try {
+    const adapters = join(sandbox, 'bin')
+    mkdirSync(adapters, { mode: 0o700 })
+    for (const tool of ['systemctl', 'loginctl']) writeFileSync(join(adapters, tool), adapter, { mode: 0o700 })
+    const binary = resolve(bin || defaultBinary)
+    const env = {
+      LANG: 'C.UTF-8', ...extraEnv, PATH: [adapters, extraEnv.PATH].filter(Boolean).join(':'),
+    }
+    // Signed releases always run from their own complete directory. For
+    // standalone W14 only the observed machine needs private plugin inodes.
+    if (!bin && observePlugins) {
+      const programs = join(sandbox, 'plugins')
+      mkdirSync(programs, { mode: 0o700 })
+      copyPlugins(distribution(binary).table, plugins, programs)
+      env.AGENTDROME_PLUGIN_DIR = programs
+      observer = await watchProgram(join(programs, 'agentdrome-analysis'))
+    } else if (!bin && plugins !== dirname(binary)) {
+      env.AGENTDROME_PLUGIN_DIR = plugins
+    }
+    const peerListen = role === 'hub' ? await peerAddress() : undefined
+    host = await createHost({
+      role, name, peerListen, env, bin: binary, web, startImmediately: false,
+      args: supervised ? ['--supervise', ...args] : args,
+    })
+    managerServer = manager(host, env, peerListen, binary, resolve(web))
     const mock = await managerServer.start()
     await prepare?.(host, env)
     await host.start()
     console = await attachConsole(context, { host, name, peerListen })
-    if (probe) assert(probe.launches() >= 1, 'Plugin discovery sentinel not detected')
-    return { ...console, mock, launches: probe?.launches, binary, web: resolve(web), close }
+    return { ...console, mock, observer, binary, web: resolve(web), close }
   } catch (failure) {
     await close()
     throw failure
   }
+}
+
+export async function verifyPlugins(page, machine, maintenance = false) {
+  await observeBusiness(page, machine, maintenance)
+  await open(page)
 }
 
 export const latest = target => {

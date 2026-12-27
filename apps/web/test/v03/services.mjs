@@ -1,6 +1,6 @@
 // W14. Two real isolated Linux supervisors and an unmanaged ordinary service.
 // Browser-only administration. Cross-check the parent journal, process tree,
-// target audit and a synthetic plugin's invocation count independently.
+// target audit, browser reports and access to an unmodified private plugin.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { chromium } from 'playwright'
@@ -8,7 +8,7 @@ import { button, loginAdmin } from './identity-fixture.mjs'
 import {
   closeManagement, management, openPairing, pairConsoles, peerCard, switchTarget,
 } from './pairing-fixture.mjs'
-import { action, alive, consoleHost, latest, open, processes, reconnect, until } from './services-fixture.mjs'
+import { action, alive, consoleHost, latest, open, processes, reconnect, until, verifyPlugins } from './services-fixture.mjs'
 
 const step = label => console.log('W14 · ' + label)
 async function control(hub, node) {
@@ -17,7 +17,7 @@ async function control(hub, node) {
   await switchTarget(hub.page, node.name)
   const page = hub.page
   let running = await processes(page)
-  const initial = node.launches()
+  await verifyPlugins(page, node)
   step('Withdraw an approval, stop the business process and keep the parent alive')
   await action(page, node, '停止业务', { cancel: true })
   assert(!latest(node))
@@ -28,7 +28,7 @@ async function control(hub, node) {
   let dialog = await reconnect(hub, node)
   const recovery = await processes(page, true)
   assert.equal(recovery.manager, running.manager)
-  assert.equal(node.launches(), initial, 'Stopping must not run a plugin in the maintenance console')
+  await verifyPlugins(page, node, true)
   await dialog.getByText('操作 ID · ' + stop).waitFor()
   assert.equal(await button(dialog, '采集计划').count(), 0)
   assert.equal(await button(dialog, '插件与套件').count(), 0)
@@ -39,7 +39,7 @@ async function control(hub, node) {
   await reconnect(hub, node)
   running = await processes(page)
   assert.equal(running.manager, recovery.manager)
-  assert(node.launches() > initial)
+  await verifyPlugins(page, node)
 
   step('Restart and distinguish the new business PID from both existing processes')
   await action(page, node, '重启业务')
@@ -106,7 +106,7 @@ try {
   step('Deploy independent management for the hub and the target')
   const hub = await consoleHost(context, { role: 'hub', name: 'Service hub' })
   hosts.push(hub)
-  const node = await consoleHost(context, { name: 'Service target' })
+  const node = await consoleHost(context, { name: 'Service target', observePlugins: true })
   hosts.push(node)
   await control(hub, node)
   for (const machine of hosts) assert.deepEqual(machine.mock.errors, [])

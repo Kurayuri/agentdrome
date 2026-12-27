@@ -17,7 +17,7 @@
 Linux x86_64，离线编译全套 v1 插件，使用临时 HOME、Chromium 虚拟认证器、合成 Codex 会话及本地 AGY 模拟客户端。预先准备工作区依赖和 Playwright Chromium。
 
 ```sh
-cargo build --locked --offline --workspace
+python3 -B scripts/distribution.py build --offline
 cargo test --locked --offline -p agentdrome management::
 cargo clippy --locked --offline -p agentdrome --all-targets --no-deps -- -D warnings
 npm --prefix apps/web run build

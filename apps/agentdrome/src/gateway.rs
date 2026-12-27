@@ -3,9 +3,31 @@
 mod observation;
 use crate::host::App;
 use agentdrome_contracts::{Effect, Fault, Invoke, Outcome, Visibility};
+use agentdrome_core::PluginSource;
 use agentdrome_transport::Events;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+
+/// Match the v1 route against the host's selection. The stored adapter pin
+/// describes approved bytes, never the provenance of the selected plugin.
+pub(crate) fn matches_adapter(route: &Value, id: &str, source: PluginSource) -> bool {
+    let approved = &route["adapter"];
+    if approved["id"] != id {
+        return false;
+    }
+    match source {
+        PluginSource::Distribution => id == "gateway" && approved["digest"].is_null(),
+        PluginSource::Installed => {
+            id != "gateway"
+                && approved["digest"].as_str().is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+                && route
+                    .get("filters")
+                    .is_none_or(|pins| pins.as_array().is_some_and(Vec::is_empty))
+        }
+    }
+}
 
 /// A cancelled transport stream aborts the dispatch future and kills the
 /// plugin. Keep one provisional record in memory, never a second ledger row.
@@ -62,17 +84,20 @@ impl App {
         local: Option<&Value>,
     ) -> Outcome<Value> {
         let (tx, mut rx) = mpsc::channel::<Value>(8);
+        let mut local_source = None;
         // A gateway can emit a final observation and then report a transport
         // error. Drain those frames before propagating its error.
         let call = async {
             Ok(self
                 .core
-                .stream_checked(req, peer, tx, |cap, plugin, digest| {
+                .stream_checked(req, peer, tx, |cap, plugin, digest, source| {
                     if let Some(route) = local {
                         let approved = &route["adapter"];
                         if cap.visibility != Visibility::Private
                             || cap.effect != Effect::Write
-                            || approved["id"] != plugin.manifest.id
+                            || !matches_adapter(route, &plugin.manifest.id, source)
+                            || (source != PluginSource::Distribution
+                                && req.input["allow_retry"] == true)
                             || approved["version"] != plugin.manifest.version
                             || approved["digest"] != json!(digest)
                             || !["model-content", "network"]
@@ -84,6 +109,7 @@ impl App {
                         {
                             return Err(Fault::new("forbidden", "代理实现或授权已改变"));
                         }
+                        local_source = Some(source);
                     }
                     Ok(())
                 })
@@ -141,11 +167,11 @@ impl App {
         };
         let (result, (published_sse, measured, possibly_billed)) = tokio::try_join!(call, pump)?;
         let result = result?;
-        if let Some(route) = local.filter(|_| published_sse.is_none()) {
+        let bundled = local_source == Some(PluginSource::Distribution);
+        if local.is_some() && published_sse.is_none() {
             // The private retry signal is never forwarded to a peer and can
             // only precede the first response header from the bundled adapter.
-            if route["adapter"]["id"] == "gateway"
-                && route["adapter"]["digest"].is_null()
+            if bundled
                 && req.input["allow_retry"] == true
                 && !possibly_billed
                 && result.get("filter_failure").is_none()
@@ -163,8 +189,7 @@ impl App {
         if let (Some(route), Some(stage)) = (local, result.get("filter_failure")) {
             // Raw processor errors never leave the adapter. The only
             // admissible diagnostic is an already approved stage name.
-            if route["adapter"]["id"] != "gateway"
-                || !route["adapter"]["digest"].is_null()
+            if !bundled
                 || !matches!(stage.as_str(), Some("request" | "privacy" | "event"))
                 || !route["filters"]
                     .as_array()
@@ -181,5 +206,35 @@ impl App {
             summary["outcome"] = json!(outcome);
         }
         Ok(summary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_v1_pin_is_not_a_source_of_authority() {
+        use PluginSource::{Distribution, Installed};
+        let mut route = json!({"adapter":{"id":"gateway","version":"1","digest":null}});
+        assert!(matches_adapter(&route, "gateway", Distribution));
+        assert!(!matches_adapter(&route, "gateway", Installed));
+        route["adapter"]["builtin"] = json!(true);
+        route["adapter"]["source"] = json!("distribution");
+        assert!(!matches_adapter(&route, "gateway", Installed));
+        assert!(!matches_adapter(&route, "alternate", Distribution));
+        route["adapter"]["digest"] = json!("a".repeat(64));
+        assert!(!matches_adapter(&route, "gateway", Installed));
+        assert!(!matches_adapter(&route, "gateway", Distribution));
+        route["adapter"]["id"] = json!("alternate");
+        assert!(matches_adapter(&route, "alternate", Installed));
+        assert!(!matches_adapter(&route, "alternate", Distribution));
+        route["filters"] = json!([{"stage":"privacy"}]);
+        assert!(!matches_adapter(&route, "alternate", Installed));
+        route["filters"] = json!([]);
+        for invalid in [Value::Null, json!(""), json!(false), json!("z".repeat(64))] {
+            route["adapter"]["digest"] = invalid;
+            assert!(!matches_adapter(&route, "alternate", Installed));
+        }
     }
 }

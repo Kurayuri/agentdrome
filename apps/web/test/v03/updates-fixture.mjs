@@ -1,15 +1,15 @@
 // Genuine disposable distributions signed by an ephemeral test publisher.
 // Release files, backup keys, account homes and OS adapters are all isolated.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
-  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assets, buildCandidate, plugins, readVersion, root, source } from './updates-build.mjs'
+import { assets, buildCandidate, plugins, readVersion, source } from './updates-build.mjs'
+import { copyPlugins, copyProgram, digest, distribution } from './distribution-fixture.mjs'
 import { button, loginAdmin } from './identity-fixture.mjs'
 import { management, review } from './pairing-fixture.mjs'
 
@@ -18,11 +18,6 @@ function newer(version) {
   const parts = version.split('.').map(Number)
   parts[2]++
   return parts.join('.')
-}
-
-function deploy(executable, output) {
-  execFileSync('strip', ['--strip-debug', '-o', output, executable])
-  chmodSync(output, 0o700)
 }
 
 function listing(folder, relative = '') {
@@ -34,7 +29,7 @@ function listing(folder, relative = '') {
     else {
       assert(entry.isFile())
       if (relative) chmodSync(join(folder, name), 0o600)
-      rows.push(sha(readFileSync(join(folder, name))) + '  ' + name + '\n')
+      rows.push(digest(join(folder, name)) + '  ' + name + '\n')
     }
   }
   return rows.sort()
@@ -43,15 +38,13 @@ function listing(folder, relative = '') {
 export async function buildReleases({ faults = false } = {}) {
   const base = readVersion(source)
   const next = newer(base)
-  const nextBin = buildCandidate(next)
+  const inventory = distribution(source)
+  assert(inventory.table.plugins.length >= 29, 'W15 requires the complete Linux distribution')
+  const nextBin = buildCandidate(next, inventory)
   assert.equal(readVersion(nextBin), next)
   const folder = mkdtempSync(join(tmpdir(), 'agentdrome-releases-'))
   const close = () => rmSync(folder, { recursive: true, force: true })
   try {
-    const bundled = readFileSync(join(root, 'apps/agentdrome/src/distribution.rs'), 'utf8')
-      .split('const BUNDLED:')[1].split('];')[0]
-    const names = [...bundled.matchAll(/^\s*"([a-z0-9-]+)",/gm)].map(([_, name]) => 'agentdrome-' + name)
-    assert(names.length >= 29)
     const builds = []
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const anchor = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')
@@ -59,15 +52,15 @@ export async function buildReleases({ faults = false } = {}) {
       const directory = join(folder, id)
       if (id === 'base') {
         mkdirSync(directory, { mode: 0o700 })
-        for (const name of names) deploy(join(plugins, name), join(directory, name))
+        copyPlugins(inventory.table, plugins, directory)
         cpSync(assets, join(directory, 'web'), { recursive: true })
         // The developer's umask may be group-writable. Pack immutable inputs.
       } else {
-        cpSync(join(folder, 'base'), directory, { recursive: true })
+        cpSync(join(folder, 'base'), directory, { recursive: true, mode: constants.COPYFILE_FICLONE })
         chmodSync(directory, 0o700)
         rmSync(join(directory, 'SHA256SUMS'))
       }
-      deploy(bin, join(directory, 'agentdrome'))
+      copyProgram(bin, join(directory, 'agentdrome'))
       writeFileSync(join(directory, 'fixture-release'), id + '\n', { mode: 0o600 })
       const sums = listing(directory).join('')
       writeFileSync(join(directory, 'SHA256SUMS'), sums, { mode: 0o600 })

@@ -13,16 +13,17 @@ mod storage;
 mod transfer;
 pub use transfer::{Transfer, TransferChecks};
 
+pub use agentdrome_contracts::PluginSource;
 use agentdrome_contracts::*;
 use execute::Executor;
 pub use execute::Stream;
 pub use policy::Grants;
-pub use registry::{CatalogEntry, Member, Suite, WebCandidate, WebChange, check_manifest};
+pub use registry::{Bundled, CatalogEntry, Member, Suite, WebCandidate, WebChange, check_manifest};
 use registry::{Registry, bad};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex as SyncMutex},
     time::{Duration, Instant},
 };
@@ -82,7 +83,7 @@ impl Core {
     pub async fn open(
         store: Store,
         node: Node,
-        bundled: Vec<(String, PathBuf)>,
+        bundled: Vec<Bundled>,
         grants: Grants,
     ) -> anyhow::Result<Arc<Self>> {
         let registry = Registry::load(&store, bundled, &grants).await?;
@@ -174,7 +175,7 @@ impl Core {
         let registry = self.registry.read().await;
         let p = registry.select(req)?;
         if registry.generation != generation
-            || !p.info.builtin
+            || !p.is_distribution()
             || p.id() != id
             || p.capability(&req.capability)?.effect != Effect::Read
         {
@@ -203,7 +204,7 @@ impl Core {
         for (req, id, effect) in requirements {
             let selected = registry.select(req)?;
             if selected.id() != *id
-                || !selected.info.builtin
+                || !selected.is_distribution()
                 || selected.capability(&req.capability)?.effect != *effect
             {
                 return Err(Fault::new(
@@ -382,7 +383,7 @@ impl Core {
             } = from
                 && (generation != registry.generation
                     || Instant::now() >= until
-                    || !p.info.builtin
+                    || !p.is_distribution()
                     || cap.visibility != Visibility::Local
                     || req.expected_plugin.as_deref() != Some(p.id()))
             {
@@ -598,7 +599,7 @@ impl Core {
         let shared = self.mutation.read().await;
         let mut registry = self.registry.read().await;
         let concurrent = registry.select(req).is_ok_and(|plugin| {
-            plugin.info.builtin
+            plugin.is_distribution()
                 && plugin.id() == trusted
                 && plugin
                     .capability(&req.capability)
@@ -629,6 +630,15 @@ impl Core {
         let call = self.prepare(req, &self.node.id, phase, None);
         self.executor(&registry).call(plugin, &call, None).await
     }
+    /// Resolve actual host authority, never an adapter-reported identity.
+    /// Admission must check the selection again at dispatch.
+    pub async fn verified_source(&self, req: &Invoke) -> Outcome<(String, PluginSource)> {
+        let registry = self.registry.read().await;
+        let p = registry.select(req)?;
+        registry.verify_executable(p)?;
+        Ok((p.id().to_owned(), p.source))
+    }
+
     /// For trusted in-process adapters only. Do not expose this as a generic
     /// endpoint. Each ingress must have an explicit list of allowed operations.
     pub async fn service(
@@ -647,7 +657,7 @@ impl Core {
         req: &Invoke,
         source: &str,
         stream: Stream,
-        admit: impl FnOnce(&Capability, &PluginInfo, Option<&str>) -> Outcome<()> + Send,
+        admit: impl FnOnce(&Capability, &PluginInfo, Option<&str>, PluginSource) -> Outcome<()> + Send,
     ) -> Outcome<Value> {
         let snapshot = self.registry.read().await.clone();
         let p = snapshot.select(req)?;
@@ -655,6 +665,7 @@ impl Core {
             p.capability(&req.capability)?,
             &p.info,
             snapshot.installed_digest(p.id()),
+            p.source,
         )?;
         let call = self.prepare(req, source, Phase::Apply, None);
         self.executor(&snapshot).call(p, &call, Some(stream)).await
@@ -694,7 +705,7 @@ impl Core {
         // A stream pins its plugin for its lifetime but is not a state writer.
         if let Some(stream) = stream {
             return self
-                .stream_checked(req, source, stream, |cap, _, _| admit(cap))
+                .stream_checked(req, source, stream, |cap, _, _, _| admit(cap))
                 .await;
         }
         let writes = self

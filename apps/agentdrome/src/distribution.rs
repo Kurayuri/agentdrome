@@ -2,51 +2,16 @@
 //! capability families that share state. The kernel has no product names.
 mod state;
 mod suites;
-use agentdrome_core::Grants;
+use agentdrome_core::{Bundled, Grants};
+mod programs;
 use anyhow::{Context, Result};
 pub use state::replace;
 #[cfg(target_os = "linux")]
 pub(crate) use state::{FAMILIES, Family, account_checks, replace_checked};
 use std::path::PathBuf;
 
-const BUNDLED: &[&str] = &[
-    "accounts",
-    "account-manual",
-    "providers",
-    "presets",
-    "models",
-    "routing-fixed",
-    "simulation",
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    "codex",
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    "antigravity",
-    "pricing",
-    "litellm",
-    "usage",
-    "quota",
-    "balance",
-    "callers",
-    "kicker",
-    "lmfpd",
-    #[cfg(target_os = "linux")]
-    "reader",
-    #[cfg(target_os = "linux")]
-    "session-migration",
-    #[cfg(target_os = "linux")]
-    "mcp",
-    #[cfg(target_os = "linux")]
-    "resources",
-    #[cfg(target_os = "linux")]
-    "projects",
-    "telemetry",
-    "analysis",
-    "display",
-    "sync",
-    "gateway",
-    "proxy",
-    "importer",
-];
+include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
+
 pub const LEDGER: &[&str] = &[
     "telemetry.ingest",
     "telemetry.summary",
@@ -69,7 +34,7 @@ pub const LEDGER_OPTIONAL: &[&str] = &[
     "telemetry.maintain",
 ];
 
-pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
+pub fn plugins() -> Result<Vec<Bundled>> {
     let dir = if let Some(dir) = std::env::var_os("AGENTDROME_PLUGIN_DIR") {
         PathBuf::from(dir).canonicalize()?
     } else {
@@ -78,16 +43,9 @@ pub fn plugins() -> Result<Vec<(String, PathBuf)>> {
             .context("cannot find binary directory")?
             .to_owned()
     };
-    Ok(BUNDLED
-        .iter()
-        .map(|id| {
-            (
-                id.to_string(),
-                dir.join(format!("agentdrome-{id}{}", std::env::consts::EXE_SUFFIX)),
-            )
-        })
-        .collect())
+    programs::load(&dir)
 }
+
 pub const PROVIDERS: &[&str] = &[
     "provider.list",
     "provider.get",

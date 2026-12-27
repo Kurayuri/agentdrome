@@ -27,6 +27,32 @@ struct Adapter {
     digest: Option<String>,
 }
 
+impl Adapter {
+    /// Validate the existing v1 pin format. Only the host knows a plugin's
+    /// verified source and can admit a stream or authorize a retry.
+    fn from_resolution(selected: &Value, bundled_id: &str) -> Result<Self> {
+        let id = string(selected, "id")?;
+        let digest = match selected.get("digest") {
+            None | Some(Value::Null) if id == bundled_id => None,
+            // Preserve an explicit external pin even if the name overlaps
+            // a bundled program. Name conflicts are isolated by the host.
+            Some(Value::String(hash))
+                if selected["bound"] == true
+                    && hash.len() == 64
+                    && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                Some(hash.clone())
+            }
+            _ => anyhow::bail!("实现未明确绑定或摘要不符合已登记的格式"),
+        };
+        Ok(Self {
+            id,
+            version: string(selected, "version")?,
+            digest,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Route {
@@ -119,10 +145,6 @@ fn plan(ctx: &mut impl Host, app: &str, id: &str, generation: Uuid) -> Result<Ro
         .resolutions()
         .and_then(|v| v.get(format!("gateway.local.{protocol}")))
         .context("未启用对应的代理协议实现")?;
-    ensure!(
-        selected["bound"] == true || selected["id"] == "gateway",
-        "请先明确绑定本机代理协议实现"
-    );
     let authorized = |field: &str, required: &[&str]| {
         selected[field].as_array().is_some_and(|values| {
             required
@@ -135,15 +157,7 @@ fn plan(ctx: &mut impl Host, app: &str, id: &str, generation: Uuid) -> Result<Ro
             && authorized("grants", &["provider.resolve", "proxy.resolve"]),
         "代理实现缺少转发权限或必要的服务授权"
     );
-    let adapter = Adapter {
-        id: string(selected, "id")?,
-        version: string(selected, "version")?,
-        digest: selected["digest"].as_str().map(str::to_owned),
-    };
-    ensure!(
-        adapter.id == "gateway" || adapter.digest.is_some(),
-        "未核实的协议实现"
-    );
+    let adapter = Adapter::from_resolution(selected, "gateway")?;
     Ok(Route {
         app: app.into(),
         provider_id: id.into(),

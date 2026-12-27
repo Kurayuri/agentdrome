@@ -214,10 +214,29 @@ impl Manifest {
     }
 }
 
+/// Host-issued projections for diagnostics. A remote snapshot (including its
+/// legacy builtin bit) never grants authority to a local implementation.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSource {
+    Distribution,
+    Installed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionKind {
+    ProcessV1,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub manifest: Manifest,
     pub builtin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PluginSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionKind>,
     pub enabled: bool,
     pub status: String,
     #[serde(default)]

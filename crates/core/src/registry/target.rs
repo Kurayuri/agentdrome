@@ -24,7 +24,7 @@ impl Registry {
         let source = self.plugin(op.from)?;
         let destination = self.plugin(op.to)?;
         let native = self.plugin(initial)?;
-        if !native.info.builtin || native.info.status == "failed" {
+        if !native.is_distribution() || native.info.status == "failed" {
             return Err(bad(
                 "Restore the original protected target before migrating",
             ));

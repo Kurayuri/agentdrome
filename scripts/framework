@@ -2,11 +2,10 @@
 """Build, verify and assemble the Agentdrome distribution. Python 3.10+, stdlib only."""
 import argparse
 import gzip
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -16,6 +15,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/web"
 PY = [sys.executable, "-B"]
+DISTRIBUTION = runpy.run_path(str(ROOT / "scripts/distribution.py"))
+digest = DISTRIBUTION["digest"]
 DEPENDENCIES = {
     "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
     "plugin-sdk": {"contracts"}, "core": {"contracts"}, "transport": {"contracts"},
@@ -38,7 +39,7 @@ def capture(*args):
 
 
 def metadata():
-    return json.loads(capture("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
+    return DISTRIBUTION["metadata"](os.environ)
 
 
 def architecture(project):
@@ -74,20 +75,15 @@ def portable():
     run(*PY, "scripts/check-platforms", "graph")
 
 
-def build_rust(release=False):
-    args = []
-    if release:
-        # Avoid distributing absolute source/cache paths in panic locations.
-        cargo_home = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo")).resolve()
-        remap = [f"--remap-path-prefix={cargo_home}=/cargo",
-                 f"--remap-path-prefix={ROOT}=/agentdrome"]
-        args = ["--release", "--config", "build.rustflags=" + json.dumps(remap, ensure_ascii=False)]
-    run("cargo", "build", "--locked", "--workspace", *args)
+def build_rust(project, release=False):
+    flags = DISTRIBUTION["release_flags"]() if release else ()
+    return DISTRIBUTION["build"](project, flags)
 
 
-def build(release=False):
-    build_rust(release)
+def build(project, release=False):
+    programs = build_rust(project, release)
     web_build()
+    return programs
 
 
 def integration(binary, web, browser, examples=ROOT / "examples"):
@@ -96,6 +92,9 @@ def integration(binary, web, browser, examples=ROOT / "examples"):
     for test in sorted((ROOT / "tests/framework").glob("*.py")):
         if test.name != "support.py":
             run(*PY, test, "--bin", binary, "-v", AGENTDROME_TEST_EXAMPLES=str(examples))
+    for name in ("process_v1.py", "source.py"):
+        run(*PY, ROOT / "tests/framework/v03" / name, "--bin", binary, "-v",
+            AGENTDROME_TEST_EXAMPLES=str(examples))
     run(*PY, "plugins/sync/tests/isolated.py", "-v", AGENTDROME_PLUGIN_DIR=str(binary.parent))
     run(*PY, examples / "alternate-telemetry/test_roundtrip.py", "-v",
         TELEMETRY_BIN=str(binary.with_name("agentdrome-telemetry")))
@@ -107,20 +106,13 @@ def integration(binary, web, browser, examples=ROOT / "examples"):
 
 
 def test(project, browser):
+    run(*PY, ROOT / "tests/ci/test_distribution.py", "-v")
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
     run("cargo", "test", "--locked", "--workspace", "--no-fail-fast")
-    build()
+    programs = build(project)
     run(NPM, "test", cwd=WEB)
-    integration(Path(project["target_directory"]) / "debug/agentdrome", WEB / "dist", browser)
-
-
-def digest(file):
-    h = hashlib.sha256()
-    with file.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
+    integration(programs["agentdrome"], WEB / "dist", browser)
 
 
 def bundle_guides(folder, *, source_tree=False):
@@ -218,6 +210,7 @@ def source(project):
         bundle_guides(folder, source_tree=True)
         files = [ROOT / f for f in (
             "Cargo.lock", "Cargo.toml", "scripts/framework", "scripts/check-native-example",
+            "scripts/distribution.py", "apps/agentdrome/build.rs", "apps/agentdrome/bundled.txt",
             "scripts/check-platforms", "plugins/pricing/data/seed.json",
             ".github/workflows/native.yml", "scripts/native_package.py", "scripts/macos-service",
             "scripts/windows-service.ps1", "tests/windows-service.ps1",
@@ -260,15 +253,15 @@ def source(project):
         finish(tar, output)
 
 
-def bundle_programs(packages, target, folder):
+def bundle_programs(packages, programs, folder):
     for package in packages:
         path = Path(package["manifest_path"]).relative_to(ROOT)
         # Keep sample executables outside the directory of bundled plugins.
         destination = folder / "examples" / path.parts[1] if path.parts[0] == "examples" else folder
         for tool in package["targets"]:
-            if "bin" in tool["kind"]:
+            if "bin" in tool["kind"] and not tool.get("required-features"):
                 destination.mkdir(exist_ok=True, parents=True)
-                shutil.copy2(target / tool["name"], destination)
+                shutil.copy2(programs[tool["name"]], destination)
 
 
 def package(project, browser):
@@ -276,18 +269,17 @@ def package(project, browser):
         raise SystemExit("The first binary bundle targets Linux")
     if not hasattr(tarfile, "data_filter"):
         raise SystemExit("Packaging needs Python with tarfile.data_filter (e.g. Python 3.12+)")
-    build(True)
+    programs = build(project, release=True)
     packages = project["packages"]
     host = next(line.split()[-1] for line in capture("rustc", "-vV").splitlines() if line.startswith("host:"))
     name = f"agentdrome-{version(project)}-{host}"
-    target = Path(project["target_directory"]) / "release"
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         tmp = Path(temporary)
         folder = tmp / name
         folder.mkdir()
-        bundle_programs(packages, target, folder)
+        bundle_programs(packages, programs, folder)
         shutil.copytree(WEB / "dist", folder / "web")
         bundle_guides(folder)
         sums = "".join(f"{digest(f)}  {f.relative_to(folder)}\n"
@@ -317,7 +309,7 @@ def main():
     project = metadata()
     architecture(project)
     if args.action == "build":
-        build()
+        build(project)
     elif args.action == "test":
         test(project, args.browser)
     elif args.action == "package":

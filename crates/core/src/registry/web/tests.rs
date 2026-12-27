@@ -58,9 +58,14 @@ async fn core_with_grants(home: &Path, grants: Grants) -> std::sync::Arc<Core> {
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    Core::open(store, node, vec![("owner".into(), executable)], grants)
-        .await
-        .unwrap()
+    Core::open(
+        store,
+        node,
+        vec![crate::Bundled::fixture(executable, owner)],
+        grants,
+    )
+    .await
+    .unwrap()
 }
 
 fn binding(app: &str, instance: &str) -> Binding {

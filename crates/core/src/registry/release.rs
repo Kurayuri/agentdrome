@@ -158,7 +158,7 @@ impl Registry {
         if let Some(conflict) = self.name_conflict(&m.id) {
             reasons.push(conflict);
         }
-        if current.is_none_or(|p| p.info.builtin) || previous.is_none() {
+        if current.is_none_or(|p| p.is_distribution()) || previous.is_none() {
             reasons.push("external_installation_required");
         }
         if m.capabilities.iter().any(|c| {
@@ -215,7 +215,7 @@ impl Registry {
                 "Resolve the plugin name conflict before replacing programs",
             ));
         }
-        if current.info.builtin {
+        if current.is_distribution() {
             return Err(bad("Upgrade bundled plugins with their distribution"));
         }
         let rollback = request.capability == "plugin.rollback";
@@ -315,7 +315,8 @@ impl Registry {
         let id = id.to_owned();
         let exe = installed(store.home(), &candidate.hash);
         self.persist(store, next)?;
-        self.plugins.insert(id, Plugin { info, exe });
+        self.plugins
+            .insert(id, Plugin::installed(info, exe, candidate.hash));
         Ok(())
     }
 }
