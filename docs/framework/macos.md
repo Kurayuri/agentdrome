@@ -35,7 +35,7 @@ cargo test --locked -p agentdrome-accounts --lib isolated_keychain_roundtrip -- 
 
 完整的 macOS 节点包附带 `scripts/macos-service`，依赖 Python 3.10 或更新版本。请在已登录的普通用户桌面会话使用。工具只管理当前 GUI 域中与所选节点目录对应的一个 [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)。它不操作系统级守护进程、其他用户、原生客户端或其他发布者的任务。宿主报告里的 `compiled.user_service` 仅说明 Rust 内置服务管理器的可用性。
 
-将已核验的完整发行包解压到用户主目录中独立且长期保留的位置。程序和数据目录不能互相嵌套。由可信渠道独立核对压缩包及 `SHA256SUMS` 自身的 SHA-256。后者可对照构建产物 `*.manifest.sha256`。以下例子将 `PACKAGE` 设为解压后的目录。数据目录必须已经用这个平台的完整节点包初始化。新建测试节点时请先确认目录从未使用。
+在解压前运行 `umask 077`，将已核验的完整发行包解压到用户主目录中独立且长期保留的位置。程序和数据目录不能互相嵌套。由可信渠道独立核对压缩包及 `SHA256SUMS` 自身的 SHA-256。后者可对照构建产物 `*.manifest.sha256`。以下例子将 `PACKAGE` 设为解压后的目录。数据目录必须已经用这个平台的完整节点包初始化。新建测试节点时请先确认目录从未使用。
 
 ```sh
 umask 077
