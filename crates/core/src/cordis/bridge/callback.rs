@@ -1,7 +1,7 @@
 //! A child can only call services authorized for a live parent, on the
 //! connection that issued that parent. No child-supplied context is forwarded.
 use super::{Bridge, busy, frame, protocol, unavailable};
-use crate::registry::Lease;
+use crate::{cordis::services::Access, registry::Lease};
 use agentdrome_contracts::{Fault, Outcome};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
@@ -71,7 +71,8 @@ struct Callback {
 
 pub(super) struct Lifetime {
     pub deadline: Instant,
-    pub lease: Option<Lease>,
+    lease: Option<Lease>,
+    access: Option<Access>,
     cancelled: AtomicBool,
     wake: Arc<Notify>,
 }
@@ -84,16 +85,33 @@ impl Lifetime {
         if Instant::now() >= self.deadline {
             return Err(super::deadline());
         }
-        if let Some(lease) = &self.lease {
-            lease.check()?;
+        self.authorized()
+    }
+
+    pub fn authorized(&self) -> Outcome<()> {
+        self.publish(|| ())
+    }
+
+    pub fn publish<T>(&self, send: impl FnOnce() -> T) -> Outcome<T> {
+        let deliver = || match &self.lease {
+            Some(lease) => lease.publish(send),
+            None => Ok(send()),
+        };
+        match &self.access {
+            Some(access) => access.publish(deliver)?,
+            None => deliver(),
         }
-        Ok(())
     }
 
     async fn revoked(&self) {
-        match &self.lease {
-            Some(lease) => lease.revoked().await,
-            None => pending().await,
+        match (&self.lease, &self.access) {
+            (Some(lease), Some(access)) => tokio::select! {
+                _ = lease.revoked() => {},
+                _ = access.revoked() => {},
+            },
+            (Some(lease), None) => lease.revoked().await,
+            (None, Some(access)) => access.revoked().await,
+            (None, None) => pending().await,
         }
     }
 }
@@ -147,6 +165,9 @@ impl Parent {
         if !self.services.contains(&request.capability) {
             return Err(Fault::new("forbidden", "Undeclared Cordis service"));
         }
+        if let Some(access) = &self.life.access {
+            access.claim(&request.capability)?;
+        }
         if self.active >= PER_CALL {
             return Err(busy());
         }
@@ -180,6 +201,7 @@ impl Bridge {
         &self,
         ctx: super::super::CordisCall<'_>,
         mut params: Value,
+        access: Option<Access>,
         mut callback: F,
     ) -> Outcome<Value>
     where
@@ -188,9 +210,13 @@ impl Bridge {
     {
         let (reply, mut terminal) = oneshot::channel();
         let (callbacks, mut events) = mpsc::channel(PER_CALL);
+        if let Some(access) = &access {
+            params["revision"] = json!(access.revision.to_string());
+        }
         let life = Arc::new(Lifetime {
             deadline: ctx.deadline,
             lease: ctx.lease,
+            access,
             cancelled: AtomicBool::new(false),
             wake: self.wake.clone(),
         });

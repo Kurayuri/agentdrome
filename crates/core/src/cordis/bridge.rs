@@ -27,8 +27,21 @@ pub(super) fn protocol() -> Fault {
     Fault::new("cordis_protocol", "Invalid Cordis bridge frame")
 }
 
-fn busy() -> Fault {
+pub(super) fn busy() -> Fault {
     Fault::new("cordis_busy", "Cordis request queue full")
+}
+
+// Include the complete envelope, LF and the widest negotiated request ID.
+// Measure the declaration itself before expanding it to a JSON tree.
+pub(super) fn lifecycle_size(value: &impl serde::Serialize) -> Outcome<()> {
+    if frame::measure(value)? as usize > LIFECYCLE_BYTES {
+        return Err(frame::too_large());
+    }
+    Ok(())
+}
+
+pub(super) fn receipt_size(value: &Value) -> Outcome<()> {
+    lifecycle_size(&serde_json::json!({"jsonrpc":"2.0","id":frame::MAX_ID,"result":value}))
 }
 
 struct Request {
@@ -118,6 +131,10 @@ impl Bridge {
         self.stop.send_replace(Stop::Abort);
     }
 
+    pub fn running(&self) -> bool {
+        *self.stop.borrow() == Stop::Running && !self.requests.is_closed()
+    }
+
     pub async fn close(&self) -> Outcome<()> {
         self.stop.send_if_modified(|state| {
             if *state != Stop::Running {
@@ -176,16 +193,49 @@ impl Bridge {
         params: Value,
         budget: Duration,
     ) -> Outcome<Value> {
+        self.change(method, params, budget, None, || Ok(())).await
+    }
+
+    pub async fn change(
+        &self,
+        method: &'static str,
+        params: Value,
+        budget: Duration,
+        expected: Option<&Value>,
+        begin: impl FnOnce() -> Outcome<()>,
+    ) -> Outcome<Value> {
+        lifecycle_size(&serde_json::json!({
+            "jsonrpc":"2.0","id":frame::MAX_ID,"method":method,"params":params
+        }))?;
+        if let Some(expected) = expected {
+            receipt_size(expected)?;
+        }
         // The extra request slot belongs to a single lifecycle change. Wait
         // before arming its timeout and abort guard. Ordinary calls, callbacks
         // and cancellations never need this lock, including during drain.
         let _admission = self.lifecycle.lock().await;
+        begin()?;
+        if expected.is_some() {
+            // A partial callback write disables the ordinary request queue.
+            // Recheck withdrawals even if its parent future is not polled.
+            self.wake.notify_one();
+        }
+        let mut change = Change(Some(self));
         let (reply, rx) = oneshot::channel();
         self.submit(method, params, reply, None)?;
-        let mut change = Change(Some(self));
-        let reply = timeout(budget, rx).await.map_err(|_| deadline())?;
+        let reply = timeout(budget, rx)
+            .await
+            .map_err(|_| deadline())?
+            .map_err(|_| unavailable())?;
+        // A withdrawal is irreversible. Without the exact receipt the host
+        // and child may disagree about which service owns a name.
+        if let Some(expected) = expected
+            && reply.as_ref().ok() != Some(expected)
+        {
+            return Err(reply.err().unwrap_or_else(protocol));
+        }
         change.0 = None;
-        reply.map_err(|_| unavailable())?
+        reply
     }
 }
 

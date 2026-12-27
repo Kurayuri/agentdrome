@@ -30,8 +30,39 @@ Rust 通过子进程的私有管道交换 Bridge v1 帧，不监听额外端口�
 
 ```sh
 python3 -B tests/framework/v03/cordis_bridge.py --require-node -v
+python3 -B tests/framework/v03/cordis_injection.py --require-node -v
 cargo test --locked --offline -p agentdrome-core --lib cordis:: -- --include-ignored
 ```
+
+## 能力依赖和就绪回执
+
+Bridge v1 的 `hello` 继续协商 `call` 和 `cancel`。生命周期请求和回执每帧最多 64 KiB，含结尾换行。普通调用和反向调用的帧上限仍为 8 MiB。每个应用和实例有独立的 Cordis 根上下文。
+
+使用动态依赖时，宿主在 `mount` 的原字段 `app`、`instance`、`generation`、`entry`、`capabilities` 上一次性增加以下三项。省略全部三项的旧挂载保持原调用方式，不接受 `reconcile`。
+
+| 字段 | 宿主与运行时的约定 |
+| --- | --- |
+| `inject` | 每个挂载能力对应一个必需依赖数组，无依赖填空数组。键集合必须恰好覆盖 `capabilities`，数组内容和顺序须匹配插件 `ctx.ad.handle` 的声明。 |
+| `services` | 当前作用域已经授权且就绪的服务名数组，可含可选依赖。每个名称数组最多 256 项，同一数组内不重复。 |
+| `revision` | 这次挂载内的服务修订号。它与 `generation` 各自使用无前导零的十进制无符号 64 位整数字符串，可从 `"0"` 开始。 |
+
+例如，宿主可以挂载下面两项能力。此处只展示新增字段。
+
+```json
+{
+  "inject": { "brief.show": ["telemetry.summary"], "brief.help": [] },
+  "services": [],
+  "revision": "1"
+}
+```
+
+原挂载回执中的 `status`、`plugin`、`sha256`、`app`、`instance`、`generation` 和完整 `capabilities` 均保留，另回传 `revision` 和按 `capabilities` 顺序排列的 `ready` 子集。例中只有 `brief.help` 就绪。`status: "ready"` 表示本次解析完成，`ready` 可以为空。宿主须核对修订号和具体能力后再放行。
+
+更新服务时，宿主发送 `reconcile`，参数为 `app`、`instance`、原 `generation`、严格递增的 `revision` 和完整的新 `services`。回执包含 `status`、`plugin`、`app`、`instance`、`generation`、`revision`、`ready`。Cordis 用 `provide` 发布按次生成代理的服务，用 `inject` 启停各能力的子作用域。所有能力都必需的依赖由它们的共同父作用域接收。上例加入 `telemetry.summary` 后两项均就绪，撤回时只有简报停用，恢复后该作用域重新激活。模块的注册和其他能力保持有效。
+
+新挂载的 `invoke` 必须携带当前 `revision`，每次调用的 `services` 仍为服务名到版本号 `1` 的映射。它只能取本修订已授权服务的子集，并须包含当前能力全部必需依赖。拒绝过期修订时返回 `stale_generation`，依赖不符或能力等待时返回 `capability_mismatch`，同一作用域切换期间的新请求返回 `busy`。反向请求继续按父调用关联，插件不能指定目标或代际。
+
+撤回服务会取消必需该服务或已经调用过它的在途任务。其他任务可以继续，但它们持有的未用可选代理立即失效，即使同名服务恢复也不能复用旧代理。普通替换由宿主先排空旧调用。同名实现换绑时先以新修订撤下该服务，收到回执后再以更高修订发布。卸载仍按 `generation` 执行，关闭时等待在途任务和清理函数结束。
 
 ## 升级和回退
 

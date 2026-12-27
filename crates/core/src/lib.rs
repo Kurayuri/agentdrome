@@ -21,7 +21,7 @@ pub use agentdrome_contracts::PluginSource;
 use agentdrome_contracts::*;
 pub use builtin::Handler as BuiltinHandler;
 #[cfg(target_os = "linux")]
-pub use cordis::{CordisPlugin, CordisScope, CordisService, CordisSupervisor};
+pub use cordis::{CordisActivation, CordisPlugin, CordisScope, CordisService, CordisSupervisor};
 use execute::Executor;
 pub use execute::{Stream, StreamGuard};
 pub use lifecycle::events::{ServiceEvent, ServiceEvents};

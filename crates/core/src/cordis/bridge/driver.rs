@@ -26,6 +26,10 @@ fn receive(
                 return Err(protocol());
             }
             let call = calls.remove(&id).ok_or_else(protocol)?;
+            if call.parent.is_none() && bytes.len() > super::LIFECYCLE_BYTES {
+                let _ = call.reply.send(Err(protocol()));
+                return Err(protocol());
+            }
             if let Some(parent) = call.parent {
                 if let Err(error) = parent.life.check() {
                     result = Err(error);

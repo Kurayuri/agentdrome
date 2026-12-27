@@ -1,10 +1,11 @@
 //! Serialize lifecycle changes within a plugin, independently of other
 //! plugins. Calls share the process but hold only their own activation gate.
 mod invoke;
+mod reconcile;
 
 use super::{
-    CordisPlugin, CordisScope,
-    bridge::{Bridge, protocol},
+    Bindings, CordisPlugin, CordisScope,
+    bridge::{Bridge, protocol, receipt_size},
     deadline,
     runtime::Runtime,
     unavailable,
@@ -48,7 +49,7 @@ pub(super) fn check_capability(scope: &CordisScope, capability: &str) -> Outcome
     Ok(())
 }
 
-fn stale() -> Fault {
+pub(super) fn stale() -> Fault {
     Fault::new(
         "cordis_stale_generation",
         "Cordis activation is no longer current",
@@ -58,6 +59,7 @@ fn stale() -> Fault {
 struct Activation {
     plugin: CordisPlugin,
     scope: CordisScope,
+    bindings: Option<Bindings>,
     gate: RwLock<()>,
     draining: AtomicBool,
     bridge: Arc<Bridge>,
@@ -91,16 +93,20 @@ impl Worker {
         })
     }
 
-    async fn ready(&self, scope: &CordisScope) -> Outcome<()> {
+    async fn ready(&self, scope: &CordisScope, bindings: Option<&Bindings>) -> Outcome<()> {
         let mut mount = scope.address();
         mount["capabilities"] = json!(scope.capabilities);
         mount["entry"] = json!(self.bridge.entry);
-        let reply = self.bridge.request("mount", mount, START).await?;
         let mut expected = scope.address();
         expected["capabilities"] = json!(scope.capabilities);
         expected["status"] = json!("ready");
         expected["plugin"] = json!(self.plugin.id);
         expected["sha256"] = json!(self.plugin.sha256);
+        if let Some(bindings) = bindings {
+            bindings.describe(&mut mount, &mut expected);
+        }
+        receipt_size(&expected)?;
+        let reply = self.bridge.request("mount", mount, START).await?;
         if reply != expected {
             self.bridge.abort();
             return Err(protocol());
@@ -144,6 +150,7 @@ impl Slot {
         plugin: &CordisPlugin,
         scope: CordisScope,
         mode: &str,
+        bindings: Option<Bindings>,
     ) -> Outcome<CordisService> {
         let mut state = self.state.lock().await;
         if self.closed.load(Ordering::Acquire) {
@@ -156,7 +163,7 @@ impl Slot {
         if worker.plugin != *plugin || worker.active.contains_key(&scope.key()) {
             return Err(stale());
         }
-        if let Err(error) = worker.ready(&scope).await {
+        if let Err(error) = worker.ready(&scope, bindings.as_ref()).await {
             if worker.active.is_empty() || error.code == "cordis_cleanup_failed" {
                 let _ = worker.bridge.close().await;
                 *state = None;
@@ -166,6 +173,7 @@ impl Slot {
         let activation = Arc::new(Activation {
             plugin: plugin.clone(),
             scope,
+            bindings,
             gate: RwLock::new(()),
             draining: AtomicBool::new(false),
             bridge: worker.bridge.clone(),

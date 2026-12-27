@@ -3,6 +3,7 @@
 mod bridge;
 mod runtime;
 mod service;
+mod services;
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +12,8 @@ use runtime::Runtime;
 use serde_json::Value;
 pub use service::CordisService;
 use service::Slot;
+use services::Bindings;
+pub use services::CordisActivation;
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -153,7 +156,42 @@ impl CordisSupervisor {
     pub async fn mount(&self, plugin: &CordisPlugin, scope: CordisScope) -> Outcome<CordisService> {
         validate(plugin, &scope)?;
         self.slot(&plugin.id, false)?
-            .mount(&self.runtime, plugin, scope, "service")
+            .mount(&self.runtime, plugin, scope, "service", None)
+            .await
+    }
+
+    /// A dependency-aware scope advertises all handlers, including those
+    /// waiting for a service. Only the independently verified subset is ready.
+    pub async fn mount_with_services(
+        &self,
+        plugin: &CordisPlugin,
+        scope: CordisScope,
+        activation: CordisActivation,
+    ) -> Outcome<CordisService> {
+        self.mount_bound(plugin, scope, activation, false).await
+    }
+
+    pub(crate) async fn mount_cli_with_services(
+        &self,
+        plugin: &CordisPlugin,
+        scope: CordisScope,
+        activation: CordisActivation,
+    ) -> Outcome<CordisService> {
+        self.mount_bound(plugin, scope, activation, true).await
+    }
+
+    async fn mount_bound(
+        &self,
+        plugin: &CordisPlugin,
+        scope: CordisScope,
+        activation: CordisActivation,
+        temporary: bool,
+    ) -> Outcome<CordisService> {
+        validate(plugin, &scope)?;
+        let bindings = Bindings::new(&scope, activation)?;
+        let mode = if temporary { "cli" } else { "service" };
+        self.slot(&plugin.id, temporary)?
+            .mount(&self.runtime, plugin, scope, mode, Some(bindings))
             .await
     }
 
@@ -169,8 +207,29 @@ impl CordisSupervisor {
         service::check_capability(&scope, capability)?;
         let handle = self
             .slot(&plugin.id, true)?
-            .mount(&self.runtime, plugin, scope, "cli")
+            .mount(&self.runtime, plugin, scope, "cli", None)
             .await?;
+        Self::once(handle, capability, input).await
+    }
+
+    /// Like invoke_cli, this standalone API has no callback authority.
+    /// Injected calls use the executor's scoped invocation and verified lease.
+    pub async fn invoke_cli_with_services(
+        &self,
+        plugin: &CordisPlugin,
+        scope: CordisScope,
+        activation: CordisActivation,
+        capability: &str,
+        input: Value,
+    ) -> Outcome<Value> {
+        service::check_capability(&scope, capability)?;
+        let handle = self
+            .mount_cli_with_services(plugin, scope, activation)
+            .await?;
+        Self::once(handle, capability, input).await
+    }
+
+    async fn once(handle: CordisService, capability: &str, input: Value) -> Outcome<Value> {
         let result = handle.invoke(capability, input).await;
         let cleanup = handle.unmount().await;
         let value = result?;

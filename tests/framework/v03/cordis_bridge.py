@@ -91,7 +91,7 @@ def call(action="fetch", target=FIRST, **values):
     return invoke_params(target, "test.read", {"action": action, **values}, services=SERVICES)
 
 
-class Bridge(unittest.TestCase):
+class BridgeHost(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.node = assets.node24()
@@ -143,6 +143,8 @@ class Bridge(unittest.TestCase):
     def normal_close(self, pipe):
         self.assertEqual(pipe.finish(), (0, b"", b""))
 
+
+class Bridge(BridgeHost):
     def test_real_sdk_entry_with_and_without_requested_proxy(self):
         self.entry.write_bytes((ROOT / "examples/cordis-minimal/plugin/plugin.mjs").read_bytes())
         pipe = self.start(plugin="example-brief")

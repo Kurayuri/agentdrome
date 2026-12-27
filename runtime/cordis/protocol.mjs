@@ -1,9 +1,9 @@
 // Bridge v1 uses the host's 8 MiB limit including the terminating LF.
 const limit = 8 * 1024 * 1024
 const maxPending = 32
-// Per admitted request, including the largest mount acknowledgement
-// (256 capability names of up to 96 ASCII characters plus the envelope).
-const terminalLimit = 32 * 1024
+// A mount acknowledges both declared and ready names. Even two arrays of
+// 256 names (96 ASCII characters each) fit in a 64 KiB lifecycle frame.
+const terminalLimit = 64 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const codes = new Map([
   ['parse_error', -32700],
@@ -60,9 +60,10 @@ async function* frames(input) {
       } catch {
         throw new Fault('parse_error')
       }
+      const size = bytes + 1
       bytes = 0
       pos = lf + 1
-      yield frame
+      yield { frame, size }
     }
   }
   check(bytes === 0, 'parse_error')
@@ -138,9 +139,10 @@ export async function serve(input, send, runtime) {
     input.destroy(error)
   }
   const { enqueue, reply, flush } = writer(send, fail)
-  async function respond({ id, method, params }) {
+  async function respond({ id, method, params }, size) {
     let text
     try {
+      check(method === 'invoke' || size <= terminalLimit, 'size_limit')
       const result = await runtime.request(method, params, enqueue)
       text = encode({ jsonrpc: '2.0', id, result })
     } catch (error) {
@@ -150,7 +152,7 @@ export async function serve(input, send, runtime) {
   }
 
   try {
-    for await (const frame of frames(input)) {
+    for await (const { frame, size } of frames(input)) {
       check(frame?.jsonrpc === '2.0', 'invalid_request')
       if (typeof frame.id === 'string') {
         runtime.calls.reply(frame)
@@ -158,6 +160,7 @@ export async function serve(input, send, runtime) {
       }
       if (frame.method === 'cancel') {
         fields(frame, ['jsonrpc', 'method', 'params'], 'invalid_request')
+        check(size <= terminalLimit, 'size_limit')
         runtime.calls.cancel(frame.params)
         continue
       }
@@ -171,7 +174,7 @@ export async function serve(input, send, runtime) {
         enqueue(failure(id, new Fault('busy')))
         continue
       }
-      const task = respond(frame)
+      const task = respond(frame, size)
       if (method !== 'invoke' && !pending.size) {
         await task
       } else {

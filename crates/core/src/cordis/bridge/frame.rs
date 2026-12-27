@@ -139,7 +139,7 @@ impl Write for Counter {
     }
 }
 
-pub(super) fn measure(value: &Value) -> Outcome<u32> {
+pub(super) fn measure(value: &impl serde::Serialize) -> Outcome<u32> {
     let mut count = Counter(0);
     serde_json::to_writer(&mut count, value).map_err(|_| too_large())?;
     Ok((count.0 + 1) as u32)

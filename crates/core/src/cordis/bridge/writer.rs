@@ -74,8 +74,8 @@ impl Packet {
             }
             return Ok(false);
         }
-        if let Some(lease) = self.life.as_ref().and_then(|l| l.lease.as_ref()) {
-            lease.check()?;
+        if let Some(life) = &self.life {
+            life.authorized()?;
         }
         let grace = *self.abort_by.get_or_insert_with(|| Instant::now() + EXIT);
         if Instant::now() >= grace {
@@ -160,8 +160,8 @@ pub(super) async fn write(input: &mut ChildStdin, packet: Option<&Packet>) -> Ou
             return Poll::Ready(Ok(0));
         }
         let mut send = || Pin::new(&mut *input).poll_write(cx, &packet.bytes[packet.offset..]);
-        let result = match packet.life.as_ref().and_then(|l| l.lease.as_ref()) {
-            Some(lease) => match lease.publish(send) {
+        let result = match packet.life.as_ref() {
+            Some(life) => match life.publish(send) {
                 Err(_) if packet.offset == 0 => return Poll::Ready(Ok(0)),
                 result => result?,
             },

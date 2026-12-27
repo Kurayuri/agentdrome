@@ -1,6 +1,7 @@
 //! Linux process tests use only temporary homes and a synthetic ESM component.
 mod disposal;
 mod duplex;
+mod injection;
 mod partial;
 mod peer;
 mod sdk;

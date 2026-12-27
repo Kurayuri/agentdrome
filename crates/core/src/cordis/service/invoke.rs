@@ -4,7 +4,7 @@ use super::{CordisService, check_capability, deadline, protocol, stale};
 use crate::cordis::CordisCall;
 use agentdrome_contracts::{Call, Fault, Outcome, Phase, valid_id};
 use serde_json::Value;
-use std::{collections::HashSet, future::Future, sync::atomic::Ordering, time::Duration};
+use std::{collections::HashSet, future::Future, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
@@ -87,14 +87,16 @@ impl CordisService {
         // A handle pins the original bridge. Never look up a replacement
         // worker by name, even if it advertises the same app and generation.
         let _active = self.activation.gate.try_read().map_err(|_| stale())?;
-        if self.slot.closed.load(Ordering::Acquire)
-            || self.activation.draining.load(Ordering::Acquire)
-        {
-            return Err(stale());
-        }
+        self.live()?;
+        let access = self
+            .activation
+            .bindings
+            .as_ref()
+            .map(|bindings| bindings.admit(&context.call.capability, context.services))
+            .transpose()?;
         self.activation
             .bridge
-            .invoke(context, scope.address(), callback)
+            .invoke(context, scope.address(), access, callback)
             .await
     }
 

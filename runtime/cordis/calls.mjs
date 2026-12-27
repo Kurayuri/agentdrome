@@ -40,17 +40,14 @@ export class Calls {
     const done = Promise.withResolvers()
     const parent = {
       id, generation, scope, enqueue, controller, deadline: performance.now() + budget,
+      grants: new Set(names), used: new Set(scope.required(capability)),
       count: 0, pending: new Set(), status: null, done: done.promise,
-    }
-    const proxies = Object.create(null)
-    for (const name of names) {
-      proxies[name] = Object.freeze({ version: 1, call: input => this.#call(parent, name, input) })
     }
     this.#parents.set(id, parent)
     const timer = setTimeout(() => this.#abort(parent, 'timeout'), budget)
     try {
-      const request = { phase, services: Object.freeze(proxies), signal: controller.signal }
-      return await scope.invoke(capability, params.input, request)
+      const send = (name, input) => this.#call(parent, name, input)
+      return await scope.invoke(capability, params.input, { phase, signal: controller.signal }, names, send)
     } finally {
       clearTimeout(timer)
       this.#expire(parent)
@@ -73,7 +70,8 @@ export class Calls {
     deferred.promise.catch(() => {})
     try {
       this.#expire(parent)
-      check(!parent.status, 'cancelled')
+      check(!parent.status && parent.grants.has(capability), 'cancelled')
+      parent.used.add(capability)
       check(++parent.count <= 256 && parent.pending.size < 16 && this.#pending.size < 64, 'busy')
       check(!this.#encoding && Number.isSafeInteger(this.#sequence + 1), 'busy')
       const id = 'cb:' + (this.#sequence + 1)
@@ -145,10 +143,16 @@ export class Calls {
     if (parent?.generation === params.generation) this.#abort(parent, 'cancelled')
   }
 
-  stop(scope) {
+  stop(scope, removed) {
     const pending = []
     for (const parent of this.#parents.values()) {
       if (scope && parent.scope !== scope) continue
+      if (removed) {
+        // A previously unused optional service may disappear while another
+        // handler runs. Revoke its proxy for good without killing that handler.
+        for (const name of removed) parent.grants.delete(name)
+        if (parent.used.isDisjointFrom(removed)) continue
+      }
       this.#abort(parent, 'cancelled')
       pending.push(parent.done)
     }
