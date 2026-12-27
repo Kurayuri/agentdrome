@@ -9,7 +9,7 @@ use super::{LINK, wire};
 use crate::host::App;
 use agentdrome_contracts::{Fault, Outcome};
 use anyhow::{Result, bail};
-pub(crate) use catalog::Build;
+pub(crate) use catalog::{Build, version};
 pub(crate) use engine::{Engine, Program};
 pub(crate) use model::{Change, Health, Phase, Plan, Reply, Report, Request};
 use uuid::Uuid;

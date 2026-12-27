@@ -43,6 +43,39 @@ fn provider_permissions_are_narrow_scoped_and_deny_writes_by_default() {
 }
 
 #[test]
+fn gateway_renewal_requires_route_read_write_and_body_consent_on_the_same_app() {
+    let action = ACTIONS.iter().find(|a| a.id == REAPPROVE).unwrap();
+    let codex = Scope {
+        app: "codex".into(),
+        instance: "default".into(),
+    };
+    let agy = Scope {
+        app: "agy".into(),
+        ..codex.clone()
+    };
+    let mut grant = Delegation::default();
+    for scope in [
+        "providers.configure:codex",
+        "providers.read",
+        "plugins.content:agy",
+        "plugins.content:codex:default",
+    ] {
+        grant.scopes.insert(scope.into());
+        assert!(!grant.permits(action, &codex));
+        assert!(!authority::visible(Some(&grant), action));
+    }
+    grant.scopes.insert("plugins.content:codex".into());
+    assert!(grant.permits(action, &codex));
+    assert!(authority::visible(Some(&grant), action));
+    assert!(!grant.permits(action, &agy));
+    grant.scopes.remove("providers.read");
+    assert!(!grant.permits(action, &codex));
+    grant.scopes.insert("providers.read:codex".into());
+    grant.scopes.remove("providers.configure:codex");
+    assert!(!grant.permits(action, &codex));
+}
+
+#[test]
 fn destination_is_public_and_pinned_to_the_protocol() {
     let endpoint = credential::address;
     assert_eq!(

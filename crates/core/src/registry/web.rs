@@ -1,11 +1,12 @@
 //! Typed management transactions. Browser input cannot nominate a CLI path,
 //! invoke an arbitrary host operation, or supply a discovered manifest.
 mod programs;
+mod services;
 #[cfg(all(test, unix))]
 mod tests;
 pub use programs::WebCandidate;
 
-use super::{Program, Registry, bad};
+use super::{Registry, bad};
 use crate::{Core, policy::Scope};
 use agentdrome_contracts::{Binding, Fault, Invoke, Outcome, valid_id};
 use serde_json::{Value, json};
@@ -186,43 +187,6 @@ impl Registry {
 }
 
 impl Core {
-    /// Require an explicit binding and pin its registered external program.
-    /// The caller supplies this generation to builtin_apply and rechecks the
-    /// bytes under that gate. Paths never cross the host API.
-    pub async fn verify_web_binding(
-        &self,
-        req: &Invoke,
-        id: &str,
-        expected: &str,
-        generation: u64,
-    ) -> Outcome<impl Fn() -> Outcome<()> + Send + Sync + use<>> {
-        let registry = self.registry.read().await;
-        let selected = registry.select(req)?;
-        if registry.generation != generation
-            || selected.id() != id
-            || selected.is_distribution()
-            || !registry.has_binding(req)
-            || registry.installed_digest(id) != Some(expected)
-        {
-            return Err(changed());
-        }
-        let Program::ProcessV1 { exe, .. } = &selected.program else {
-            return Err(changed());
-        };
-        let exe = exe.clone();
-        let expected = expected.to_owned();
-        let verify = move || {
-            if !std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file())
-                || super::digest(&exe)? != expected
-            {
-                return Err(changed());
-            }
-            Ok(())
-        };
-        verify()?;
-        Ok(verify)
-    }
-
     pub async fn web_plugins(&self) -> Value {
         let registry = self.registry.read().await;
         let implementations = registry.plugins.values().map(|p| {

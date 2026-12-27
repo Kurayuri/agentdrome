@@ -1,3 +1,5 @@
+mod reapproval;
+
 use super::{
     Context, Guard, Outcome, Value, Write, catalog, changed, decode, denied, empty, fields,
     invalid, json, query, rows, unconfirmed,
@@ -371,6 +373,9 @@ pub(super) async fn preview(
     input: Value,
     version: u64,
 ) -> Outcome<(Value, Value)> {
+    if ctx.action.id == super::REAPPROVE {
+        return reapproval::preview(ctx, input, version).await;
+    }
     let write = request(ctx, input.clone(), version).await?;
     let plan = write.preview(ctx, version).await?;
     let mut review = fields(&plan, &["app", "before", "after"]);
@@ -388,9 +393,12 @@ pub(super) async fn preview(
 }
 
 pub(super) async fn apply(ctx: &Context<'_>, input: Value, guard: Guard) -> Outcome<Value> {
-    let write = request(ctx, input, guard.generation).await?;
-    let proxy = write.plugin == "proxy";
-    let result = write.apply(ctx, &guard).await?;
+    let (proxy, result) = if ctx.action.id == super::REAPPROVE {
+        (true, reapproval::apply(ctx, input, &guard).await?)
+    } else {
+        let write = request(ctx, input, guard.generation).await?;
+        (write.plugin == "proxy", write.apply(ctx, &guard).await?)
+    };
     if proxy {
         if let Some(previous) = guard.preview["before"]["generation"].as_str() {
             ctx.app.management.console()?.proxy.revoke_managed(previous);

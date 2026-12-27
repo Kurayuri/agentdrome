@@ -50,11 +50,22 @@ impl Delegation {
     }
 
     pub fn permits(&self, action: &Action, scope: &Scope) -> bool {
-        self.additional_permissions(action)
-            && self
-                .scopes
+        let granted = |action: &Action| {
+            self.scopes
                 .iter()
                 .any(|item| matches_grant(item, action, Some(scope)))
+        };
+        if !self.additional_permissions(action) || !granted(action) {
+            return false;
+        }
+        // Reconfirming a route with existing raw-body processors requires
+        // both rights on the very same application, including on readback.
+        action.id != super::providers::REAPPROVE
+            || (matches!(scope.app.as_str(), "codex" | "agy")
+                && scope.instance == "default"
+                && ["providers.status", "plugins.content"]
+                    .iter()
+                    .all(|id| super::lookup(id).is_ok_and(|(_, required)| granted(required))))
     }
 }
 
@@ -128,6 +139,17 @@ pub fn current(app: &App, actor: &Actor) -> Outcome<Option<Delegation>> {
 
 pub fn visible(delegation: Option<&Delegation>, action: &Action) -> bool {
     delegation.is_none_or(|grant| {
+        if action.id == super::providers::REAPPROVE {
+            return ["codex", "agy"].iter().any(|app| {
+                grant.permits(
+                    action,
+                    &Scope {
+                        app: (*app).into(),
+                        instance: "default".into(),
+                    },
+                )
+            });
+        }
         grant.additional_permissions(action)
             && grant
                 .scopes

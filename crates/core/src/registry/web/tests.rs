@@ -309,3 +309,102 @@ async fn revocation_denies_the_very_next_process_callback() {
         .unwrap();
     assert!(!accepted(&core).await);
 }
+
+#[tokio::test]
+async fn distribution_checks_reverify_executability_bytes_and_presence_under_the_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("state");
+    let core = core(&home).await;
+    let generation = core.generation().await;
+    let req = Invoke::new("fixture.private", Value::Null).app("test");
+    for (id, epoch, effect) in [
+        ("other", generation, Effect::Read),
+        ("owner", generation + 1, Effect::Read),
+        ("owner", generation, Effect::Write),
+    ] {
+        assert!(
+            core.verify_web_distribution(&req, id, epoch, effect)
+                .await
+                .is_err()
+        );
+    }
+    let check = || core.verify_web_distribution(&req, "owner", generation, Effect::Read);
+    let verify = check().await.unwrap();
+    let program = home.join("owner");
+    {
+        let _guard = core.registry.write().await;
+        verify().unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(verify().is_err());
+    }
+    assert!(check().await.is_err());
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    verify().unwrap();
+    fs::write(&program, "replacement").unwrap();
+    assert!(verify().is_err());
+    fs::remove_file(&program).unwrap();
+    assert!(verify().is_err());
+    assert!(check().await.is_err());
+}
+
+#[tokio::test]
+async fn upload_stays_pinned_to_an_executable_explicitly_bound_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("state");
+    let core = core(&home).await;
+    publish(&core, "first", "1").await;
+    allow(&core, "first").await;
+    let enable = || WebChange::Enabled {
+        id: "first".into(),
+        enabled: true,
+    };
+    let plan = core.web_change(enable(), None, || Ok(())).await.unwrap();
+    core.web_change(enable(), Some(&plan), || Ok(()))
+        .await
+        .unwrap();
+    let req = Invoke::new("first.query", Value::Null).app("test");
+    let digest = core
+        .registry
+        .read()
+        .await
+        .installed_digest("first")
+        .unwrap()
+        .to_owned();
+    let initial = core.generation().await;
+    assert!(
+        core.verify_web_binding(&req, "first", &digest, initial)
+            .await
+            .is_err()
+    );
+    let target = Binding {
+        capability: "first.query".into(),
+        plugin: "first".into(),
+        ..binding("test", "default")
+    };
+    edit(&core, &target, Scope::Target, false).await;
+    let current = core.generation().await;
+    assert!(
+        core.verify_web_binding(&req, "first", &digest, initial)
+            .await
+            .is_err()
+    );
+    assert!(
+        core.verify_web_binding(&req, "first", &"0".repeat(64), current)
+            .await
+            .is_err()
+    );
+    let verify = core
+        .verify_web_binding(&req, "first", &digest, current)
+        .await
+        .unwrap();
+    let file = crate::registry::release::installed(&home, &digest);
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(verify().is_err());
+    assert!(
+        core.verify_web_binding(&req, "first", &digest, current)
+            .await
+            .is_err()
+    );
+}

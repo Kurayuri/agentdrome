@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub struct Providers;
+pub(super) const REAPPROVE: &str = "providers.reapprove";
 
 const fn read(id: &'static str, title: &'static str) -> Action {
     Action::new(id, title, "providers.read", Risk::Read).application()
@@ -57,6 +58,7 @@ static ACTIONS: &[Action] = &[
         "providers.network",
     ),
     manage("providers.configure", "设置按次代理", "providers.configure"),
+    manage(REAPPROVE, "重新核准原代理的协议实现", "providers.configure"),
     manage("providers.disable", "停用按次代理", "providers.configure"),
     manage("providers.caller", "保存代理调用限额", "providers.callers"),
     manage("providers.revoke", "撤销代理调用方", "providers.callers"),
@@ -98,6 +100,15 @@ impl Write {
     }
 
     async fn apply(self, ctx: &Context<'_>, guard: &Guard) -> Outcome<Value> {
+        self.apply_checked(ctx, guard, || Ok(())).await
+    }
+
+    async fn apply_checked(
+        self,
+        ctx: &Context<'_>,
+        guard: &Guard,
+        verify: impl FnOnce() -> Outcome<()> + Send,
+    ) -> Outcome<Value> {
         ctx.check()?;
         ctx.app
             .core
@@ -107,7 +118,10 @@ impl Write {
                 guard.generation,
                 self.effect,
                 &guard.preview,
-                || ctx.check(),
+                || {
+                    verify()?;
+                    ctx.check()
+                },
             )
             .await
     }
@@ -165,7 +179,11 @@ fn scope(ctx: &Context<'_>, mut input: Value) -> Outcome<Value> {
 fn routing_action(id: &str) -> bool {
     matches!(
         id,
-        "providers.configure" | "providers.disable" | "providers.caller" | "providers.revoke"
+        "providers.configure"
+            | REAPPROVE
+            | "providers.disable"
+            | "providers.caller"
+            | "providers.revoke"
     )
 }
 
