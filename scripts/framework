@@ -92,7 +92,7 @@ def integration(binary, web, browser, examples=ROOT / "examples"):
     for test in sorted((ROOT / "tests/framework").glob("*.py")):
         if test.name != "support.py":
             run(*PY, test, "--bin", binary, "-v", AGENTDROME_TEST_EXAMPLES=str(examples))
-    for name in ("process_v1.py", "source.py", "scope.py"):
+    for name in ("process_v1.py", "source.py", "scope.py", "inject.py"):
         run(*PY, ROOT / "tests/framework/v03" / name, "--bin", binary, "-v",
             AGENTDROME_TEST_EXAMPLES=str(examples))
     run(*PY, "plugins/sync/tests/isolated.py", "-v", AGENTDROME_PLUGIN_DIR=str(binary.parent))

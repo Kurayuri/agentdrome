@@ -86,7 +86,10 @@ impl Executor<'_> {
             if !validate(&cap.input_schema, &call.input) {
                 return Err(bad("Input does not match the capability schema"));
             }
-            let resolved = self.resolved(plugin, call);
+            self.registry
+                .check_injected(self.grants, call.into(), plugin, cap, &stack)
+                .map_err(|_| Fault::new("unavailable", "Required plugin service unavailable"))?;
+            let resolved = self.resolved(plugin, call, cap);
             let environment = self.grants.environment(plugin.id());
             let verified = self.registry.verified(plugin)?;
             let mut session = verified
@@ -164,12 +167,11 @@ impl Executor<'_> {
         }
         let mut req = Invoke::new(name, params["input"].clone()).app(&parent.app);
         req.instance = parent.instance.clone();
-        let target = self.registry.select(&req)?;
-        let cap = target.capability(name)?;
-        if !self.grants.can_automate(target.id(), name)
+        let service = self.registry.resolve(&req, 1)?;
+        let target = service.provider;
+        let cap = service.capability;
+        if !service.authorized(caller, self.grants)
             || (cap.effect != Effect::Read && parent.phase != Phase::Apply)
-            || ((cap.visibility != Visibility::Public || cap.effect != Effect::Read)
-                && !caller.info.grants.iter().any(|v| v == name))
         {
             return Err(Fault::new(
                 "forbidden",

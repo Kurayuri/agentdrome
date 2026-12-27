@@ -29,6 +29,7 @@ impl Group {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct DefaultBinding {
     pub initial: &'static str,
     pub members: &'static [&'static str],
@@ -37,7 +38,7 @@ pub(crate) struct DefaultBinding {
 
 /// Private calls need a host grant as well as a declared dependency.
 /// Policies are provided by the application composition root.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Grants {
     pub(crate) cached_manifests_only: bool,
     pub(crate) target_owners: Vec<(&'static str, &'static str, &'static str)>,

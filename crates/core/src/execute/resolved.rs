@@ -1,6 +1,6 @@
 use super::Executor;
 use crate::registry::Plugin;
-use agentdrome_contracts::{Call, Effect, Invoke, Visibility, valid_id};
+use agentdrome_contracts::{Call, Capability, Effect, Invoke, Visibility, valid_id};
 use serde_json::{Value, json};
 
 // An optional input can be advertised without disclosing schema examples,
@@ -16,7 +16,7 @@ fn input_fields(schema: &Value) -> Vec<&str> {
 }
 
 impl Executor<'_> {
-    pub(super) fn resolved(&self, plugin: &Plugin, call: &Call) -> Value {
+    pub(super) fn resolved(&self, plugin: &Plugin, call: &Call, capability: &Capability) -> Value {
         // The same registry snapshot routes the eventual callbacks. Publish
         // only declared and authorized resolutions, never input or secrets.
         let mut resolved = json!({});
@@ -27,15 +27,17 @@ impl Executor<'_> {
             let mut req = Invoke::new(name, Value::Null).app(&call.app);
             req.instance.clone_from(&call.instance);
             if let Ok(service) = self.registry.resolve(&req, 1)
-                && self.grants.can_automate(service.provider.id(), name)
-                && ((service.capability.visibility == Visibility::Public
-                    && service.capability.effect == Effect::Read)
-                    || plugin.info.grants.contains(name))
+                && service.authorized(plugin, self.grants)
             {
                 let provider = service.provider;
                 let dep = service.capability;
                 resolved[name] = json!({"id":provider.id(),"version":provider.info.manifest.version,
                         "cursor_version":dep.output_schema["x-cursor-version"].as_u64()});
+                // Only direct edges of this capability receive the host's
+                // preflight acknowledgement, never every entry in requires.
+                if capability.inject.contains(name) {
+                    resolved[name]["injected"] = json!(true);
+                }
                 // Trusted controllers need the effective dependency
                 // surface before they may disclose any private input.
                 if dep.visibility == Visibility::Private

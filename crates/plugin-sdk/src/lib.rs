@@ -146,6 +146,21 @@ fn write_frame(value: &Value) -> Result<()> {
     Ok(())
 }
 
+/// An older v1 host can resolve a direct capability without checking its
+/// transitive requirements. Never run an injected operation on that evidence.
+fn check_injection(manifest: &Manifest, cap: &Capability, resolved: Option<&Value>) -> Result<()> {
+    for name in &cap.inject {
+        ensure!(
+            manifest.requires.contains(name)
+                && resolved.and_then(|r| r.get(name)).is_some_and(|entry| {
+                    entry["id"].as_str().is_some_and(valid_id) && entry["injected"] == true
+                }),
+            "Host did not confirm required plugin services"
+        );
+    }
+    Ok(())
+}
+
 pub fn serve(
     manifest: Manifest,
     handler: impl FnOnce(&mut Context, &Call) -> Result<Value>,
@@ -170,6 +185,7 @@ pub fn serve(
                 );
                 let mut ctx = Context::from_env()?;
                 ctx.resolved = req.get("resolved").cloned();
+                check_injection(&manifest, cap, ctx.resolutions())?;
                 handler(&mut ctx, &call)
             }
             _ => bail!("unsupported method"),
@@ -183,5 +199,33 @@ pub fn serve(
             let message = e.to_string().chars().take(384).collect::<String>();
             write_frame(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":message}}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_hosts_can_still_run_independent_capabilities_but_cannot_confirm_injection() {
+        let manifest = Manifest::new("brief", "Brief", "").requires("billing.total");
+        let cap = Capability::new("brief.show", "Show", Effect::Read);
+        assert!(check_injection(&manifest, &cap, None).is_ok());
+        let cap = cap.inject("billing.total");
+        assert!(check_injection(&manifest, &cap, None).is_err());
+        for bad in [
+            json!({}),
+            json!({"billing.total":{"id":"ledger","version":"1.0"}}),
+            json!({"billing.total":{"id":"ledger","injected":"true"}}),
+            json!({"billing.total":{"id":"","injected":true}}),
+            json!({"billing.total":{"id":"ledger","injected":false}}),
+        ] {
+            assert!(check_injection(&manifest, &cap, Some(&bad)).is_err());
+        }
+        let resolved = json!({"billing.total":{"id":"ledger","injected":true}});
+        assert!(check_injection(&manifest, &cap, Some(&resolved)).is_ok());
+        assert!(
+            check_injection(&Manifest::new("brief", "Brief", ""), &cap, Some(&resolved)).is_err()
+        );
     }
 }

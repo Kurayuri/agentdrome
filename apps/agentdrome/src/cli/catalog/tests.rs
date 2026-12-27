@@ -39,6 +39,46 @@ fn listing_needs_no_executable_and_versions_are_explicit() {
 }
 
 #[test]
+fn catalog_accepts_empty_or_declared_injections_only_at_the_capability_level() {
+    let (_tmp, path, mut data) = source();
+    let read = |value: &Value| {
+        fs::write(&path, value.to_string()).unwrap();
+        Index::read(&path)
+    };
+    let legacy = read(&data).unwrap().list();
+    let manifest = &mut data["plugins"][0]["manifest"];
+    manifest["capabilities"][0]["inject"] = json!([]);
+    let explicit = read(&data).unwrap().list();
+    assert_eq!(legacy["plugins"], explicit["plugins"]);
+    assert_ne!(legacy["index_sha256"], explicit["index_sha256"]);
+    for field in ["inject", "unknown"] {
+        let mut bad = data.clone();
+        bad["plugins"][0]["manifest"][field] = json!([]);
+        assert!(read(&bad).is_err());
+    }
+    let mut bad = data.clone();
+    bad["plugins"][0]["manifest"]["capabilities"][0]["unknown"] = json!([]);
+    assert!(read(&bad).is_err());
+    let duplicate = data
+        .to_string()
+        .replace(r#""inject":[]"#, r#""inject":[],"inj\u0065ct":[]"#);
+    fs::write(&path, duplicate).unwrap();
+    assert!(Index::read(&path).is_err());
+
+    data["plugins"][0]["manifest"]["requires"] = json!(["usage.read", "quota.read"]);
+    for (inject, valid) in [
+        (json!(["usage.read"]), true),
+        (json!(["usage.read", "usage.read"]), false),
+        (json!(["unknown.read"]), false),
+    ] {
+        data["plugins"][0]["manifest"]["capabilities"][0]["inject"] = inject;
+        let listing = read(&data).unwrap().list();
+        assert_eq!(listing["plugins"][0]["contract_valid"], valid);
+        assert_eq!(listing["executed"], false);
+    }
+}
+
+#[test]
 fn ambiguous_unknown_and_escaping_names_are_rejected() {
     let (_tmp, path, data) = source();
     let rejects = |raw: String| {

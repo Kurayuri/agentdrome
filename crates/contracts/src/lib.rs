@@ -97,6 +97,10 @@ pub struct Capability {
     pub resource: String,
     #[serde(default)]
     pub presentation: String,
+    /// Services required by this capability. Each must also be in Manifest::requires.
+    /// Resolving a service never grants permission to invoke it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inject: Vec<String>,
 }
 
 impl Capability {
@@ -112,6 +116,7 @@ impl Capability {
             visibility: Visibility::Public,
             resource: String::new(),
             presentation: String::new(),
+            inject: vec![],
         }
     }
     pub fn input(mut self, v: Value) -> Self {
@@ -136,6 +141,10 @@ impl Capability {
     }
     pub fn visibility(mut self, v: Visibility) -> Self {
         self.visibility = v;
+        self
+    }
+    pub fn inject(mut self, id: impl Into<String>) -> Self {
+        self.inject.push(id.into());
         self
     }
 }
@@ -325,6 +334,9 @@ impl Snapshot {
                 .navigation
                 .retain(|entry| entry.valid_for(&p.manifest.capabilities));
             p.manifest.requires.retain(|id| public.contains(id));
+            for capability in &mut p.manifest.capabilities {
+                capability.inject.retain(|id| public.contains(id));
+            }
             if p.error.is_some() {
                 p.error = Some("请在目标节点查看插件诊断".into());
             }
@@ -494,6 +506,48 @@ pub fn delivery_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_injection_preserves_v1_manifests_and_requires_explicit_declarations() {
+        let legacy = json!({
+            "id":"brief","name":"Brief","version":"1.2.3","protocol":1,
+            "description":"","apps":[],"instances":[],"requires":["usage.read"],"permissions":[],
+            "capabilities":[{
+                "id":"brief.show","title":"Show","description":"","version":1,"effect":"read",
+                "input_schema":{"type":"object"},"output_schema":{},"visibility":"public",
+                "resource":"","presentation":""
+            }]
+        });
+        let mut manifest: Manifest = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(manifest.capabilities[0].inject.is_empty());
+        assert_eq!(json!(manifest), legacy);
+        let mut explicit = legacy.clone();
+        explicit["capabilities"][0]["inject"] = json!([]);
+        assert_eq!(
+            serde_json::from_value::<Manifest>(explicit).unwrap(),
+            manifest
+        );
+        for invalid in [json!(null), json!("usage.read"), json!([42])] {
+            let mut malformed = legacy.clone();
+            malformed["capabilities"][0]["inject"] = invalid;
+            assert!(serde_json::from_value::<Manifest>(malformed).is_err());
+        }
+
+        manifest.capabilities[0] = Capability::new("brief.show", "Show", Effect::Read)
+            .inject("usage.read")
+            .inject("meter.read");
+        assert_eq!(manifest.requires, ["usage.read"]);
+        assert_eq!(
+            json!(manifest)["capabilities"][0]["inject"],
+            json!(["usage.read", "meter.read"])
+        );
+        manifest = manifest.requires("meter.read");
+        assert_eq!(
+            serde_json::from_value::<Manifest>(json!(manifest)).unwrap(),
+            manifest
+        );
+    }
+
     #[test]
     fn remote_groups_hide_private_members_and_accept_legacy_snapshots() {
         let mut snapshot: Snapshot = serde_json::from_value(json!({
@@ -502,12 +556,14 @@ mod tests {
             "bindings":[{"capability":"read","plugin":"demo"},{"capability":"internal","plugin":"demo"}],
             "plugins":[{
                 "manifest":Manifest::new("demo","Demo","").app("visible").app("blocked")
-                    .capability(Capability::new("read","Read",Effect::Read))
+                    .capability(Capability::new("read","Read",Effect::Read)
+                        .inject("internal").inject("summary").inject("edit"))
+                    .capability(Capability::new("summary","Summary",Effect::Read).inject("internal"))
                     .capability(Capability::new("internal","Internal",Effect::Read).visibility(Visibility::Private))
                     .capability(Capability::new("edit","Edit",Effect::Write).visibility(Visibility::Local))
                     .navigation(NavigationEntry::new("list","List","data","list",1,&["read"]))
                     .navigation(NavigationEntry::new("edit","Edit","data","list",2,&["read","edit"]))
-                    .requires("internal"),
+                    .requires("internal").requires("summary").requires("edit"),
                 "builtin":false,"enabled":true,"status":"ready","error":"missing internal",
                 "grants":["internal"],"missing_grants":["edit"]
             }]
@@ -535,6 +591,14 @@ mod tests {
                 .is_none()
         );
         snapshot.retain_public();
+        let manifest = &snapshot.plugins[0].manifest;
+        assert_eq!(manifest.requires, ["summary"]);
+        assert_eq!(manifest.find("read").unwrap().inject, ["summary"]);
+        assert!(
+            json!(manifest.find("summary").unwrap())
+                .get("inject")
+                .is_none()
+        );
         assert_eq!(snapshot.plugins[0].manifest.navigation.len(), 1);
         assert_eq!(snapshot.plugins[0].manifest.navigation[0].id, "list");
         assert_eq!(snapshot.host_version.as_deref(), Some("1.2.3"));

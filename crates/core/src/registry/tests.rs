@@ -2,6 +2,54 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn injection_is_a_per_capability_subset_of_declared_dependencies() {
+    let manifest = Manifest::new("brief", "Brief", "")
+        .requires("usage.read")
+        .requires("meter.read")
+        .capability(Capability::new("brief.show", "Show", Effect::Read).inject("usage.read"))
+        .capability(Capability::new("brief.help", "Help", Effect::Read))
+        .capability(Capability::new("brief.report", "Report", Effect::Read).inject("usage.read"));
+    // The target providers need not be installed when a consumer is registered.
+    Registry::default().compatible(&manifest).unwrap();
+    check_manifest(&manifest).unwrap();
+    for dependencies in [
+        vec!["undeclared.private"],
+        vec!["usage.read", "usage.read"],
+        vec!["usage.read", "meter.read", "meter.read"],
+    ] {
+        let mut invalid = manifest.clone();
+        invalid.capabilities[0].inject = dependencies.into_iter().map(String::from).collect();
+        for err in [verify(&invalid), check_manifest(&invalid)] {
+            let err = err.unwrap_err();
+            assert_eq!(err.code, "invalid_request");
+            assert!(!err.message.contains("undeclared.private"));
+        }
+    }
+    let invalid = manifest.clone().requires("../invalid");
+    assert!(verify(&invalid).is_err());
+    // Keep the catalog's stricter rule for duplicate declarations.
+    let repeated = manifest.requires("meter.read");
+    verify(&repeated).unwrap();
+    assert!(check_manifest(&repeated).is_err());
+}
+
+#[test]
+fn wide_manifests_validate_the_last_injection() {
+    let mut manifest = Manifest::new("wide", "Wide", "");
+    manifest.requires = (0..1024).map(|i| format!("dep.{i}")).collect();
+    for i in 0..256 {
+        let mut capability = Capability::new(format!("wide.{i}"), "Read", Effect::Read);
+        capability.inject = manifest.requires.iter().rev().take(64).cloned().collect();
+        manifest.capabilities.push(capability);
+    }
+    verify(&manifest).unwrap();
+    let last = manifest.capabilities.last_mut().unwrap();
+    assert_eq!(last.inject[0], "dep.1023");
+    *last.inject.last_mut().unwrap() = "dep.1024".into();
+    assert!(verify(&manifest).is_err());
+}
+
+#[test]
 fn navigation_entries_cannot_promote_unrelated_or_private_actions() {
     use agentdrome_contracts::{Capability, Effect, NavigationEntry, Visibility};
     let entry = NavigationEntry::new("show", "Show", "data", "list", 1, &["demo.read"]);

@@ -9,6 +9,10 @@ fn program(id: &str) -> (CatalogEntry, String) {
     let manifest = Manifest::new(id, "Example", "")
         .version("1.0.0")
         .capability(Capability::new("example.query", "Query", Effect::Read));
+    program_with_manifest(manifest)
+}
+
+fn program_with_manifest(manifest: Manifest) -> (CatalogEntry, String) {
     let reply = json!({"jsonrpc":"2.0","id":1,"result":manifest});
     let program = format!(
         "#!/bin/sh\nread request\n: > \"$AGENTDROME_HOME/ran\"\nprintf '%s\\n' '{reply}'\n"
@@ -164,6 +168,42 @@ async fn legacy_sibling_binding_pins_the_implementation_of_a_dependency() {
     assert_eq!(before["dependencies"], after["dependencies"]);
     assert_ne!(before["plan_sha256"], after["plan_sha256"]);
     assert_eq!(after["bindings"], json!([registry.config.bindings[0]]));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn injection_changes_invalidate_approval_and_must_match_the_executable() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("state");
+    let host = core(&home, Grants::default()).await;
+    let manifest = Manifest::new("brief", "Brief", "")
+        .requires("usage.read")
+        .capability(Capability::new("brief.show", "Show", Effect::Read));
+    let (mut entry, bytes) = program_with_manifest(manifest);
+    let path = temp.path().join("program");
+    fs::write(&path, bytes).unwrap();
+    let optional = host.catalog_plan(&entry).await;
+    entry.manifest.capabilities[0]
+        .inject
+        .push("usage.read".into());
+    let required = host.catalog_plan(&entry).await;
+    assert_eq!(optional["safe"], true);
+    assert_eq!(required["safe"], true);
+    assert_ne!(required["plan_sha256"], optional["plan_sha256"]);
+
+    for (plan, expected, ran) in [
+        (optional, "conflict", false),
+        (required, "invalid_request", true),
+    ] {
+        let digest = plan["plan_sha256"].as_str().unwrap();
+        let error = host
+            .install_catalog(&entry, File::open(&path).unwrap(), digest)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        assert_eq!(home.join("ran").exists(), ran);
+        assert!(host.registry.read().await.plugin("brief").is_err());
+    }
 }
 
 #[cfg(unix)]

@@ -1,6 +1,8 @@
 //! Route within exactly one execution host. No discovery, I/O or grants
 //! take place here. In particular, an explicit owner is a constraint, not
 //! a preference to be discarded if its program is unavailable.
+mod dependencies;
+pub(crate) use dependencies::Target;
 mod report;
 #[cfg(test)]
 mod tests;

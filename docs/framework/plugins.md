@@ -127,6 +127,26 @@ Linux 上更换受管实现用 `plugin replace codex codex-managed --group manag
 
 `plugin doctor` 可查看冲突、缺失授权及修复建议。`plugin inspect 文件 --trust` 会执行候选清单。只有兼容的独立只读外部实现才适合通过 `plugin upgrade ID 文件 --trust` 与 `plugin rollback ID` 原位升级和回退。先核对契约、作用域、授权和预演，再用 `--apply` 确认。共享状态组使用迁移流程。
 
+## 按能力声明启动依赖
+
+`requires` 列出本插件允许请求的服务。`inject` 声明某一项能力启动前必须具备哪些服务，元素不能重复，且必须属于 `requires`。未声明或空列表都表示没有启动依赖，序列化时省略。以下清单片段让简报依赖汇总，按需查询配额，帮助独立工作。
+
+```json
+{
+  "requires": ["telemetry.summary", "telemetry.quota"],
+  "capabilities": [
+    {"id":"brief.show", "title":"简报", "effect":"read", "inject":["telemetry.summary"]},
+    {"id":"brief.help", "title":"帮助", "effect":"read"}
+  ]
+}
+```
+
+Rust SDK 的 `Capability::inject(id)` 每次追加一个服务，仍需在插件上调用 `Manifest::requires(id)`。宿主沿目标机器、应用、实例的实际绑定逐项检查契约、访问权限和文件，最多检查 4096 条必需边。选定实现形成依赖环或无法满足依赖时，宿主在启动消费能力前返回 `unavailable`。未选中的备选实现和可选依赖不参与阻断。读能力不能借此转为写操作。
+
+在目标机运行 `agentdrome --json plugin resolve brief.show --app sample`。`selected` 指向当前选择，即使它在等待服务。查看 `dependencies.status`、`reason` 和 `chain` 了解缺失位置。闭环路径会重复最后一个节点。无可选实现时先检查顶层 `error` 和候选，详见[如何解释绑定](../v0.3/execution.md)。
+
+新版宿主只为通过检查的直接必需边设置调用信封的 `resolved[id].injected=true`。新版 Rust SDK 在调用处理器前核对服务标志和提供者 ID。在忽略新字段的旧宿主上，缺少确认的能力会拒绝运行。既有 v1 进程无需重编译。使用 Rust 结构体字面量的源码需补 `inject: vec![]`，使用构造器的源码不受影响。
+
 ## v1 进程协议
 
 协议版本和计量数据版本分别协商。兼容旧数据的读取端在 `telemetry.ingest` 和 `telemetry.restore` 输入契约中用 `x-data-versions` 声明支持的版本。已有 v1 样本及批次的摘要不变。含 `metadata_v2`、`quote_v2` 或新版目标引用的批次需要支持 v2 的读取端，确认前原批次留在队列。核对能力可在输入契约声明 `x-review-rounds=1` 支持分段预演，最终确认必须独立重新核对。

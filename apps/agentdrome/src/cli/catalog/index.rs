@@ -57,7 +57,7 @@ impl Index {
             serde_json::from_value(raw.clone()).map_err(|_| anyhow::anyhow!(INVALID))?;
         // Protocol structs permit extensions on the live wire. The pinned
         // index format must not silently drop a field the reviewer relied on.
-        ensure!(declared(&raw, &json!(data)), INVALID);
+        ensure!(declared(&raw, &declaration(&data)), INVALID);
         ensure!(
             data.schema == 1 && valid_id(&data.source) && (1..=64).contains(&data.plugins.len()),
             INVALID
@@ -124,6 +124,20 @@ impl Index {
             file,
         ))
     }
+}
+
+// Capability omits an empty inject list on the wire. Accept an explicit []
+// at that exact location without excusing unknown fields or changing schemas.
+fn declaration(data: &Source) -> Value {
+    let mut typed = json!(data);
+    for (p, plugin) in data.plugins.iter().enumerate() {
+        for (c, capability) in plugin.manifest.capabilities.iter().enumerate() {
+            if capability.inject.is_empty() {
+                typed["plugins"][p]["manifest"]["capabilities"][c]["inject"] = json!([]);
+            }
+        }
+    }
+    typed
 }
 
 fn declared(raw: &Value, typed: &Value) -> bool {

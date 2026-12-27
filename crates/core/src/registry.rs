@@ -262,6 +262,7 @@ fn verify(m: &Manifest) -> Outcome<()> {
         ));
     }
     let mut ids = BTreeSet::new();
+    let mut declared = None;
     for cap in &m.capabilities {
         if cap.id.starts_with("plugin.")
             || !valid_id(&cap.id)
@@ -272,6 +273,22 @@ fn verify(m: &Manifest) -> Outcome<()> {
             return Err(bad(
                 "Invalid, duplicated, reserved or incompatible capability",
             ));
+        }
+        if !cap.inject.is_empty() {
+            // Index a wide requires list once, only for manifests using inject.
+            let allowed =
+                declared.get_or_insert_with(|| m.requires.iter().collect::<BTreeSet<_>>());
+            let mut seen = BTreeSet::new();
+            if cap.inject.len() > allowed.len()
+                || cap
+                    .inject
+                    .iter()
+                    .any(|id| !allowed.contains(id) || !seen.insert(id))
+            {
+                return Err(bad(
+                    "Injected services must be unique and declared in requires",
+                ));
+            }
         }
         for schema in [&cap.input_schema, &cap.output_schema] {
             if !schema.is_object() || jsonschema::validator_for(schema).is_err() {

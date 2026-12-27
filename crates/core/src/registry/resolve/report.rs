@@ -1,7 +1,7 @@
 //! Only the local operator may enumerate providers, including disabled or
 //! private ones. This read-only view is separate from the v1 request schema.
-use super::{Owner, Registry, eligible};
-use crate::{Core, internal_error, registry::bad};
+use super::{Owner, Registry, Target, eligible};
+use crate::{Core, Grants, internal_error, registry::bad};
 use agentdrome_contracts::{Invoke, Outcome, valid_id};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,14 +34,15 @@ impl Core {
         // can all differ. Only this host owns the registry being examined.
         let node = self.node.id.clone();
         let snapshot = self.registry.read().await.clone();
-        tokio::task::spawn_blocking(move || snapshot.explain(&node, &req, query.version))
+        let grants = self.grants.clone();
+        tokio::task::spawn_blocking(move || snapshot.explain(&grants, &node, &req, query.version))
             .await
             .map_err(internal_error)
     }
 }
 
 impl Registry {
-    fn explain(&self, node: &str, req: &Invoke, version: u16) -> Value {
+    fn explain(&self, grants: &Grants, node: &str, req: &Invoke, version: u16) -> Value {
         let group = self.group(&req.capability);
         let owner = self.effective_in(&self.config, req, group).ok().flatten();
         let route = self.resolve(req, version);
@@ -49,8 +50,23 @@ impl Registry {
         let ambiguous = route.as_ref().is_err_and(|e| e.code == "ambiguous");
         // Verify a selected file without running it. Failure leaves the
         // binding and all other candidates in place, exactly as for invoke.
+        let mut dependencies = Value::Null;
         let result = route.and_then(|s| {
             self.verify_executable(s.provider)?;
+            let target = Target {
+                node,
+                app: &req.app,
+                instance: &req.instance,
+            };
+            dependencies = match self.check_injected(grants, target, s.provider, s.capability, &[])
+            {
+                Ok(()) => json!({"status":"ready", "reason":null, "chain":[]}),
+                Err(blocked) => {
+                    let mut report = json!(blocked);
+                    report["status"] = json!("waiting");
+                    report
+                }
+            };
             Ok(s.provider.id())
         });
         let (via, binding) = match owner {
@@ -99,6 +115,7 @@ impl Registry {
             "node":node, "generation":self.generation, "app":req.app,
             "instance":req.instance, "capability":req.capability, "version":version,
             "binding":binding, "via":via, "owner":fixed,
+            "dependencies":dependencies,
             "selected":result.as_ref().ok(), "error":result.as_ref().err(),
             "candidates":candidates.into_values().collect::<Vec<_>>(), "omitted":omitted
         })
