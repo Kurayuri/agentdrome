@@ -13,7 +13,15 @@ mod recovery;
 #[cfg(target_os = "linux")]
 mod rollout;
 #[cfg(target_os = "linux")]
-mod service;
+pub(crate) mod service;
+#[cfg(target_os = "linux")]
+pub(crate) fn guard_user_unit(
+    unit: &service::Unit,
+    home: &std::path::Path,
+    verb: &str,
+) -> Result<std::fs::File> {
+    rollout::service_guard(unit, home, verb)
+}
 mod suite;
 
 use crate::{
@@ -100,6 +108,16 @@ enum Command {
         peer_listen: Option<SocketAddr>,
         #[arg(long)]
         web_dir: Option<PathBuf>,
+        /// Run under an independent per-user manager with a recovery console
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        supervise: bool,
+        #[cfg(target_os = "linux")]
+        #[arg(long, hide = true, requires = "supervise")]
+        under_systemd: bool,
+        #[cfg(target_os = "linux")]
+        #[arg(long, hide = true, conflicts_with = "supervise")]
+        management_channel: Option<uuid::Uuid>,
     },
     /// Print a private, session-specific console URL
     Ui,
@@ -448,7 +466,27 @@ impl Cli {
                 port,
                 web_dir,
                 peer_listen,
+                #[cfg(target_os = "linux")]
+                supervise,
+                #[cfg(target_os = "linux")]
+                under_systemd,
+                #[cfg(target_os = "linux")]
+                management_channel,
             } => {
+                #[cfg(target_os = "linux")]
+                if supervise {
+                    return crate::supervisor::Deployment {
+                        home: dir,
+                        port,
+                        peers: peer_listen,
+                        web: web_dir,
+                        background: under_systemd,
+                    }
+                    .run(role.map(Into::into), name)
+                    .await;
+                } else if let Some(channel) = management_channel {
+                    crate::supervisor::attach(channel).await?;
+                }
                 let app = App::open(&dir, role.map(Into::into), name.as_deref()).await?;
                 return http::serve(app, port, peer_listen, web_dir).await;
             }

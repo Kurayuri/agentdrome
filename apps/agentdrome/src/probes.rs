@@ -22,6 +22,7 @@ fn unavailable(reason: &'static str) -> Fault {
     Fault::new("unavailable", reason)
 }
 
+#[derive(Default)]
 pub struct Jobs(Arc<Mutex<()>>);
 
 #[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, Eq, PartialEq, PartialOrd, Ord)]

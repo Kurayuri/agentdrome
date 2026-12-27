@@ -12,6 +12,7 @@ import './management.css'
 interface Discovery {
   actions: Action[]
   host_version: string
+  maintenance?: boolean
   observed_at: number
   delegation: { scopes: string[]; revision: number } | null
 }
@@ -23,6 +24,7 @@ const Login = lazy(() => import('./login/Login').then(({ Login }) => ({ default:
 const Plugins = lazy(() => import('./plugins/Plugins').then(({ Plugins }) => ({ default: Plugins })))
 const Instances = lazy(() => import('./instances/Instances').then(({ Instances }) => ({ default: Instances })))
 const Providers = lazy(() => import('./providers/Providers').then(({ Providers }) => ({ default: Providers })))
+const Services = lazy(() => import('./services/Services').then(({ Services }) => ({ default: Services })))
 const Sessions = lazy(() => import('./sessions/Sessions').then(({ Sessions }) => ({ default: Sessions })))
 const panels = {
   collection: ['采集计划', Collection],
@@ -32,6 +34,7 @@ const panels = {
   providers: ['供应商与代理', Providers],
   plugins: ['插件与套件', Plugins],
   sessions: ['会话与迁移', Sessions],
+  services: ['用户服务', Services],
   history: ['操作记录', History],
 } as const
 
@@ -114,15 +117,19 @@ export function Console({ close, initialPanel = 'collection' }: { close: () => v
   const context = useMemo<Control>(() => ({
     node, local, actions, scopes, epoch, allowed, request, query, preview, refresh,
   }), [node, local, actions, scopes, epoch, allowed, request, query, preview, refresh])
-  const View = panels[panel][1]
+  const maintenance = discovery.data?.maintenance === true
+  const available = (Object.keys(panels) as Panel[]).filter(key =>
+    maintenance ? key === 'services' || key === 'history' : key !== 'pairing' || node.id === local.id)
+  const active = available.includes(panel) ? panel : available[0]!
+  const View = panels[active][1]
   return (
     <ControlContext.Provider value={context}>
       <Modal title="管理中心" detail={node.name + ' · ' + node.id} onClose={close}
         className="management" busy={locked}>
         <div className="management-toolbar">
           <div className="tabs" aria-label="管理功能">
-            {(Object.keys(panels) as Panel[]).filter(key => key !== 'pairing' || node.id === local.id).map(key => (
-              <button key={key} disabled={locked} aria-pressed={panel === key} onClick={() => {
+            {available.map(key => (
+              <button key={key} disabled={locked} aria-pressed={active === key} onClick={() => {
                 setStatus(undefined)
                 setPanel(key)
               }}>{panels[key][0]}</button>
@@ -133,6 +140,7 @@ export function Console({ close, initialPanel = 'collection' }: { close: () => v
           </button>
         </div>
         <div className="modal-body management-body">
+          {maintenance && <p className="helper">业务服务已停止。仅独立管理组件和操作记录可用。</p>}
           {status && (status.failure ? <Notice>{status.message}</Notice> :
             <div role="status" className="management-ok"><CheckCircle2 size={16} />{status.message}</div>)}
           {discovery.error && (!locked || !discovery.data) ? <Notice>{managementError(discovery.error)}</Notice> :

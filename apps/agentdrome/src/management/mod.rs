@@ -10,6 +10,7 @@ mod login;
 mod pairing;
 mod plugins;
 mod providers;
+mod services;
 mod sessions;
 
 use crate::{
@@ -39,12 +40,19 @@ fn modules() -> &'static [&'static dyn Module] {
         &login::Login,
         &instances::Instances,
         &providers::Providers,
+        &services::Services,
         &sessions::Sessions,
         &plugins::Plugins,
     ]
 }
 
 fn lookup(id: &str) -> Outcome<(&'static dyn Module, &'static Action)> {
+    if !crate::supervisor::allows(id) {
+        return Err(Fault::new(
+            "unavailable",
+            "Only service management is available while stopped",
+        ));
+    }
     modules()
         .iter()
         .find_map(|m| m.actions().iter().find(|a| a.id == id).map(|a| (*m, a)))
@@ -248,11 +256,12 @@ async fn target(app: &App, actor: Actor, req: Request) -> Outcome<Value> {
             let actions = modules()
                 .iter()
                 .flat_map(|m| m.actions())
+                .filter(|a| crate::supervisor::allows(a.id))
                 .filter(|a| actor.local_to(app) || !a.local_only)
                 .map(|a| a.description(authority::visible(grant.as_ref(), a)))
                 .collect::<Vec<_>>();
             json!({"actions":actions, "generation":app.core.generation().await,
-                "delegation":grant, "host_version":env!("CARGO_PKG_VERSION")})
+                "delegation":grant, "maintenance":crate::supervisor::maintenance(), "host_version":env!("CARGO_PKG_VERSION")})
         }
         Command::List {} => {
             let journal = service.journal()?;
@@ -402,6 +411,9 @@ async fn confirm(
             .management
             .journal()?
             .finish(app.core.store(), id, result)?;
+        if action.id.starts_with("service.") && response["operation"]["state"] == "succeeded" {
+            crate::supervisor::recorded(id).await;
+        }
         ctx.check()?;
         Ok(response)
     })

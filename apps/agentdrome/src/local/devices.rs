@@ -33,6 +33,7 @@ struct Device {
     digest: [u8; 32],
 }
 
+#[derive(Default)]
 pub(super) struct Devices(Vec<Device>);
 
 fn valid_hex(value: &str, len: usize) -> bool {

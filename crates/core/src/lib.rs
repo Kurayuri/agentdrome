@@ -86,7 +86,17 @@ impl Core {
     ) -> anyhow::Result<Arc<Self>> {
         let registry = Registry::load(&store, bundled, &grants).await?;
         store.set("identity", &node)?;
-        Ok(Arc::new(Self {
+        Ok(Self::assemble(store, node, registry, grants))
+    }
+
+    /// A stopped installation still answers authenticated supervisor requests.
+    /// Do not discover, start, load or repair any installed plugin in this mode.
+    pub fn maintenance(store: Store, node: Node) -> Arc<Self> {
+        Self::assemble(store, node, Registry::default(), Grants::default())
+    }
+
+    fn assemble(store: Store, node: Node, registry: Registry, grants: Grants) -> Arc<Self> {
+        Arc::new(Self {
             node,
             pairing: SyncMutex::default(),
             store,
@@ -96,7 +106,7 @@ impl Core {
             permits: Semaphore::new(32),
             events: broadcast::channel(128).0,
             grants,
-        }))
+        })
     }
     pub fn store(&self) -> &Store {
         &self.store

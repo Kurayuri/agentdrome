@@ -113,16 +113,24 @@ impl Response {
 
 impl Controls {
     pub fn open(store: &Store) -> Outcome<(Arc<Self>, watch::Receiver<Schedule>)> {
+        #[cfg(target_os = "linux")]
+        if crate::supervisor::maintenance() {
+            return Ok(Self::new(Settings::default(), Devices::default()));
+        }
         crate::worker::recover_jobs(store)?;
         let settings = Settings::load(store)?;
         let devices = Devices::load(store)?;
+        Ok(Self::new(settings, devices))
+    }
+
+    fn new(settings: Settings, devices: Devices) -> (Arc<Self>, watch::Receiver<Schedule>) {
         let (schedule, receiver) = watch::channel(settings.effective());
         let state = Mutex::new(State {
             settings,
             devices,
             pending: HashMap::new(),
         });
-        Ok((Arc::new(Self { state, schedule }), receiver))
+        (Arc::new(Self { state, schedule }), receiver)
     }
 
     pub fn authenticate(&self, proof: &str, cookies: &str) -> Option<Principal> {

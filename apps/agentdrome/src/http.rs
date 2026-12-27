@@ -144,6 +144,13 @@ async fn authorized(State(gate): State<Gate>, mut req: HttpRequest, next: Next) 
         )));
     };
     #[cfg(target_os = "linux")]
+    if crate::supervisor::maintenance() && !matches!(principal, Principal::Admin(_)) {
+        return reply(Err(Fault::new(
+            "forbidden",
+            "Maintenance requires an administrator",
+        )));
+    }
+    #[cfg(target_os = "linux")]
     if let Principal::Admin(admin) = &principal
         && let Err(error) = gate.identity.check(admin, false)
     {
@@ -341,9 +348,17 @@ pub async fn serve(
     };
     // The local listener is bound. Set the mode before any peer can read
     // its first snapshot; a short-lived CLI host never enters this path.
-    app.mark_serving();
     #[cfg(target_os = "linux")]
-    let peer_addr = {
+    let maintenance = crate::supervisor::maintenance();
+    #[cfg(not(target_os = "linux"))]
+    let maintenance = false;
+    if !maintenance {
+        app.mark_serving();
+    }
+    #[cfg(target_os = "linux")]
+    let peer_addr = if maintenance {
+        app.network.start(peers, app.clone()).await?
+    } else {
         let address = app
             .network
             .start_with_enrollment(peers, app.clone(), app.clone())
@@ -353,16 +368,19 @@ pub async fn serve(
     };
     #[cfg(not(target_os = "linux"))]
     let peer_addr = app.network.start(peers, app.clone()).await?;
-    let api = Router::new()
-        .route("/api/v1/snapshot", get(snapshot))
-        .route("/api/v1/fleet", get(fleet))
-        .route("/api/v1/plugins/doctor", get(doctor))
-        .route("/api/v1/audit", get(audit))
-        .route("/api/v1/invoke", post(invoke))
-        .route("/api/v1/confirm", post(confirm))
-        .route("/api/v1/local", post(local))
-        .route("/api/v1/library", post(library))
-        .route("/internal", post(cli));
+    let api = Router::new().route("/api/v1/snapshot", get(snapshot));
+    let api = if maintenance {
+        api
+    } else {
+        api.route("/api/v1/fleet", get(fleet))
+            .route("/api/v1/plugins/doctor", get(doctor))
+            .route("/api/v1/audit", get(audit))
+            .route("/api/v1/invoke", post(invoke))
+            .route("/api/v1/confirm", post(confirm))
+            .route("/api/v1/local", post(local))
+            .route("/api/v1/library", post(library))
+            .route("/internal", post(cli))
+    };
     #[cfg(target_os = "linux")]
     let api = api.route("/api/v1/management", post(management));
     let api = api.route_layer(middleware::from_fn_with_state(gate, authorized));
@@ -373,8 +391,10 @@ pub async fn serve(
             post(identity).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .layer(Extension(identity_service));
-    let mut router = api
-        .route(
+    let api = if maintenance {
+        api
+    } else {
+        api.route(
             "/gateway/:id/*path",
             get(relay::forward).post(relay::forward),
         )
@@ -384,6 +404,8 @@ pub async fn serve(
         )
         .layer(Extension(proxy_service))
         .layer(Extension(Arc::new(Library::default())))
+    };
+    let mut router = api
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .with_state(app.clone());
     let web = match web {
@@ -407,7 +429,11 @@ pub async fn serve(
     let path = app.core.store().home().join("endpoint.json");
     write_private(&path, &serde_json::to_vec(&endpoint)?)?;
     let _guard = Serving(path);
-    worker::start(app, port, schedule);
+    if !maintenance {
+        worker::start(app, port, schedule);
+    }
+    #[cfg(target_os = "linux")]
+    crate::supervisor::ready(port, peer_addr).await?;
     eprintln!(
         "Agentdrome listening on http://127.0.0.1:{port} (use 'agentdrome ui' for the private link)"
     );

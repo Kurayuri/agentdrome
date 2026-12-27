@@ -61,7 +61,7 @@ pub(super) enum Service {
     },
 }
 
-pub(super) struct Unit {
+pub(crate) struct Unit {
     pub path: PathBuf,
     pub name: String,
 }
@@ -186,7 +186,7 @@ pub(super) fn systemctl(args: &[&str]) -> Result<String> {
 
 // No shell expansion. Disable systemd variable interpolation with the ':'
 // command prefix, quote path arguments and escape unit specifiers.
-fn quoted(path: &Path) -> Result<String> {
+pub(crate) fn quoted(path: &Path) -> Result<String> {
     let s = path.to_str().context("systemd paths must be UTF-8")?;
     ensure!(
         path.is_absolute() && !s.chars().any(char::is_control),
@@ -216,7 +216,7 @@ fn render(
     render_for(&env::current_exe()?, home, port, peer, web)
 }
 
-pub(super) fn render_for(
+pub(crate) fn render_for(
     executable: &Path,
     home: &Path,
     port: u16,

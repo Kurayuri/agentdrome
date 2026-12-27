@@ -172,7 +172,7 @@ impl Plugin {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Registry {
     pub(crate) plugins: BTreeMap<String, Plugin>,
     config: Settings,

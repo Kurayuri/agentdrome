@@ -1,0 +1,10 @@
+.service-grid { display: grid; gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
+.service-box { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; background: white; border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.service-box strong, .service-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.service-box strong svg { color: var(--indigo); }
+.service-box small { line-height: 1.65; overflow-wrap: anywhere; }
+.service-actions { margin-top: 6px; }
+@media (max-width: 700px) {
+  .service-grid { grid-template-columns: minmax(0,1fr); }
+  .service-box { padding: 14px; }
+}

@@ -61,12 +61,24 @@ impl App {
         let peers = store.get("paired")?.unwrap_or_default();
         let network = Network::new(node.clone(), identity, peers)?;
         let new_home = store.get::<Node>("identity")?.is_none();
+        #[cfg(target_os = "linux")]
+        let core = if crate::supervisor::maintenance() {
+            ensure!(!new_home, "maintenance requires an existing installation");
+            Core::maintenance(store, node)
+        } else {
+            Core::open(store, node, plugins()?, grants(new_home)).await?
+        };
+        #[cfg(not(target_os = "linux"))]
         let core = Core::open(store, node, plugins()?, grants(new_home)).await?;
         if let Some(identity) = network.hub_identity() {
             core.pin_hub(identity)?;
         }
         #[cfg(target_os = "linux")]
-        let probes = crate::probes::Jobs::open(core.store());
+        let probes = if crate::supervisor::maintenance() {
+            crate::probes::Jobs::default()
+        } else {
+            crate::probes::Jobs::open(core.store())
+        };
         Ok(Arc::new(Self {
             #[cfg(target_os = "linux")]
             probes,
@@ -90,6 +102,10 @@ impl App {
     }
 
     pub async fn dispatch(&self, req: Request, cli: bool) -> Outcome<Value> {
+        #[cfg(target_os = "linux")]
+        if crate::supervisor::maintenance() && req.method != "snapshot" {
+            return Err(forbidden());
+        }
         // A fleet query is local to the console. Peers only expose their
         // existing public snapshot and explicitly named read capabilities.
         if req.method == "doctor" && req.params == json!({}) {
@@ -189,6 +205,10 @@ impl App {
                 };
                 let mut snapshot = self.core.snapshot(nodes).await;
                 snapshot.host_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+                #[cfg(target_os = "linux")]
+                if crate::supervisor::maintenance() {
+                    return Ok(json!(snapshot));
+                }
                 crate::worker::advertise(self, &mut snapshot).await;
                 if from == Origin::Remote {
                     snapshot.retain_public();
@@ -283,6 +303,12 @@ impl App {
 #[async_trait]
 impl Handler for App {
     async fn handle(&self, peer: &str, req: Request, events: Events) -> Outcome<Value> {
+        #[cfg(target_os = "linux")]
+        if crate::supervisor::maintenance()
+            && !matches!(req.method.as_str(), "snapshot" | crate::management::RPC)
+        {
+            return Err(forbidden());
+        }
         match self.core.node.role {
             Role::Node if self.network.hub().as_deref() == Some(peer) => {
                 #[cfg(target_os = "linux")]

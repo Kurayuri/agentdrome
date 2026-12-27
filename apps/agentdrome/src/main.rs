@@ -16,6 +16,8 @@ mod native;
 mod probes;
 mod proxy;
 mod relay;
+#[cfg(target_os = "linux")]
+mod supervisor;
 mod worker;
 
 use clap::Parser;

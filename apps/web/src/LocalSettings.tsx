@@ -362,26 +362,33 @@ function LocalControls() {
         <Pending />
       )}
       {proposal && <Review op={proposal} apply={apply} busy={busy} close={() => setProposal(undefined)} />}
-      <details className="panel local-service">
-        <summary>Linux 后台服务</summary>
-        <p>
-          在本机终端执行。使用自定义数据目录时，每条命令都需指定同一 <code>--home</code>
-          。先停止手动启动的服务。
-        </p>
-        <pre>
-          {[
-            'agentdrome service install --apply',
-            'agentdrome service start --apply',
-            'agentdrome service enable --apply',
-            'agentdrome service status',
-          ].join('\n')}
-        </pre>
-        <p>
-          默认随用户登录启动。需要开机即运行时，给 enable 加 <code>--linger</code>
-          ，这会影响该用户的全部服务。停止、禁用自启和卸载分别使用 stop、disable 和 uninstall，变更时加{' '}
-          <code>--apply</code>。卸载保留本机数据。
-        </p>
-      </details>
+      {admin ? (
+        <details className="panel local-service">
+          <summary>Linux 后台服务</summary>
+          <p>在顶部“管理中心”选择“用户服务”，核对独立管理组件和业务状态后，再管理启停、后台运行与自启。</p>
+        </details>
+      ) : (
+        <details className="panel local-service">
+          <summary>Linux 后台服务</summary>
+          <p>
+            在本机终端执行。使用自定义数据目录时，每条命令都需指定同一 <code>--home</code>
+            。先停止手动启动的服务。
+          </p>
+          <pre>
+            {[
+              'agentdrome service install --apply',
+              'agentdrome service start --apply',
+              'agentdrome service enable --apply',
+              'agentdrome service status',
+            ].join('\n')}
+          </pre>
+          <p>
+            默认随用户登录启动。需要开机即运行时，给 enable 加 <code>--linger</code>
+            ，这会影响该用户的全部服务。停止、禁用自启和卸载分别使用 stop、disable 和 uninstall，变更时加{' '}
+            <code>--apply</code>。卸载保留本机数据。
+          </p>
+        </details>
+      )}
     </>
   )
 }
