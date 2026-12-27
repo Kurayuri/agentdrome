@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""Preview or change one user's Agentdrome LaunchAgent. Python 3.10+."""
+import argparse
+import base64
+from contextlib import contextmanager, nullcontext
+import ctypes
+import errno
+import fcntl
+from functools import cache
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import plistlib
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+MAX_PLIST = 64 * 1024
+MAX_INDEX = 2 * 1024 * 1024
+PREFIX = b"<!-- Agentdrome LaunchAgent v1 "
+ACTIONS = ("status", "install", "start", "stop", "restart", "enable", "disable",
+           "uninstall", "switch", "rollback")
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest(text):
+    require(isinstance(text, str) and re.fullmatch("[a-f0-9]{64}", text), "expected a lowercase SHA-256")
+    return text
+
+
+def absolute(text):
+    require(isinstance(text, str) and text.isprintable(), "invalid characters in path")
+    path = Path(text)
+    require(path.is_absolute() and not text.startswith("//") and ".." not in path.parts
+            and 1 < len(path.parts) <= 65, "use a local absolute path without parent traversal")
+    return path
+
+
+@cache
+def system_acl():
+    # Fixed system library only. Declare all pointer arguments explicitly.
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    ptr = ctypes.c_void_p
+    lib.acl_get_fd_np.restype = ptr
+    lib.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
+    lib.acl_get_entry.argtypes = [ptr, ctypes.c_int, ctypes.POINTER(ptr)]
+    lib.acl_get_tag_type.argtypes = [ptr, ctypes.POINTER(ctypes.c_int)]
+    lib.acl_free.argtypes = [ptr]
+    return lib
+
+
+def no_acl_grants(fd):
+    # Mirrors crates/platform/src/macos/acl.rs. Use a descriptor and reject
+    # even inheritable allow entries. Default deny-delete ACLs are fine.
+    if sys.platform != "darwin":  # POSIX fixtures. The CLI itself requires macOS.
+        return
+    lib = system_acl()
+    acl = lib.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
+    if not acl:
+        require(ctypes.get_errno() == errno.ENOENT, "cannot verify extended permissions")
+        return
+    handle = ctypes.c_void_p(acl)
+    try:
+        for index in range(129):
+            entry = ctypes.c_void_p()
+            if lib.acl_get_entry(handle, -1 if index else 0, ctypes.byref(entry)) != 0:
+                require(ctypes.get_errno() == errno.EINVAL, "incomplete ACL")
+                return
+            tag = ctypes.c_int()
+            require(entry.value and lib.acl_get_tag_type(entry, ctypes.byref(tag)) == 0
+                    and tag.value == 2, "extended ACL grants are not supported")
+        raise Refused("oversized ACL")
+    finally:
+        lib.acl_free(handle)
+
+
+@contextmanager
+def checked(path, *, directory=False, private=False):
+    original = path.lstat()
+    require(stat.S_ISDIR(original.st_mode) if directory else stat.S_ISREG(original.st_mode),
+            "unexpected file or directory type")
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    fd = os.open(path, flags | (os.O_DIRECTORY if directory else 0))
+    try:
+        meta = os.fstat(fd)
+        require(os.path.samestat(original, meta), "file changed while opening")
+        require((stat.S_ISDIR(meta.st_mode) if directory else
+                 stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1), "unexpected type or shared file")
+        require(meta.st_uid in (0, os.geteuid()) and not meta.st_mode & 0o022, "untrusted owner or mode")
+        if private:
+            require(meta.st_uid == os.geteuid()
+                    and stat.S_IMODE(meta.st_mode) == (0o700 if directory else 0o600),
+                    "expected private mode 0700 for a directory or 0600 for a file")
+        no_acl_grants(fd)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_small(path, limit, private=False):
+    with checked(path, private=private) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+        data = stream.read(limit + 1)
+        require(len(data) <= limit, "oversized file")
+        return data
+
+
+def tree(root):
+    """Stream regular files only, including hidden entries. Never follow links."""
+    entries = []
+    stack = [root]
+    while stack:
+        path = stack.pop()
+        with checked(path, directory=True) as fd:
+            for name in sorted(os.listdir(fd)):
+                require(name.isprintable(), "invalid file name")
+                item = path / name
+                if stat.S_ISDIR(item.lstat().st_mode):
+                    stack.append(item)
+                    entries.append([str(item.relative_to(root)), None])
+                    continue
+                checksum = hashlib.sha256()
+                with checked(item) as src, os.fdopen(src, "rb", closefd=False) as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        checksum.update(chunk)
+                entries.append([str(item.relative_to(root)), checksum.hexdigest()])
+    return dict(sorted(entries))
+
+
+def verify_release(package):
+    root = absolute(package["path"])
+    manifest = read_small(root / "SHA256SUMS", MAX_INDEX)
+    require(sha(manifest) == digest(package["sha256"]), "release manifest does not match the pin")
+    rows = {}
+    for row in manifest.decode("utf-8").splitlines():
+        key, sep, name = row.partition("  ")
+        require(sep and name and name not in rows, "invalid or duplicate manifest row")
+        rows[name] = digest(key)
+    actual = {name: value for name, value in tree(root).items() if value is not None}
+    require(actual.pop("SHA256SUMS", None) == package["sha256"] and rows == actual,
+            "release is incomplete or has changed")
+    require("agentdrome" in rows and "web/index.html" in rows, "expected a complete node bundle")
+    binaries = {n for n in rows if "/" not in n and (n == "agentdrome" or n.startswith("agentdrome-"))}
+    require(all(os.access(root / n, os.X_OK) for n in binaries), "missing executable permission")
+    return binaries
+
+
+def listener(value):
+    if value is None:
+        return None
+    require(isinstance(value, str), "invalid peer listener")
+    host, _, port = value.rpartition(":")
+    require(re.fullmatch("[0-9]{1,5}", port) and 0 < int(port) <= 65535 and "%" not in host,
+            "use an IP and a nonzero peer port")
+    try:
+        if host.startswith("[") and host.endswith("]"):
+            return f"[{ipaddress.IPv6Address(host[1:-1])}]:{int(port)}"
+        return f"{ipaddress.IPv4Address(host)}:{int(port)}"
+    except ValueError as error:
+        raise Refused("use an IP address, with brackets for IPv6") from error
+
+
+def command(home, record):
+    root = absolute(record["current"]["path"])
+    cmd = [str(root / "agentdrome"), "--home", str(home), "serve",
+           "--port", str(record["port"]), "--web-dir", str(root / "web")]
+    peer = listener(record["peer_listen"])
+    if peer:
+        cmd.extend(["--peer-listen", peer])
+    return cmd
+
+
+def plist(label, home, record):
+    argv = command(home, record)
+    body = plistlib.dumps({
+        "Label": label,
+        "Program": argv[0],
+        "ProgramArguments": argv,
+        "RunAtLoad": record["enabled"],
+        "ProcessType": "Background",
+        "Umask": 0o077,
+        "ExitTimeOut": 25,
+    })
+    # Keep the checked release and one previous pin in the same atomic write
+    # as the plist. A comment does not add private keys to launchd's schema.
+    return body + PREFIX + base64.b64encode(canonical(record)) + b" -->\n"
+
+
+def parse_plist(label, home, data):
+    try:
+        encoded = data.split(PREFIX, 1)[1].split(b" -->\n", 1)[0]
+        entry = json.loads(base64.b64decode(encoded, validate=True))
+        require(set(entry) == {"current", "previous", "port", "peer_listen", "enabled"}
+                and type(entry["port"]) is int and 0 < entry["port"] < 65536
+                and type(entry["enabled"]) is bool, "bad LaunchAgent settings")
+        for section in ("current", "previous"):
+            item = entry[section]
+            if section == "previous":
+                if item is None:
+                    continue
+                digest(item["cold"])
+            require(set(item) == ({"path", "sha256"} if section == "current" else
+                                 {"path", "sha256", "cold"}), "bad release metadata")
+            absolute(item["path"])
+            digest(item["sha256"])
+        require(plist(label, home, entry) == data, "LaunchAgent was edited or belongs to another node")
+        return entry
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError) as error:
+        raise Refused("unrecognized LaunchAgent, leave it in place") from error
+
+
+class Launchd:
+    """Talk only to this user's GUI domain. Do not print launchctl environment data."""
+
+    def __init__(self, uid, user_home):
+        self.domain = f"gui/{uid}"
+        self.env = {"HOME": str(user_home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+
+    def call(self, *args):
+        return subprocess.run(["/bin/launchctl", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              env=self.env, timeout=30, check=False)
+
+    def state(self, label, path, home, record):
+        target = f"{self.domain}/{label}"
+        reply = self.call("print", target)
+        if reply.returncode:
+            require(reply.returncode == 113 and f'Could not find service "{label}"'.encode() in reply.stderr,
+                    "cannot verify the current GUI service, sign in to the user's local desktop")
+            return "unloaded"
+        # 'print' is diagnostic output. If its format changes, do not operate
+        # on a job whose origin we cannot verify.
+        require(record, "an unmanaged job already has this label")
+        fields = reply.stdout.decode("utf-8").splitlines()
+        # The output may also contain nested coalition and environment
+        # fields called 'state' or 'path'. Only accept top-level properties.
+        levels = [line[:len(line)-len(line.lstrip(" \t"))] for line in fields
+                  if line.startswith((" ", "\t")) and " = " in line]
+        require(levels, "unrecognized launchctl output")
+        indent = min(levels, key=len)
+
+        def field(key):
+            prefix = indent + key + " = "
+            found = [line[len(prefix):] for line in fields if line.startswith(prefix)]
+            require(len(found) == 1, "cannot identify the existing launchd job")
+            return found[0]
+        argv = command(home, record)
+        require(field("path") == str(path) and field("program") == argv[0],
+                "the loaded launchd job belongs to another installation")
+        starts = [i for i, row in enumerate(fields) if row == indent + "arguments = {"]
+        require(len(starts) == 1, "cannot identify the loaded arguments")
+        start = starts[0] + 1
+        actual = [line.lstrip(" \t") for line in fields[start:start + len(argv) + 1]]
+        require(actual == [*argv, "}"],
+                "the loaded launchd job has different arguments")
+        return "running" if field("state") == "running" else "loaded"
+
+    def change(self, action, target, *args):
+        reply = self.call(action, target, *args)
+        require(reply.returncode == 0, f"launchctl {action} failed, check service status before retrying")
+
+    def version(self, root, home):
+        """Only after confirmation, perform a read-only platform and version check."""
+        def invoke(*args):
+            result = subprocess.run([root / "agentdrome", "--home", home, *args], env=self.env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+            require(result.returncode == 0, "could not verify the selected node executable")
+            return result.stdout
+        report = json.loads(invoke("--json", "platform"))
+        require(isinstance(report, dict) and report.get("platform") == "macos"
+                and report.get("host") == "enabled", "this executable cannot serve a macOS node")
+        version = re.fullmatch(rb"agentdrome ([0-9]+)\.([0-9]+)\.([0-9]+)\s*", invoke("--version"))
+        require(version, "unsupported release version")
+        return tuple(map(int, version.groups()))
+
+
+class Service:
+    def __init__(self, account, home, manager):
+        self.account = account
+        self.home = home
+        self.manager = manager
+        self.label = "org.agentdrome.node." + sha(os.fsencode(home))[:20]
+        self.path = account / "Library/LaunchAgents" / (self.label + ".plist")
+        self.target = f"{manager.domain}/{self.label}"
+
+    def directory(self, path, *, missing=False, private=False):
+        # Keep the agent, its packages and the node under a single trusted
+        # user root. No external volume, alias or privileged install.
+        require(path.is_relative_to(self.account) and path != self.account, "select a directory under this user's home")
+        current = self.account
+        for part in path.relative_to(self.account).parts:
+            current = current / part
+            try:
+                with checked(current, directory=True, private=private and current == path):
+                    pass
+            except FileNotFoundError:
+                if missing and current == path:
+                    return False
+                raise
+        return True
+
+    def package(self, package):
+        path = absolute(package["path"])
+        require(not path.is_relative_to(self.home) and not self.home.is_relative_to(path),
+                "select distinct installation and data directories")
+        self.directory(path)
+        return verify_release(package)
+
+    def current(self):
+        if not self.directory(self.path.parent, missing=True):
+            return None
+        try:
+            data = read_small(self.path, MAX_PLIST, private=True)
+        except FileNotFoundError:
+            return None
+        return parse_plist(self.label, self.home, data)
+
+    def publish(self, before, after):
+        if not self.directory(self.path.parent, missing=True):
+            self.path.parent.mkdir(mode=0o700)
+        self.directory(self.path.parent)
+        require(self.current() == before, "LaunchAgent changed after preview")
+        if after is None:
+            self.path.unlink()
+        else:
+            data = plist(self.label, self.home, after)
+            require(len(data) <= MAX_PLIST, "LaunchAgent metadata is too large")
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=".agentdrome-", delete=False) as out:
+                source = Path(out.name)
+                try:
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+                    require(read_small(source, MAX_PLIST, private=True) == data, "LaunchAgent readback failed")
+                    if before is None:
+                        os.link(source, self.path)
+                    else:
+                        source.replace(self.path)
+                finally:
+                    source.unlink(missing_ok=True)
+        with checked(self.path.parent, directory=True) as directory:
+            os.fsync(directory)
+
+    def transition(self, record, state, action):
+        if state != "unloaded":
+            self.manager.change("bootout", self.target)
+            self.wait(record, "unloaded")
+        if action != "stop":
+            with checked(self.home / "host.lock") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            previous = self.endpoint_stamp()
+            self.manager.change("bootstrap", self.manager.domain, str(self.path))
+            if not record["enabled"]:
+                self.manager.change("kickstart", self.target)
+            self.wait(record, "running", previous)
+
+    def endpoint_stamp(self):
+        # A successful serve publishes a *new* endpoint. Do not read or log
+        # the CLI or Web credentials inside it.
+        try:
+            with checked(self.home / "endpoint.json", private=True) as fd:
+                meta = os.fstat(fd)
+                return meta.st_dev, meta.st_ino, meta.st_ctime_ns
+        except FileNotFoundError:
+            return None
+
+    def wait(self, record, desired, previous=None):
+        until = time.monotonic() + 30
+        while True:
+            if self.manager.state(self.label, self.path, self.home, record) == desired:
+                if desired == "unloaded" or self.endpoint_stamp() not in (None, previous):
+                    return
+            require(time.monotonic() < until, "launchd did not reach the expected state, check status")
+            time.sleep(.25)
+
+    def run(self, args):
+        action = args.action
+        with checked(self.account, directory=True):
+            self.directory(self.home, private=True)
+        with checked(self.home, directory=True, private=True) as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stopped = action in ("install", "switch", "rollback")
+            lock = checked(self.home / "host.lock") if stopped else nullcontext()
+            with lock as host:
+                if stopped:
+                    fcntl.flock(host, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with checked(self.home / "host.sqlite3"):
+                        pass
+                return self.plan(args)
+
+    def plan(self, args):
+        action = args.action
+        before = self.current()
+        state = self.manager.state(self.label, self.path, self.home, before)
+        report = dict(action=action, state=state, label=self.label, plist=str(self.path),
+                      home=str(self.home), installed=bool(before), settings=before)
+        if action == "status":
+            return report
+        require((before is None) == (action == "install"), "use install for a new job and switch for an existing job")
+        after = before.copy() if before else {}
+        if action in ("install", "switch", "rollback", "uninstall"):
+            require(state == "unloaded" and not after.get("enabled"), "disable automatic login and stop the service first")
+        if action == "install":
+            require(1 <= args.port <= 65535, "port must be between 1 and 65535")
+            after = dict(port=args.port, peer_listen=listener(args.peer_listen), enabled=False, previous=None,
+                         current=dict(path=str(absolute(args.release)), sha256=digest(args.sha256)))
+        elif action == "switch":
+            after.update(previous={**before["current"], "cold": sha(canonical(tree(self.home)))},
+                         current=dict(path=str(absolute(args.release)), sha256=digest(args.sha256)))
+        elif action == "rollback":
+            prior = before["previous"]
+            require(prior and prior["sha256"] == digest(args.sha256), "no previous release matching this pin")
+            require(prior["cold"] == sha(canonical(tree(self.home))),
+                    "node data changed since the switch, preserve all new data and restore a verified matching backup first")
+            after.update(previous=None, current=dict(path=prior["path"], sha256=prior["sha256"]))
+        elif action in ("enable", "disable"):
+            after["enabled"] = action == "enable"
+        elif action == "uninstall":
+            after = None
+        elif action == "start":
+            require(state != "running", "already running")
+        elif action == "stop":
+            require(state != "unloaded", "already stopped")
+        check_bundle = action in ("install", "switch", "rollback", "start", "restart", "enable")
+        if check_bundle:
+            binaries = self.package(after["current"])
+            if action == "switch":
+                require(self.package(before["current"]) <= binaries, "new release is missing installed plugins")
+                require(not os.path.samefile(after["current"]["path"], before["current"]["path"]),
+                        "preserve the original release in a separate directory")
+        report["next"] = after
+        report["plan_sha256"] = sha(canonical(report))
+        if not args.apply:
+            return dict(report, status="preview")
+        require(args.expect == report["plan_sha256"], "confirmation does not match the current preview")
+        if check_bundle:
+            version = self.manager.version(absolute(after["current"]["path"]), self.home)
+            if action == "switch":
+                require(version >= self.manager.version(absolute(before["current"]["path"]), self.home),
+                        "use rollback for a downgrade")
+            self.package(after["current"])
+            if action in ("switch", "rollback"):
+                saved = after if action == "switch" else before
+                require(saved["previous"]["cold"] == sha(canonical(tree(self.home))),
+                        "node data changed during the release check")
+        require(self.current() == before and self.manager.state(self.label, self.path, self.home, before) == state,
+                "service changed after preview")
+        if action in ("start", "stop", "restart"):
+            self.transition(before, state, action)
+        else:
+            self.publish(before, after)
+        return dict(report, status="applied", state=self.manager.state(self.label, self.path, self.home, after),
+                    installed=bool(after), settings=after)
+
+
+def options(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(required=True, dest="action")
+    for name in ACTIONS:
+        cmd = sub.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--home", required=True, help="initialized absolute node directory")
+        if name in ("install", "switch"):
+            cmd.add_argument("--release", required=True, help="absolute directory of the complete node bundle")
+        if name in ("install", "switch", "rollback"):
+            cmd.add_argument("--sha256", required=True, help="trusted lowercase SHA-256 of SHA256SUMS")
+        if name == "install":
+            cmd.add_argument("--port", type=int, default=7840)
+            cmd.add_argument("--peer-listen", help="explicit hub IP:port or [IPv6]:port for node connections")
+        if name != "status":
+            cmd.add_argument("--apply", action="store_true")
+            cmd.add_argument("--expect", help="plan_sha256 from the same preview")
+    args = parser.parse_args(argv)
+    expect = getattr(args, "expect", None)
+    if expect is not None:
+        digest(expect)
+    if bool(getattr(args, "apply", False)) != (expect is not None):
+        parser.error("supply --expect and --apply together after reviewing the preview")
+    return args
+
+
+def main():
+    args = options()
+    require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0,
+            "run as the signed-in macOS user")
+    user = absolute(pwd.getpwuid(os.getuid()).pw_dir)
+    for parent in (*reversed(user.parents), user):
+        with checked(parent, directory=True):
+            pass
+    agent = Service(user, absolute(args.home), Launchd(os.getuid(), user))
+    print(json.dumps(agent.run(args), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Refused, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(str(error)) from None
