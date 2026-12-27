@@ -2,7 +2,7 @@
 //! checking names, old bindings and changes to a component's authority.
 use super::*;
 use crate::registry::Plugin;
-use agentdrome_contracts::{Manifest, PluginInfo, PluginSource};
+use agentdrome_contracts::{PluginInfo, PluginSource};
 
 pub(super) fn retained(home: &Path, id: &str) -> bool {
     ["data", "cordis"].iter().any(|dir| {
@@ -33,9 +33,14 @@ fn expands(old: &Component, new: &Component) -> bool {
         })
 }
 
-fn supports(m: &Manifest, app: &str, instance: &str) -> bool {
-    (m.apps.is_empty() || m.apps.iter().any(|a| a == app))
-        && (m.instances.is_empty() || m.instances.iter().any(|i| i == instance))
+fn preserves_scope(bound: &str, before: &[String], after: &[String]) -> bool {
+    // A stored wildcard covers the declared targets. Keep it only when
+    // the declaration is unchanged, including the unrestricted case.
+    if bound.is_empty() {
+        before == after
+    } else {
+        after.is_empty() || after.iter().any(|target| target == bound)
+    }
 }
 
 impl Registry {
@@ -89,8 +94,12 @@ impl Registry {
         for binding in self.config.bindings.iter().filter(|b| b.plugin == m.id) {
             let cap = &binding.capability;
             if m.find(cap).is_none()
-                || !supports(m, &binding.app, &binding.instance)
-                || old.is_none_or(|prior| prior.manifest.find(cap) != m.find(cap))
+                || old.is_none_or(|prior| {
+                    let prev = &prior.manifest;
+                    prev.find(cap) != m.find(cap)
+                        || !preserves_scope(&binding.app, &prev.apps, &m.apps)
+                        || !preserves_scope(&binding.instance, &prev.instances, &m.instances)
+                })
                 || (replacement && self.migration_required(cap))
             {
                 return Err(bad(

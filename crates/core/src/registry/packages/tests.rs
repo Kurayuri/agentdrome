@@ -1,3 +1,4 @@
+mod bindings;
 mod pages;
 mod recovery;
 mod release;
@@ -25,10 +26,16 @@ struct Fixture {
 
 impl Fixture {
     fn build(self) -> Arc<PackageCandidate> {
+        self.build_for(&[], &[])
+    }
+
+    fn build_for(self, apps: &[&str], instances: &[&str]) -> Arc<PackageCandidate> {
         let version = format!("{}.0.0", self.version);
         let mut meter = Manifest::new("meter", "Meter", "")
             .version(&version)
             .capability(Capability::new("meter.read", "Read", Effect::Read));
+        meter.apps = apps.iter().map(|a| a.to_string()).collect();
+        meter.instances = instances.iter().map(|i| i.to_string()).collect();
         if self.local_meter {
             meter = meter.capability(
                 Capability::new("meter.local", "Local", Effect::Read).visibility(Visibility::Local),
