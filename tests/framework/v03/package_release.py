@@ -1,8 +1,11 @@
-"""K02–K03. Directory package authority, atomic updates and rollback through a real host."""
+"""K02–K03, T03. Directory packages, rollback and runtime repair through a real host."""
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -11,7 +14,9 @@ import unittest
 import cordis_assets
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from support import Host, ROOT, until
+from cordis_distribution import RuntimeHost
+from rust_sdk import DOUBLE, PROGRAM, PROVIDER
+from support import BIN, ROOT, until
 
 if "--require-node" in sys.argv:
     sys.argv.remove("--require-node")
@@ -69,7 +74,9 @@ class Release(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.host = Host(temp.name, "release", "standalone")
+        self.tools = Path(temp.name) / "tools"
+        self.tools.mkdir()
+        self.host = RuntimeHost(temp.name, "release", self.tools)
         self.addCleanup(self.host.stop)
         self.initial = release(self.host.root / "old")
         self.new = self.host.root / "candidate"
@@ -105,6 +112,75 @@ class Release(unittest.TestCase):
             reply = self.host.invoke(f"{name}.show")
             self.assertEqual((reply["version"], reply["mode"]), (version, "service"))
 
+    def waiting(self):
+        status = self.host.json("plugin", "doctor")["scripts"]
+        self.assertEqual(status["mode"], "service")
+        return {r["plugin"] for r in status["plugins"] if r["state"] == "waiting_runtime"
+                and r["retryable"] and r["last_error"] == "cordis_node_missing"} == set(IDS)
+
+    def test_no_node_keeps_rust_and_ledger_live_and_respects_disable_after_repair(self):
+        node = cordis_assets.node24()
+        host = self.host
+        self.assertNotIn("AGENTDROME_NODE_BIN", host.env)
+        self.assertIsNone(shutil.which("node", path=host.env["PATH"]))
+        host.start()
+        self.confirm("install", self.initial)
+        for name in IDS:
+            host.json("plugin", "enable", name, "--apply")
+        until(self.waiting, "both scripts waiting on an empty PATH")
+        records = self.records()
+        for name in IDS:
+            self.assertTrue(records[name]["enabled"])
+            host.invoke(name + ".show", fail=True)
+
+        # Install the bare Rust v1 example from this exact distribution.
+        source = BIN.with_name("examples") / PROGRAM
+        if not BIN.with_name("agentdrome-builtins.json").is_file():
+            source = BIN.with_name(PROGRAM.name)
+        installed = host.json("plugin", "install", source, "--trust")
+        self.assertEqual((installed["manifest"]["id"], installed["execution"]), (PROVIDER, "process_v1"))
+        host.json("plugin", "enable", PROVIDER, "--apply")
+        self.assertEqual(host.invoke(DOUBLE, {"value": 21}), {"doubled": 42})
+
+        # Exercise a real write and replay through the public host operation.
+        snapshot = host.root / "synthetic.db"
+        with closing(sqlite3.connect(snapshot)) as db:
+            db.executescript((ROOT / "plugins/telemetry/src/tests/v3.sql").read_text())
+        data = {"sources": [{"path": str(snapshot)}]}
+        self.assertEqual(host.invoke("telemetry.import", data, apply=True)["inserted"], 3)
+        self.assertEqual(host.invoke("telemetry.import", data, apply=True)["duplicates"], 3)
+        summary = host.invoke("telemetry.summary")
+        self.assertEqual((summary["requests"], summary["cost_usd"]), (5, "0.1"))
+        self.assertEqual((summary["input"], summary["output"], summary["cache_read"],
+                          summary["cache_write"]), (1100, 20, 3, 2))
+        quota, = host.invoke("telemetry.quota")["observations"]
+        self.assertEqual(quota["metrics"][0]["percent"], 35.0)
+        self.assertTrue(self.waiting())
+        self.assertFalse(list((host.home / "cordis").glob("*/audit.log")))
+
+        active, disabled = IDS
+        host.json("plugin", "disable", disabled, "--apply")
+        (self.tools / "node").symlink_to(node)
+        self.assertEqual(host.json("plugin", "retry", active, "--apply")["state"], "ready")
+
+        def verify(starts):
+            records = self.records()
+            self.assertTrue(records[active]["enabled"])
+            self.assertFalse(records[disabled]["enabled"])
+            self.assertEqual(host.invoke(active + ".show")["mode"], "service")
+            host.invoke(disabled + ".show", fail=True)
+            log = (host.home / "cordis" / active / "audit.log").read_text().splitlines()
+            self.assertEqual(log.count("enter service 1.0.0"), starts)
+            self.assertFalse((host.home / "cordis" / disabled / "audit.log").exists())
+            self.assertEqual(host.invoke(DOUBLE, {"value": 21}), {"doubled": 42})
+            self.assertEqual(host.invoke("telemetry.summary"), summary)
+            self.assertEqual(host.invoke("telemetry.quota")["observations"], [quota])
+
+        verify(1)
+        host.stop()
+        host.start()
+        verify(2)
+
     def test_retry_and_diagnostics_target_only_the_reviewed_worker(self):
         node = cordis_assets.node24()
         host = self.host
@@ -116,18 +192,12 @@ class Release(unittest.TestCase):
         for name in IDS:
             host.json("plugin", "enable", name, "--apply")
 
-        def waiting():
-            status = host.json("plugin", "doctor")["scripts"]
-            self.assertEqual(status["mode"], "service")
-            return {r["plugin"] for r in status["plugins"] if r["state"] == "waiting_runtime"
-                    and r["retryable"] and r["last_error"] == "cordis_node_missing"} == set(IDS)
-
-        until(waiting, "both scripts waiting for Node")
+        until(self.waiting, "both scripts waiting for Node")
         self.assertEqual(host.json("plugin", "retry", IDS[0])["status"], "preview")
         self.assertEqual(host.json("plugin", "retry", IDS[0], "--apply")["state"],
                          "waiting_runtime")
         missing.symlink_to(node)
-        self.assertTrue(waiting())
+        self.assertTrue(self.waiting())
         self.assertFalse(list((host.home / "cordis").glob("*/audit.log")))
         ready = host.json("plugin", "retry", IDS[0], "--apply")
         self.assertEqual(ready["state"], "ready")
