@@ -425,8 +425,14 @@ class Service:
             after = dict(port=args.port, peer_listen=listener(args.peer_listen), enabled=False, previous=None,
                          current=dict(path=str(absolute(args.release)), sha256=digest(args.sha256)))
         elif action == "switch":
+            # Distinct builds may share a version. A copy must not displace the
+            # rollback pin, and a previous build must pass the cold-state check.
+            target = digest(args.sha256)
+            require(target != before["current"]["sha256"], "choose a distinct release in a separate directory")
+            prior = before["previous"]
+            require(not prior or target != prior["sha256"], "use rollback for the previous release")
             after.update(previous={**before["current"], "cold": sha(canonical(tree(self.home)))},
-                         current=dict(path=str(absolute(args.release)), sha256=digest(args.sha256)))
+                         current=dict(path=str(absolute(args.release)), sha256=target))
         elif action == "rollback":
             prior = before["previous"]
             require(prior and prior["sha256"] == digest(args.sha256), "no previous release matching this pin")
