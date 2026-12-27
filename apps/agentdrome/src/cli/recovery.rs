@@ -5,6 +5,7 @@ mod envelope;
 mod files;
 mod proof;
 mod state;
+pub(crate) mod supervised;
 #[cfg(test)]
 mod tests;
 

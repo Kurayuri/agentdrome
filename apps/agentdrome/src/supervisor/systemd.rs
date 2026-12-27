@@ -79,25 +79,39 @@ fn generated(launch: &Deployment, unit: &FileUnit) -> Result<String> {
     if let Some(web) = launch.web.as_ref() {
         command.push_str(&format!(" --web-dir {}", quoted(web)?));
     }
-    // Preserve the explicitly deployed origin. Never serialize session
-    // credentials, plugin settings or the other contents of the environment.
-    let origin = if let Some(value) = env::var_os("AGENTDROME_CONSOLE_ORIGIN") {
-        let value = value.to_str().context("invalid console origin")?;
+    // Only deployment configuration may survive the handoff. Never serialize
+    // session tokens, a signing key, or arbitrary environment variables.
+    let mut settings = String::new();
+    for variable in [
+        "AGENTDROME_CONSOLE_ORIGIN",
+        "AGENTDROME_RELEASES",
+        "AGENTDROME_RELEASE_KEY",
+    ] {
+        let Some(value) = env::var_os(variable) else {
+            continue;
+        };
+        let value = value.to_str().context("invalid deployment setting")?;
         ensure!(
-            value.starts_with("https://") && !value.chars().any(char::is_control),
-            "invalid console origin"
+            !value.chars().any(char::is_control),
+            "invalid deployment setting"
         );
-        format!(
-            "Environment=\"AGENTDROME_CONSOLE_ORIGIN={}\"\n",
-            value
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('%', "%%")
-        )
-    } else {
-        String::new()
-    };
-    Ok(unit.marked(&format!("[Unit]\nDescription=Agentdrome local supervisor\n\n[Service]\nType=exec\nUMask=0077\n{origin}ExecStart={command}\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n")))
+        if variable == "AGENTDROME_CONSOLE_ORIGIN" {
+            ensure!(value.starts_with("https://"), "invalid console origin");
+        }
+        if variable == "AGENTDROME_RELEASE_KEY" {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            ensure!(
+                STANDARD.decode(value)?.len() == 32,
+                "invalid release public key"
+            );
+        }
+        let escaped = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%");
+        settings.push_str(&format!("Environment=\"{variable}={escaped}\"\n"));
+    }
+    Ok(unit.marked(&format!("[Unit]\nDescription=Agentdrome local supervisor\n\n[Service]\nType=exec\nUMask=0077\n{settings}ExecStart={command}\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n")))
 }
 
 fn matches_file(unit: &FileUnit, expected: &str) -> bool {

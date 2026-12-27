@@ -1,0 +1,16 @@
+.updates, .update-box, .update-entry > div:first-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.updates { gap: 14px; }
+.update-box { padding: 18px; border: 1px solid var(--line); background: white; border-radius: 10px; }
+.update-header, .update-buttons, .update-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-header, .update-entry { justify-content: space-between; }
+.update-entry { border-top: 1px solid var(--line); padding-top: 12px; }
+.update-entry > div:first-child { gap: 4px; flex: 1 1 300px; min-width: 0; }
+.update-box small, .update-box span { line-height: 1.55; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .update-box { padding: 14px; }
+  .update-entry > div:first-child { flex-basis: 100%; }
+}

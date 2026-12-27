@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { ChevronRight, History } from 'lucide-react'
 import type { Host } from './contracts'
+import { useDashboard } from './dashboard'
+import { useIdentity } from './identity/Identity'
 import { Modal, Notice, time } from './ui'
 
 const actions = { switch: '版本切换', rollback: '版本回退' }
@@ -189,6 +191,8 @@ export function ServiceHistory({
   at: number
 }) {
   const [open, setOpen] = useState(false)
+  const { admin } = useIdentity()
+  const { openManagement, snapshot } = useDashboard()
   const history = service.history
   const latest = history?.[0]
   return (
@@ -230,7 +234,17 @@ export function ServiceHistory({
                 </ol>
               </>
             )}
-            <LocalSteps />
+            {admin ? (
+              <div className="stack">
+                <small>此处显示旧版维护历史。请在管理中心的“升级与恢复”查看签名版本、实时批次及备份。跨节点升级从中心本机发起。</small>
+                {openManagement && host.id === snapshot.node.id && (
+                  <button className="btn" type="button" onClick={() => {
+                    setOpen(false)
+                    openManagement('updates')
+                  }}>打开升级与恢复</button>
+                )}
+              </div>
+            ) : <LocalSteps />}
           </div>
           <footer>
             <button className="btn" onClick={() => setOpen(false)}>

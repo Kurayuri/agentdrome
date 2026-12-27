@@ -9,9 +9,9 @@ mod platform;
 mod proxy;
 mod quota;
 #[cfg(target_os = "linux")]
-mod recovery;
+pub(crate) mod recovery;
 #[cfg(target_os = "linux")]
-mod rollout;
+pub(crate) mod rollout;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 #[cfg(target_os = "linux")]

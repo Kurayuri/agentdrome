@@ -1,90 +1,23 @@
-//! Supervisor run loop. It never opens the host database, imports the
-//! distribution, or executes a plugin. Exactly one child owns the home.
+//! Supervisor run loop. Exactly one child owns the home. Cold maintenance
+//! starts once the child has exited and never executes plugins in the parent.
 use super::{
     model::{Intent, Stage, State, Status, UnitState},
-    systemd,
+    process::{Deployment, Process, take_ownership},
+    systemd, updates,
     wire::{self, Reply, Request},
 };
 use agentdrome_contracts::Role;
 use agentdrome_core::{private_dir, write_private};
 use agentdrome_platform::files::read_owned;
-use anyhow::{Context, Result, bail, ensure};
-use rustix::process::{Pid, Signal, kill_process};
-use std::{
-    fs::{File, TryLockError},
-    net::SocketAddr,
-    path::{Path, PathBuf},
-    process::{Stdio, id},
-    time::Duration,
-};
+use anyhow::{Result, bail, ensure};
+use std::{path::PathBuf, process::id, time::Duration};
 use tokio::{
-    net::UnixListener,
-    process::{Child, Command},
     signal::unix::{SignalKind, signal},
     time::{Instant, sleep, timeout},
 };
 use uuid::Uuid;
 
-#[derive(Clone)]
-pub(crate) struct Deployment {
-    pub home: PathBuf,
-    pub port: u16,
-    pub peers: Option<SocketAddr>,
-    pub web: Option<PathBuf>,
-    pub background: bool,
-}
-
-struct Process {
-    child: Child,
-    pid: u32,
-    listener: UnixListener,
-    generation: Uuid,
-    ready: bool,
-}
-
 impl Deployment {
-    /// W15 release selection must happen here, in the independent parent,
-    /// and only after verification. Ordinary lifecycle requests cannot name
-    /// an executable. /proc/self/exe pins even a replaced installation.
-    fn spawn(&self, role: Option<Role>, name: Option<&str>) -> Result<Process> {
-        let generation = Uuid::new_v4();
-        let listener = wire::bind(generation)?;
-        let mut command = Command::new("/proc/self/exe");
-        command
-            .arg("--home")
-            .arg(&self.home)
-            .arg("serve")
-            .arg("--management-channel")
-            .arg(generation.to_string())
-            .arg("--port")
-            .arg(self.port.to_string());
-        if let Some(addr) = self.peers {
-            command.arg("--peer-listen").arg(addr.to_string());
-        }
-        if let Some(web) = &self.web {
-            command.arg("--web-dir").arg(web);
-        }
-        if let Some(role) = role {
-            command.arg("--role").arg(match role {
-                Role::Standalone => "standalone",
-                Role::Node => "node",
-                Role::Hub => "hub",
-            });
-        }
-        if let Some(name) = name {
-            command.arg("--name").arg(name);
-        }
-        let child = command.stdin(Stdio::null()).kill_on_drop(true).spawn()?;
-        let pid = child.id().context("missing child PID")?;
-        Ok(Process {
-            child,
-            pid,
-            listener,
-            generation,
-            ready: false,
-        })
-    }
-
     pub async fn run(mut self, mut role: Option<Role>, mut name: Option<String>) -> Result<()> {
         private_dir(&self.home)?;
         self.home = self.home.canonicalize()?;
@@ -96,9 +29,24 @@ impl Deployment {
         let mut term = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         loop {
-            let mut process = driver
-                .deployment
-                .spawn(role.take(), name.take().as_deref())?;
+            let launch = if driver.state.paused {
+                Ok(None)
+            } else {
+                driver.updates.program()
+            };
+            let mut process = match launch.and_then(|program| {
+                driver
+                    .deployment
+                    .spawn(role.take(), name.take().as_deref(), program)
+            }) {
+                Ok(process) => process,
+                Err(_) if driver.updates.revert()? => continue,
+                Err(_) if !driver.state.paused && driver.updates.managed() => {
+                    driver.pause()?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let result = tokio::select! {
                 _ = term.recv() => Ok(Next::Exit),
                 _ = interrupt.recv() => Ok(Next::Exit),
@@ -109,77 +57,55 @@ impl Deployment {
             match result? {
                 Next::Exit => break,
                 Next::Replace => continue,
+                Next::Upgrade => {
+                    if driver.updates.prepare().is_err() {
+                        driver.updates.revert()?;
+                    }
+                }
+                Next::Publish => {
+                    if driver.updates.publish().is_err() {
+                        driver.updates.revert()?;
+                    }
+                }
                 Next::Crashed => {
+                    if driver.updates.revert()? {
+                        continue;
+                    }
                     // An interrupted application is not permission to replay
                     // the previous operation. Keep a recovery path instead.
                     ensure!(
-                        !driver.state.paused && (was_ready || driver.state.latest.is_some()),
+                        !driver.state.paused
+                            && (was_ready
+                                || driver.state.latest.is_some()
+                                || driver.updates.managed()),
                         "supervised service failed to start"
                     );
-                    driver.state.paused = true;
-                    driver.state.unexpected_exit = Some(agentdrome_contracts::now());
-                    driver.pending = None;
-                    driver.finish(Stage::Failed)?;
-                    driver.persist()?;
+                    driver.pause()?;
                 }
             }
         }
         Ok(())
-    }
-}
-
-impl Process {
-    async fn stop(mut self) -> Result<()> {
-        // Close queued status checks before draining HTTP. If this listener
-        // stays open a child can wait on its parent while we wait on it.
-        drop(self.listener);
-        if self.child.try_wait()?.is_none() {
-            // The child handle has not been reaped. No operator-supplied PID
-            // or historical PID from a file is ever used for signaling.
-            let pid = Pid::from_raw(self.pid.try_into()?).context("invalid child PID")?;
-            let _ = kill_process(pid, Signal::TERM);
-            match timeout(Duration::from_secs(5), self.child.wait()).await {
-                Ok(result) => {
-                    result?;
-                }
-                Err(_) => self.child.kill().await?,
-            }
-        }
-        Ok(())
-    }
-}
-
-async fn take_ownership(directory: &Path, background: bool) -> Result<File> {
-    let lock = File::open(directory)?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if background && Instant::now() < deadline => {
-                // Type=exec can now acknowledge the process. Only after that
-                // will the foreground manager drain and release ownership.
-                sleep(Duration::from_millis(100)).await;
-            }
-            Err(error) => return Err(error).context("a supervisor already owns this home"),
-        }
     }
 }
 
 enum Next {
     Exit,
     Replace,
+    Upgrade,
+    Publish,
     Crashed,
 }
 
 #[derive(Clone, Copy)]
 struct Pending {
     id: Uuid,
-    intent: Intent,
+    intent: Option<Intent>,
     unit: UnitState,
     deadline: Instant,
 }
 
 struct Driver {
+    updates: updates::Engine,
     deployment: Deployment,
     journal: PathBuf,
     state: State,
@@ -194,6 +120,7 @@ impl Driver {
             State::default()
         };
         let mut result = Self {
+            updates: updates::Engine::open(&deployment)?,
             deployment,
             journal,
             state,
@@ -213,6 +140,14 @@ impl Driver {
         write_private(&self.journal, &serde_json::to_vec(&self.state)?)
     }
 
+    fn pause(&mut self) -> Result<()> {
+        self.state.paused = true;
+        self.state.unexpected_exit = Some(agentdrome_contracts::now());
+        self.pending = None;
+        self.finish(Stage::Failed)?;
+        self.persist()
+    }
+
     fn finish(&mut self, stage: Stage) -> Result<()> {
         if let Some(r) = self.state.latest
             && matches!(r.stage, Stage::Accepted | Stage::Switching)
@@ -229,7 +164,10 @@ impl Driver {
             process_pid: (!self.state.paused).then_some(process.pid),
             maintenance_pid: self.state.paused.then_some(process.pid),
             unexpected_exit: self.state.unexpected_exit,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: process.health.as_ref().map_or_else(
+                || env!("CARGO_PKG_VERSION").to_owned(),
+                |health| health.version.clone(),
+            ),
             unit: systemd::inspect(&self.deployment).await,
             revision: self.state.revision,
             generation: Some(process.generation),
@@ -248,7 +186,8 @@ impl Driver {
         guard: &str,
     ) -> Result<Reply> {
         let status = self.status(process).await;
-        if !status.available.contains(&intent) || status.guard()? != guard {
+        if self.pending.is_some() || !status.available.contains(&intent) || status.guard()? != guard
+        {
             return Ok(Reply::Conflict);
         }
         self.state.update(id, intent, Stage::Accepted);
@@ -256,7 +195,7 @@ impl Driver {
         if intent.transition() {
             self.pending = Some(Pending {
                 id,
-                intent,
+                intent: Some(intent),
                 unit: status.unit.state,
                 deadline: Instant::now() + Duration::from_secs(10),
             });
@@ -274,9 +213,18 @@ impl Driver {
 
     async fn transition(&mut self, request: Pending) -> Result<Option<Next>> {
         self.pending = None;
-        let next = match request.intent {
+        let Some(intent) = request.intent else {
+            self.updates.begin(request.id)?;
+            if self.state.paused && self.updates.activates() {
+                self.state.paused = false;
+                self.state.unexpected_exit = None;
+                self.persist()?;
+            }
+            return Ok(Some(Next::Upgrade));
+        };
+        let next = match intent {
             Intent::Background => {
-                if systemd::apply(&self.deployment, request.intent, request.unit)
+                if systemd::apply(&self.deployment, intent, request.unit)
                     .await
                     .is_err()
                 {
@@ -286,7 +234,7 @@ impl Driver {
                 Next::Exit
             }
             Intent::Stop | Intent::Start | Intent::Restart => {
-                self.state.paused = request.intent == Intent::Stop;
+                self.state.paused = intent == Intent::Stop;
                 self.state.unexpected_exit = None;
                 Next::Replace
             }
@@ -294,6 +242,37 @@ impl Driver {
         };
         self.finish(Stage::Switching)?;
         Ok(Some(next))
+    }
+
+    fn update(&mut self, process: &Process, request: updates::Request) -> Reply {
+        let health = match &request {
+            updates::Request::Status(value)
+            | updates::Request::Preview { health: value, .. }
+            | updates::Request::Apply { health: value, .. } => value,
+        };
+        if health.maintenance != self.state.paused {
+            return Reply::Conflict;
+        }
+        let applying = match &request {
+            updates::Request::Apply { id, .. } if self.pending.is_none() => Some(*id),
+            updates::Request::Apply { .. } => return Reply::Update(updates::Reply::Conflict),
+            _ => None,
+        };
+        let response = self
+            .updates
+            .request(request, process.pid)
+            .unwrap_or(updates::Reply::Invalid);
+        if let Some(id) = applying
+            && matches!(response, updates::Reply::Accepted)
+        {
+            self.pending = Some(Pending {
+                id,
+                intent: None,
+                unit: UnitState::Unavailable,
+                deadline: Instant::now() + Duration::from_secs(10),
+            });
+        }
+        Reply::Update(response)
     }
 
     async fn serve(&mut self, process: &mut Process) -> Result<Next> {
@@ -308,6 +287,7 @@ impl Driver {
                 _ = tokio::time::sleep_until(deadline), if !process.ready => return Ok(Next::Crashed),
                 _ = tokio::time::sleep_until(self.pending.map_or(deadline, |p| p.deadline)), if self.pending.is_some() => {
                     self.pending = None;
+                    self.updates.interrupt()?;
                     self.finish(Stage::Interrupted)?;
                     continue;
                 }
@@ -320,18 +300,32 @@ impl Driver {
                 continue;
             };
             let mut handoff = None;
+            let mut readiness = None;
             let reply = match request {
                 Request::Hello if !process.ready => Reply::Boot {
                     maintenance: self.state.paused,
                 },
-                Request::Ready { port, peers } if !process.ready && port != 0 => {
-                    self.deployment.port = port;
-                    self.deployment.peers = peers;
-                    process.ready = true;
-                    self.finish(Stage::Completed)?;
+                Request::Health(health)
+                    if !process.ready && !self.state.paused && self.updates.accepts(&health) =>
+                {
+                    process.health = Some(health);
+                    if self.updates.trial() {
+                        Reply::Trial
+                    } else {
+                        Reply::Ok
+                    }
+                }
+                Request::Ready { port, peers }
+                    if !process.ready
+                        && port != 0
+                        && (process.health.is_some() || self.state.paused)
+                        && !self.updates.trial() =>
+                {
+                    readiness = Some((port, peers));
                     Reply::Ok
                 }
                 Request::Inspect if process.ready => Reply::State(self.status(process).await),
+                Request::Update(request) if process.ready => self.update(process, request),
                 Request::Submit { id, intent, guard } if process.ready => self
                     .submit(process, id, intent, &guard)
                     .await
@@ -344,7 +338,24 @@ impl Driver {
                 }
                 _ => Reply::Conflict,
             };
-            let _ = timeout(Duration::from_secs(1), wire::send(&mut stream, reply)).await;
+            let trial = matches!(reply, Reply::Trial);
+            let sent = timeout(Duration::from_secs(1), wire::send(&mut stream, reply)).await;
+            if (trial || readiness.is_some()) && !matches!(sent, Ok(Ok(()))) {
+                return Ok(Next::Crashed);
+            }
+            if let Some((port, peers)) = readiness {
+                if process.child.try_wait()?.is_some() {
+                    return Ok(Next::Crashed);
+                }
+                self.updates.complete()?;
+                self.deployment.port = port;
+                self.deployment.peers = peers;
+                process.ready = true;
+                self.finish(Stage::Completed)?;
+            }
+            if trial {
+                return Ok(Next::Publish);
+            }
             if let Some(request) = handoff
                 && let Some(next) = self.transition(request).await?
             {

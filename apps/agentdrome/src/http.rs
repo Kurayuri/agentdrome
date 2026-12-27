@@ -322,6 +322,10 @@ pub async fn serve(
     peers: Option<SocketAddr>,
     web: Option<PathBuf>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if !crate::supervisor::updates::admit(&app).await? {
+        return Ok(());
+    }
     let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let port = tcp.local_addr()?.port();
     let endpoint = Endpoint {

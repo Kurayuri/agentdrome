@@ -1,4 +1,5 @@
-// Linux-only test user manager. PATH contains only these two adapters.
+// Linux-only test user manager. PATH contains the two adapters and any
+// explicitly supplied fixture-only directories.
 // All Agentdrome parents and children, including the systemd handoff, are
 // real processes owned and reaped by this disposable test.
 import assert from 'node:assert/strict'
@@ -15,9 +16,9 @@ import { button, createHost } from './identity-fixture.mjs'
 import { attachConsole, management, openPairing, peerAddress, peerCard, review, switchTarget } from './pairing-fixture.mjs'
 
 const root = resolve(import.meta.dirname, '../../../..')
-const binary = resolve(process.env.AGENTDROME_TEST_BIN || join(root, 'target/debug/agentdrome'))
-const web = resolve(process.env.AGENTDROME_TEST_WEB || join(root, 'apps/web/dist'))
-const plugins = resolve(process.env.AGENTDROME_TEST_PLUGINS || dirname(binary))
+const defaultBinary = resolve(process.env.AGENTDROME_TEST_BIN || join(root, 'target/debug/agentdrome'))
+const defaultWeb = resolve(process.env.AGENTDROME_TEST_WEB || join(root, 'apps/web/dist'))
+const plugins = resolve(process.env.AGENTDROME_TEST_PLUGINS || dirname(defaultBinary))
 
 const adapter = `#!/usr/bin/python3
 import json, os, socket, sys
@@ -38,7 +39,7 @@ export async function until(condition, message) {
   throw new Error(message)
 }
 
-function manager(host, env, peerListen) {
+function manager(host, env, peerListen, binary, web) {
   const name = 'agentdrome-' + createHash('sha256').update(host.state).digest('hex').slice(0, 16) + '.service'
   const file = join(host.home, '.config/systemd/user', name)
   let child
@@ -83,7 +84,11 @@ function manager(host, env, peerListen) {
         ...(peerListen ? ['--peer-listen', peerListen] : []), '--web-dir', web,
       ], {
         cwd: host.home, stdio: 'ignore',
-        env: { ...env, HOME: host.home, AGENTDROME_HOME: host.state, TMPDIR: join(host.home, 'tmp') },
+        env: {
+          AGENTDROME_CODEX_BIN: join(host.home, 'codex'), AGENTDROME_AGY_BIN: join(host.home, 'agy'),
+          AGENTDROME_CODEX_HOME: join(host.home, '.codex'), AGENTDROME_AGY_HOME: join(host.home, '.gemini'),
+          ...env, HOME: host.home, AGENTDROME_HOME: host.state, TMPDIR: join(host.home, 'tmp'),
+        },
       })
       await once(child, 'spawn')
     } else {
@@ -126,12 +131,11 @@ function manager(host, env, peerListen) {
   }
 }
 
-export async function consoleHost(context, { name = 'Service node', role = 'node', supervised = true } = {}) {
-  const sandbox = mkdtempSync(join(tmpdir(), 'agentdrome-manager-'))
-  const bin = join(sandbox, 'bin')
+// Normal development builds use an instrumented analysis plugin. Signed
+// releases must use the exact plugins shipped with the selected binary.
+function instrument(sandbox) {
   const programs = join(sandbox, 'plugins')
-  for (const path of [bin, programs]) mkdirSync(path, { mode: 0o700 })
-  for (const tool of ['systemctl', 'loginctl']) writeFileSync(join(bin, tool), adapter, { mode: 0o700 })
+  mkdirSync(programs, { mode: 0o700 })
   const sentinel = join(sandbox, 'plugin-calls')
   writeFileSync(sentinel, '', { mode: 0o600 })
   for (const file of readdirSync(plugins)) {
@@ -148,12 +152,32 @@ os.execv(${JSON.stringify(path)}, sys.argv)
       symlinkSync(path, join(programs, file))
     }
   }
-  const env = { PATH: bin, LANG: 'C.UTF-8', AGENTDROME_PLUGIN_DIR: programs }
+  return {
+    programs,
+    launches: () => readFileSync(sentinel, 'utf8').trim().split('\n').filter(Boolean).length,
+  }
+}
+
+export async function consoleHost(context, {
+  name = 'Service node', role = 'node', supervised = true,
+  bin, web = defaultWeb, env: extraEnv = {}, args = [], prepare,
+} = {}) {
+  const sandbox = mkdtempSync(join(tmpdir(), 'agentdrome-manager-'))
+  const adapters = join(sandbox, 'bin')
+  mkdirSync(adapters, { mode: 0o700 })
+  for (const tool of ['systemctl', 'loginctl']) writeFileSync(join(adapters, tool), adapter, { mode: 0o700 })
+  const probe = bin ? undefined : instrument(sandbox)
+  const env = {
+    LANG: 'C.UTF-8', ...(probe && { AGENTDROME_PLUGIN_DIR: probe.programs }),
+    ...extraEnv, PATH: [adapters, extraEnv.PATH].filter(Boolean).join(':'),
+  }
+  const binary = resolve(bin || defaultBinary)
   const peerListen = role === 'hub' ? await peerAddress() : undefined
   const host = await createHost({
-    role, name, peerListen, env, startImmediately: false, args: supervised ? ['--supervise'] : [],
+    role, name, peerListen, env, bin: binary, web, startImmediately: false,
+    args: supervised ? ['--supervise', ...args] : args,
   })
-  const managerServer = manager(host, env, peerListen)
+  const managerServer = manager(host, env, peerListen, binary, resolve(web))
   let console
   async function close() {
     try {
@@ -166,11 +190,11 @@ os.execv(${JSON.stringify(path)}, sys.argv)
   }
   try {
     const mock = await managerServer.start()
+    await prepare?.(host, env)
     await host.start()
     console = await attachConsole(context, { host, name, peerListen })
-    const launches = () => readFileSync(sentinel, 'utf8').trim().split('\n').filter(Boolean).length
-    assert(launches() >= 1, 'Plugin discovery sentinel not detected')
-    return { ...console, mock, launches, close }
+    if (probe) assert(probe.launches() >= 1, 'Plugin discovery sentinel not detected')
+    return { ...console, mock, launches: probe?.launches, binary, web: resolve(web), close }
   } catch (failure) {
     await close()
     throw failure

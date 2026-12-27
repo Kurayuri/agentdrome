@@ -17,6 +17,7 @@ mod refresh;
 pub(crate) mod schedule;
 mod services;
 mod sessions;
+mod updates;
 
 use crate::{
     host::{App, invalid},
@@ -50,6 +51,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &refresh::Refresh,
         &notifications::Notifications,
         &services::Services,
+        &updates::Updates,
         &sessions::Sessions,
         &plugins::Plugins,
     ]
@@ -59,7 +61,7 @@ fn lookup(id: &str) -> Outcome<(&'static dyn Module, &'static Action)> {
     if !crate::supervisor::allows(id) {
         return Err(Fault::new(
             "unavailable",
-            "Only service management is available while stopped",
+            "Only service and recovery management available while stopped",
         ));
     }
     modules()
@@ -183,6 +185,11 @@ fn check_request(req: &Request) -> Outcome<()> {
 pub async fn web(app: &App, admin: Admin, data: Value) -> Outcome<Value> {
     let request: Request = decode(data)?;
     check_request(&request)?;
+    // The batch coordinator is the sole issuer of upgrade previews. A browser
+    // cannot directly create one and bypass the pilot or rollback checks.
+    if matches!(&request.command, Command::Preview { action, .. } if action == "updates.target") {
+        return Err(denied());
+    }
     let actor = Actor::local(app, &admin);
     let console = app.management.console()?;
     console.identity.check(&admin, false)?;
@@ -192,6 +199,41 @@ pub async fn web(app: &App, admin: Admin, data: Value) -> Outcome<Value> {
     if app.core.node.role != Role::Hub {
         return Err(denied());
     }
+    relay(app, actor, request).await
+}
+
+async fn forward_update(ctx: &Context<'_>, node: &str, command: Command) -> Outcome<Value> {
+    let app = ctx.app;
+    if !ctx.actor.local_to(app)
+        || ctx.source.is_some()
+        || app.core.node.role != Role::Hub
+        || node == app.core.node.id
+        || !ctx.action.id.starts_with("updates.")
+    {
+        return Err(denied());
+    }
+    match &command {
+        Command::Query { action, .. } if action == "updates.status" => {}
+        Command::Preview { action, .. } if action == "updates.target" => {}
+        Command::Confirm { .. } => ctx.check()?,
+        Command::Cancel { .. } => {}
+        _ => return Err(denied()),
+    }
+    let request = Request {
+        node: node.into(),
+        version: VERSION,
+        command,
+    };
+    check_request(&request)?;
+    relay(app, ctx.actor.clone(), request).await
+}
+
+/// Bind both ends to the live sessions during the entire exchange, including
+/// the response. Never retry an interrupted change on a replacement link.
+async fn relay(app: &App, actor: Actor, request: Request) -> Outcome<Value> {
+    let admin = actor.admin();
+    let console = app.management.console()?;
+    console.identity.check(&admin, false)?;
     let node = request.node.clone();
     let session = app
         .network
@@ -282,16 +324,26 @@ async fn target(app: &App, actor: Actor, req: Request) -> Outcome<Value> {
             json!({"operations":rows})
         }
         Command::Get { id } | Command::Cancel { id } => {
-            let mut journal = service.journal()?;
-            let row = journal.get(&actor, id)?;
-            if !accessible(grant.as_ref(), row) {
-                return Err(denied());
+            let mut dependent = None;
+            let response = {
+                let mut journal = service.journal()?;
+                let row = journal.get(&actor, id)?;
+                if !accessible(grant.as_ref(), row) {
+                    return Err(denied());
+                }
+                if matches!(req.command, Command::Cancel { .. }) {
+                    if row.action == "updates.wave" && actor.local_to(app) {
+                        dependent = journal.pending(&actor, id).and_then(updates::cancellation);
+                    }
+                    journal.cancel(app.core.store(), &actor, id)?
+                } else {
+                    json!({"operation":row})
+                }
+            };
+            if let Some(child) = dependent {
+                child.cancel(app, &actor, id).await;
             }
-            if matches!(req.command, Command::Cancel { .. }) {
-                journal.cancel(app.core.store(), &actor, id)?
-            } else {
-                json!({"operation":row})
-            }
+            response
         }
         Command::Query { action, input } => {
             let (module, action) = lookup(&action)?;
@@ -420,7 +472,9 @@ async fn confirm(
             .management
             .journal()?
             .finish(app.core.store(), id, result)?;
-        if action.id.starts_with("service.") && response["operation"]["state"] == "succeeded" {
+        if (action.id.starts_with("service.") || action.id.starts_with("updates."))
+            && response["operation"]["state"] == "succeeded"
+        {
             crate::supervisor::recorded(id).await;
         }
         ctx.check()?;

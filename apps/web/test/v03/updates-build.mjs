@@ -1,0 +1,42 @@
+// Build a second *real* version without changing the user's checkout,
+// replacing the active host or changing a dependency revision.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+export const root = resolve(import.meta.dirname, '../../../..')
+export const source = resolve(process.env.AGENTDROME_TEST_BIN || join(root, 'target/debug/agentdrome'))
+export const assets = resolve(process.env.AGENTDROME_TEST_WEB || join(root, 'apps/web/dist'))
+export const plugins = resolve(process.env.AGENTDROME_TEST_PLUGINS || join(root, 'target/debug'))
+
+export function buildCandidate(version) {
+  if (process.env.AGENTDROME_TEST_NEXT_BIN) return resolve(process.env.AGENTDROME_TEST_NEXT_BIN)
+  const target = join(root, 'target')
+  const draft = mkdtempSync(join(target, 'v03-update-build-'))
+  const name = 'agentdrome-w15-next'
+  try {
+    mkdirSync(join(draft, 'apps'), { recursive: true })
+    for (const entry of ['Cargo.toml', 'Cargo.lock', 'apps/agentdrome', 'crates', 'plugins', 'examples/minimal/rust']) {
+      cpSync(join(root, entry), join(draft, entry), { recursive: true })
+    }
+    const manifest = join(draft, 'apps/agentdrome/Cargo.toml')
+    writeFileSync(manifest, readFileSync(manifest, 'utf8')
+      .replace('name = "agentdrome"', 'name = "' + name + '"')
+      .replace('version.workspace = true', 'version = "' + version + '"'))
+    const lock = join(draft, 'Cargo.lock')
+    writeFileSync(lock, readFileSync(lock, 'utf8')
+      .replace(/name = "agentdrome"\nversion = "[^"]+"/, 'name = "' + name + '"\nversion = "' + version + '"'))
+    execFileSync('cargo', ['build', '--locked', '--offline', '-p', name, '--target-dir', target],
+      { cwd: draft, stdio: ['ignore', 'ignore', 'inherit'] })
+    return join(target, 'debug', name)
+  } finally {
+    rmSync(draft, { force: true, recursive: true })
+  }
+}
+
+export function readVersion(executable) {
+  const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim().split(' ').at(-1)
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  return version
+}

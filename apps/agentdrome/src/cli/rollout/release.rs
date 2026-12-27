@@ -5,16 +5,16 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Read},
+    io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
-pub(super) fn sha256(bytes: impl AsRef<[u8]>) -> String {
+pub(crate) fn sha256(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(super) fn is_digest(text: &str) -> bool {
+pub(crate) fn is_digest(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -27,7 +27,7 @@ pub(super) fn uid() -> Result<u32> {
 
 // A sticky ancestor such as /tmp may contain a private per-user directory.
 // A writable release root, symlinked parent or untrusted owner is never OK.
-pub(super) fn trusted_dir(dir: &Path) -> Result<()> {
+pub(crate) fn trusted_dir(dir: &Path) -> Result<()> {
     let owner = uid()?;
     ensure!(
         dir.is_absolute() && dir.canonicalize()? == dir,
@@ -56,7 +56,7 @@ pub(super) fn trusted_dir(dir: &Path) -> Result<()> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Release {
+pub(crate) struct Release {
     pub dir: PathBuf,
     pub sha256: String,
     pub version: Option<String>,
@@ -159,14 +159,29 @@ fn verify_tree(
             ensure!(magic == *b"\x7fELF", "expected a Linux host binary");
         }
         let mut file = File::open(&path)?;
-        let mut digest = Sha256::new();
-        let length = io::copy(&mut file, &mut digest)?;
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut length = 0u64;
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buffer[..n]);
+            length += n as u64;
+        }
+        let actual: String = digest
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect();
         let after = path.symlink_metadata()?;
         ensure!(
             meta.dev() == after.dev()
                 && meta.ino() == after.ino()
                 && length == after.len()
-                && expected == format!("{:x}", digest.finalize()),
+                && expected == actual,
             "distribution content changed or failed digest verification"
         );
     }

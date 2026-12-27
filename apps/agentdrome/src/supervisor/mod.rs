@@ -2,13 +2,15 @@
 //! Its child either runs the product or exposes the maintenance console.
 mod driver;
 mod model;
+mod process;
 mod systemd;
+pub(crate) mod updates;
 mod wire;
 
 use agentdrome_contracts::{Fault, Outcome};
 use anyhow::{Result, bail, ensure};
-pub(crate) use driver::Deployment;
 pub(crate) use model::{Intent, Status};
+pub(crate) use process::Deployment;
 use std::{net::SocketAddr, sync::OnceLock};
 use uuid::Uuid;
 use wire::{Reply, Request};
@@ -42,7 +44,12 @@ pub(crate) fn maintenance() -> bool {
 }
 
 pub(crate) fn allows(action: &str) -> bool {
-    !maintenance() || action.starts_with("service.")
+    !maintenance()
+        || action.starts_with("service.")
+        || matches!(
+            action,
+            "updates.status" | "updates.archive" | "updates.local" | "updates.target"
+        )
 }
 
 /// The listener, authentication and peer link configuration are ready.
@@ -141,7 +148,7 @@ mod tests {
         assert!(wire::credentials(Some(11), uid, 10).is_err());
         assert!(wire::credentials(Some(10), uid ^ 1, 10).is_err());
         assert!(wire::credentials(None, uid, 10).is_err());
-        tx.write_u32(65_536).await?;
+        tx.write_u32(256 * 1024).await?;
         assert!(wire::receive::<Request>(&mut rx).await.is_err());
         Ok(())
     }

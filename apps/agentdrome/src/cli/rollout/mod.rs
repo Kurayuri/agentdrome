@@ -3,7 +3,7 @@
 mod execution;
 mod journal;
 mod prepare;
-mod release;
+pub(crate) mod release;
 mod unit;
 
 use super::service::{self, Unit};

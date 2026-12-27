@@ -337,6 +337,15 @@ impl Journal {
         Ok(response)
     }
 
+    /// Call only while holding the same journal lock as cancellation. A
+    /// completed or detached approval has no cancellable dependent work.
+    pub(super) fn pending(&self, actor: &Actor, id: Uuid) -> Option<&Pending> {
+        if self.get(actor, id).ok()?.state != State::Preview {
+            return None;
+        }
+        self.live.get(&id)?.pending.as_ref()
+    }
+
     pub fn cancel(&mut self, store: &Store, actor: &Actor, id: Uuid) -> Outcome<Value> {
         let record = self.get(actor, id)?;
         if record.state == State::Cancelled {

@@ -11,12 +11,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const MAX_FRAME: usize = 16 * 1024;
+const MAX_FRAME: usize = 128 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
     Hello,
+    Health(super::updates::Health),
+    Update(super::updates::Request),
     Ready {
         port: u16,
         peers: Option<SocketAddr>,
@@ -35,6 +37,8 @@ pub enum Request {
 #[derive(Deserialize, Serialize)]
 pub enum Reply {
     Boot { maintenance: bool },
+    Update(super::updates::Reply),
+    Trial,
     Ok,
     State(Status),
     Conflict,
@@ -81,7 +85,12 @@ pub async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin))
 }
 
 pub async fn request(channel: Uuid, payload: Request) -> Result<Reply> {
-    timeout(Duration::from_secs(20), async {
+    let seconds = if matches!(payload, Request::Update(_)) {
+        90
+    } else {
+        20
+    };
+    timeout(Duration::from_secs(seconds), async {
         let parent = rustix::process::getppid().context("missing supervisor")?;
         let mut stream = UnixStream::connect(address(channel)).await?;
         check(&stream, parent.as_raw_nonzero().get() as u32)?;

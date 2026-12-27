@@ -13,6 +13,7 @@ const Sessions = lazy(() => import('./sessions/Sessions').then(({ Sessions }) =>
 const Handoff = lazy(() => import('./handoff/Handoff').then(({ Handoff }) => ({ default: Handoff })))
 const Refresh = lazy(() => import('./refresh/Refresh').then(({ Refresh }) => ({ default: Refresh })))
 const Automation = lazy(() => import('./automation/Automation').then(({ Automation }) => ({ default: Automation })))
+const Updates = lazy(() => import('./updates/Updates').then(({ Updates }) => ({ default: Updates })))
 
 export const panels = {
   collection: ['采集计划', Collection, '数据与任务'],
@@ -26,6 +27,7 @@ export const panels = {
   handoff: ['状态交接', Handoff, '扩展与运维'],
   pairing: ['配对与委托', Pairing, '扩展与运维'],
   services: ['用户服务', Services, '扩展与运维'],
+  updates: ['升级与恢复', Updates, '扩展与运维'],
   history: ['操作记录', History, '扩展与运维'],
 } as const
 

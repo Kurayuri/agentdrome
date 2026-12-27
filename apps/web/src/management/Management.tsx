@@ -100,7 +100,7 @@ export function Console({ close, initialPanel = 'collection' }: { close: () => v
   }), [node, local, actions, scopes, epoch, allowed, request, query, preview, refresh])
   const maintenance = discovery.data?.maintenance === true
   const available = (Object.keys(panels) as Panel[]).filter(key =>
-    maintenance ? key === 'services' || key === 'history' : key !== 'pairing' || node.id === local.id)
+    maintenance ? key === 'services' || key === 'updates' || key === 'history' : key !== 'pairing' || node.id === local.id)
   const active = available.includes(panel) ? panel : available[0]!
   const View = panels[active][1]
   return (
@@ -114,7 +114,7 @@ export function Console({ close, initialPanel = 'collection' }: { close: () => v
               setPanel(key)
             }} />
           <div className="modal-body management-body" key={active}>
-            {maintenance && <p className="helper">业务服务已停止。可核对用户服务和操作记录。</p>}
+            {maintenance && <p className="helper">业务服务已停止。可核对用户服务、版本恢复和操作记录。</p>}
             {status && (status.failure ? <Notice>{status.message}</Notice> :
               <div role="status" className="management-ok"><CheckCircle2 size={16} />{status.message}</div>)}
             {discovery.error && (!locked || !discovery.data) ? <Notice>{managementError(discovery.error)}</Notice> :
