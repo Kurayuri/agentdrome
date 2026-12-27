@@ -71,23 +71,36 @@ pub struct Edit {
 }
 pub fn open(root: &Path, write: bool) -> Result<Connection> {
     let path = root.join("providers.sqlite3");
-    let db = if !write && path.try_exists()? {
-        return Ok(Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?);
-    } else if !write {
-        Connection::open_in_memory()?
-    } else {
+    if !write && path.try_exists()? {
+        let source =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // File creation precedes the first schema commit. A concurrent
+        // reader sees the previous (empty) catalog until that commit.
+        // Never modify a live file from a query, or mask a broken schema.
+        let pages: u64 = source.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        if pages != 0 {
+            return Ok(source);
+        }
+    }
+    let mut db = if write {
         Connection::open(path)?
+    } else {
+        Connection::open_in_memory()?
     };
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    init(&tx)?;
+    tx.commit()?;
+    Ok(db)
+}
+
+fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY,data TEXT NOT NULL,assigned INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS history(
           id TEXT NOT NULL, revision INTEGER NOT NULL, saved_at INTEGER NOT NULL,
           reason TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,revision)
         );")?;
-    Ok(db)
+    Ok(())
 }
 pub fn retired(db: &Connection) -> Result<Vec<String>> {
     let mut stmt = db.prepare("SELECT id FROM retired ORDER BY id")?;
@@ -286,6 +299,43 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concurrent_first_reader_only_sees_committed_catalogs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let path = dir.join("providers.sqlite3");
+        let fresh = open(dir, false).unwrap();
+        assert!(list(&fresh, "").unwrap().is_empty());
+        assert!(!path.exists());
+
+        let mut writer = Connection::open(&path).unwrap();
+        let tx = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        init(&tx).unwrap();
+        tx.execute("INSERT INTO retired VALUES('first')", [])
+            .unwrap();
+        let reader = open(dir, false).unwrap();
+        assert!(list(&reader, "").unwrap().is_empty());
+        assert!(retired(&reader).unwrap().is_empty());
+        tx.commit().unwrap();
+        let committed = open(dir, false).unwrap();
+        assert_eq!(retired(&committed).unwrap(), ["first"]);
+        assert!(committed.execute("DELETE FROM retired", []).is_err());
+        assert_eq!(retired(&writer).unwrap(), ["first"]);
+    }
+
+    #[test]
+    fn an_existing_unrecognized_catalog_does_not_look_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let db = Connection::open(dir.join("providers.sqlite3")).unwrap();
+        db.execute("CREATE TABLE unrelated(data TEXT)", []).unwrap();
+        let reader = open(dir, false).unwrap();
+        assert!(list(&reader, "").is_err());
+        assert!(db.prepare("SELECT id FROM providers").is_err());
+    }
+
     #[test]
     fn native_never_points_to_a_custom_endpoint() {
         assert!(endpoint("native", "https://example.org").is_err());
