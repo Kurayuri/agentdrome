@@ -1,8 +1,6 @@
 #!/usr/bin/python3 -I
-"""Agentdrome local Linux desktop companion."""
+"""Agentdrome desktop companion and opt-in read-only summary bridge."""
 import argparse
-from dataclasses import asdict
-import json
 import os
 from pathlib import Path
 import sys
@@ -11,20 +9,19 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from desktop_api import default_home, refresh
-
-
-def default_binary():
-    root = HERE.parent.parent
-    packaged = root / "agentdrome"
-    return packaged if packaged.is_file() else root / "target" / "debug" / "agentdrome"
+from desktop_api import default_binary, default_home, refresh
+from desktop_wire import MAX_GRANT, encode
 
 
 def main():
     parser = argparse.ArgumentParser(description="本机 Agentdrome 轻量视图（Linux）")
     parser.add_argument("--bin", type=Path, default=default_binary(), help="可信的 agentdrome 程序路径")
     parser.add_argument("--home", type=Path, help="已运行宿主的数据目录")
-    parser.add_argument("--once", action="store_true", help="仅输出一次本机摘要 JSON，无需图形桌面")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="仅输出一次本机摘要 JSON，无需图形桌面")
+    mode.add_argument("--share", type=int, metavar="PORT", help="在回环端口临时分享只读摘要，0 自动选择")
+    parser.add_argument("--minutes", type=int, help="摘要码有效期，1 至 1440 分钟，默认 60 分钟")
+    parser.add_argument("--all-nodes", action="store_true", help="中心分享时包含账本上的所有节点用量")
     parser.add_argument("--interval", type=int, default=60, help="刷新间隔，15 至 3600 秒，默认 60 秒")
     parser.add_argument("--tray", action="store_true", help="在支持 StatusNotifierItem 的桌面启用托盘")
     parser.add_argument("--notify", action="store_true", help="允许本次运行发送通用状态通知")
@@ -33,16 +30,23 @@ def main():
         parser.error("刷新间隔需在 15 至 3600 秒之间")
     if args.once and (args.tray or args.notify):
         parser.error("--once 不连接桌面，请去掉 --tray 和 --notify")
+    if args.share is not None:
+        if not 0 <= args.share <= 65535 or args.tray or args.notify:
+            parser.error("--share 需要有效端口，不能同时指定托盘或通知")
+        if args.minutes is not None and not 1 <= args.minutes <= MAX_GRANT // 60:
+            parser.error("--minutes 需在 1 至 1440 之间")
+    elif args.all_nodes or args.minutes is not None:
+        parser.error("--all-nodes 和 --minutes 仅适用于 --share")
     binary = args.bin.absolute()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("找不到可执行的 agentdrome，请用 --bin 指定可信程序")
     home = args.home.absolute() if args.home else default_home()
+    if args.share is not None:
+        from desktop_share import share
+        return share(binary, home, args.share, args.minutes or 60, args.all_nodes)
     if args.once:
         report = refresh(binary, home).report
-        data = asdict(report)
-        if report.usage and not report.usage.prompt_model_groups:
-            del data["usage"]["prompt_model_groups"]
-        print(json.dumps(data, separators=(",", ":")))
+        print(encode(report).decode("ascii"))
         return 0 if report.connected else 1
     if not sys.platform.startswith("linux") or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         parser.error("需要 Linux 图形桌面。无桌面环境请使用 --once")

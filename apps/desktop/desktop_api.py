@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 from desktop_model import Jobs, Peers, Report, Usage, local_day, require, schedule
@@ -31,25 +32,54 @@ class Expired(Exception):
     pass
 
 
+def default_binary():
+    here = Path(__file__).resolve().parent
+    name = "agentdrome.exe" if os.name == "nt" else "agentdrome"
+    if here.name != "desktop" or here.parent.name != "apps":
+        # A separate desktop ZIP must never look outside its own directory.
+        return here / name
+    root = here.parent.parent
+    packaged = root / name
+    if packaged.is_file() or not (root / "apps/agentdrome/Cargo.toml").is_file():
+        return packaged
+    return root / "target" / "debug" / name
+
+
 def default_home():
     if directory := os.getenv("AGENTDROME_HOME"):
         return Path(directory).absolute()
+    if sys.platform in ("darwin", "win32"):
+        # The host alone checks legacy locations and resolves native defaults.
+        return None
     state = Path(os.getenv("XDG_STATE_HOME", ""))
     root = state if state.is_absolute() else Path.home() / ".local" / "state"
     return root / "agentdrome"
 
 
 def endpoint(binary, home):
+    env = {key: os.environ[key] for key in ("HOME", "XDG_STATE_HOME", "SystemRoot", "USERPROFILE",
+                                            "LOCALAPPDATA", "TEMP", "TMP") if key in os.environ}
+    if os.name != "nt":
+        env.update(PATH="/usr/bin:/bin", LANG="C.UTF-8")
+
+    def query(*args):
+        return subprocess.run(
+            [binary, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5, check=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+
+    if home is None:
+        platform = json.loads(query("platform", "--json"))
+        require(platform["version"] == 1 and platform["host"] == "enabled"
+                and platform["state"]["status"] == "candidate")
+        home = Path(platform["state"]["location"]["path"])
+        require(home.is_absolute())
     if not home.is_dir():
         raise FileNotFoundError()
     # Only 'ui' checks that a service already holds the host lock. Ordinary
     # CLI queries would otherwise initialize a direct host when it was down.
-    output = subprocess.run(
-        [binary, "--home", home, "ui"], stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True,
-        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": os.getenv("HOME", "")},
-    ).stdout
-    match = re.fullmatch(rb"http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/#token=([0-9a-fA-F]{64})\n?", output)
+    output = query("--home", home, "ui")
+    match = re.fullmatch(rb"http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/#token=([0-9a-fA-F]{64})(?:\r?\n)?", output)
     require(match and int(match[1]) <= 65535)
     return int(match[1]), match[2].decode("ascii")
 
@@ -118,18 +148,31 @@ def optional(read):
         return None
 
 
-def refresh(binary, home):
+def local_snapshot(binary, home):
+    port, token = endpoint(binary, home)
+    snapshot = _request(port, token, "snapshot")
+    node = snapshot["node"]["id"]
+    require(isinstance(node, str) and node and snapshot["node"]["online"] is True)
+    return port, token, snapshot
+
+
+def refresh(binary, home, *, expected_node=None, ledger=False):
     now = int(time.time())
     try:
-        port, token = endpoint(binary, home)
-        snapshot = _request(port, token, "snapshot")
+        port, token, snapshot = local_snapshot(binary, home)
         node = snapshot["node"]["id"]
-        require(isinstance(node, str) and node and snapshot["node"]["online"] is True)
+        if ((expected_node is not None and node != expected_node)
+                or (ledger and snapshot["node"]["role"] != "hub")):
+            raise Expired()
 
         def summary():
             plugin, channel = summary_plugin(snapshot)
             window = local_day(now)
-            params = {"node": node, "from": window[0], "to": window[1]}
+            params = {"from": window[0], "to": window[1]}
+            if not ledger:
+                params["node"] = node
+            else:
+                require(channel)
             if channel:
                 params["channel"] = "sessions"
             # Only the ledger filter uses the observed node. An empty outer
@@ -138,7 +181,7 @@ def refresh(binary, home):
                 "node": "", "capability": SUMMARY, "instance": "default",
                 "input": params, "expected_plugin": plugin,
             })
-            return Usage.parse(result, node, window)
+            return Usage.parse(result, None if ledger else node, window)
 
         peers = optional(lambda: Peers.parse(snapshot["nodes"], node))
         collection = optional(lambda: schedule(_request(port, token, "local", {"action": "collection"})))

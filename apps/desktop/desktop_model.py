@@ -47,7 +47,7 @@ class Usage:
         return self.start <= now < self.end
 
     def __post_init__(self):
-        # Shared by the Linux ledger projection and the WSL wire decoder.
+        # Shared by the local ledger projection and the desktop wire decoder.
         require(count(self.prompt_model_groups) <= count(self.requests))
         require(count(self.unknown_requests) <= self.requests)
         if self.unknown_token_requests is not None:
@@ -79,7 +79,8 @@ class Usage:
             sums = dict.fromkeys(keys, 0)
             recorded = estimate = Decimal(0)
             for row in groups:
-                require(row["node"] == node)
+                require(isinstance(row["node"], str) and row["node"] and
+                        (node is None or row["node"] == node))
                 item = project(row)
                 for key in keys:
                     sums[key] += count(row[key])
