@@ -2,6 +2,7 @@ use super::*;
 use serde_json::json;
 
 mod builtins {
+    mod legacy;
     mod resources;
     use super::*;
     use crate::{Core, Origin};

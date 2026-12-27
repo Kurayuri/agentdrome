@@ -98,6 +98,22 @@ pub(crate) fn recovered_files(raw: &str, policy: &Grants) -> anyhow::Result<BTre
     Ok(hashes)
 }
 
+// Early v1 hosts did not remember unregistered IDs. The three stateless
+// predecessors could leave an empty working directory, never private data.
+// Do not apply that inference to a distribution program that owns state.
+fn unexpected_builtin_data(store: &Store, id: &str) -> bool {
+    let root = store.home().join("data");
+    let dir = root.join(id);
+    for path in [&root, &dir] {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Ok(m) if m.is_dir() => {}
+            _ => return true,
+        }
+    }
+    !fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 impl Settings {
     fn reserve_names(&mut self, store: &Store, bundled: &[Bundled]) -> Outcome<bool> {
         let mut names = BTreeSet::new();
@@ -107,7 +123,10 @@ impl Settings {
             if !valid_id(id) || !names.insert(id) {
                 return Err(bad("Invalid or duplicate bundled plugin identifier"));
             }
-            if self.installed.contains_key(id) {
+            if self.installed.contains_key(id)
+                || (matches!(bundle.program, Program::Builtin(_))
+                    && unexpected_builtin_data(store, id))
+            {
                 changed |= self.name_conflicts.insert(id.clone());
             } else if self.name_conflicts.contains(id) || self.unregistered.contains(id) {
                 // Only a confirmed absence is safe. An unreadable directory or
