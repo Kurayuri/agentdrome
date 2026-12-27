@@ -30,3 +30,48 @@ cargo test --locked -p agentdrome-accounts --lib isolated_keychain_roundtrip -- 
 ```
 
 上述检查不包含真实用户的默认钥匙串访问策略、真实客户端登录或升级后代码签名连续性。
+
+## 当前用户的 LaunchAgent
+
+完整的 macOS 节点包附带 `scripts/macos-service`，依赖 Python 3.10 或更新版本。请在已登录的普通用户桌面会话使用。工具只管理当前 GUI 域中与所选节点目录对应的一个 [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)。它不操作系统级守护进程、其他用户、原生客户端或其他发布者的任务。宿主报告里的 `compiled.user_service` 仅说明 Rust 内置服务管理器的可用性。
+
+将已核验的完整发行包解压到用户主目录中独立且长期保留的位置。程序和数据目录不能互相嵌套。由可信渠道独立核对压缩包及 `SHA256SUMS` 自身的 SHA-256。后者可对照构建产物 `*.manifest.sha256`。以下例子将 `PACKAGE` 设为解压后的目录。数据目录必须已经用这个平台的完整节点包初始化。新建测试节点时请先确认目录从未使用。
+
+```sh
+umask 077
+PACKAGE="$HOME/Applications/agentdrome-current"
+STATE="$HOME/Library/Application Support/Agentdrome-Lab"
+PIN='<初始发行包内 SHA256SUMS 文件的 SHA-256>'
+SERVICE="$PACKAGE/scripts/macos-service"
+(cd "$PACKAGE" && shasum -a 256 -c SHA256SUMS)
+"$PACKAGE/agentdrome" --home "$STATE" init --role standalone --name Studio
+python3 -I -B "$SERVICE" status --home "$STATE"
+python3 -I -B "$SERVICE" install --home "$STATE" --release "$PACKAGE" --sha256 "$PIN" --port 7840
+```
+
+**每个修改命令默认只预览。核对 `home`、`state`、`next` 和发行摘要后，在相同命令后加 `--apply --expect '<本次 plan_sha256>'`。** 不同动作或不同预览的确认值不可混用。安装中心节点时可在 `install` 同时传 `--peer-listen 127.0.0.1:7841`，或明确指定当前设备的 IP 和端口。IPv6 写成 `[::1]:7841`。此参数会为中心开启节点连接监听。控制台仍只监听本机。
+
+| 命令 | 确认后产生的效果 |
+| --- | --- |
+| `install` | 写入 `~/Library/LaunchAgents/org.agentdrome.node.<目录标识>.plist`。默认不运行，也不在登录时启动。 |
+| `start`、`restart` | 装入已核对的任务，检查运行状态及新发布的本机端点。请另用同一数据目录的 `agentdrome status` 确认业务状态。 |
+| `enable`、`disable` | 更改下次登录时是否启动，不立即干预正在运行的任务。系统的后台项目禁用设置仍然生效。 |
+| `stop` | 卸载这个任务，保留登录设置与节点数据。 |
+| `uninstall` | 仅在关闭登录启动且已卸载任务时移除这个生成的 plist。不会删除程序、账号库或节点数据。 |
+
+工具会核对当前任务的来源、可执行程序和参数。若 `launchctl print` 输出格式无法识别、任务属性已改动、出现同名外部任务或没有 GUI 会话，会停止操作。服务操作失败时先重新执行 `status`。例如重启过程中发现新版程序不可用，服务可能已停止。不要假定它一定仍在运行。
+
+## 停机更新与回退
+
+1. 先预览并分别确认 `disable` 和 `stop`，确认任务状态为 `unloaded`。停止手工启动的节点。单独备份完整节点目录及相应的用户钥匙串，验证备份可用。备份与恢复由你自己的停机流程完成。
+2. 将目标发行包解压到另一个目录，保留原目录不变。预览并确认 `switch`。要求所有旧程序仍在新包中，目标版本不低于当前版本。工具独占本机运行锁，核对清单和停机数据摘要，切换应用路径及同包网页目录，保留节点路径、端口和监听参数。完成时仍处于停机状态。
+3. 确认 `start`，手动核对节点身份、原有账号与密钥是否可读、插件、账本、待上传记录和网页。最后按需确认 `enable`，恢复下次登录时启动。
+4. 只保留上次 `switch` 的回退依据。在停机且关闭登录启动的情况下，`rollback` 要求上个发行包的原始清单摘要以及切换时完全一致的数据。若新版本已写入，先封存当前数据和新增批次，在原路径恢复匹配的停机备份，再核对并确认回退。不要让旧程序直接处理新版写入后的数据。回退后仍需单独预览和确认启动。
+
+```sh
+python3 -I -B "$SERVICE" switch --home "$STATE" --release "$HOME/Applications/agentdrome-next" \
+  --sha256 '<新版 SHA256SUMS 文件的 SHA-256>'
+python3 -I -B "$SERVICE" rollback --home "$STATE" --sha256 "$PIN"
+```
+
+`python3 -I -B tests/framework/macos/service.py -v` 在临时目录模拟服务管理器。用例覆盖带空格和中文的路径、启动时的新端点、预览失效、服务归属、文件与权限变化、升级和回退。它不操作本机的 launchd。登录后自动启动、系统后台项目审批以及原生签名更新仍需在实际桌面会话核对。
