@@ -325,7 +325,9 @@ def source(project):
         files.extend((ROOT / "tests/framework").glob("*.py"))
         files.extend((ROOT / "tests/framework/stress").glob("*.py"))
         files.extend(p for p in (ROOT / "tests/framework/v03").glob("*") if p.suffix in {".py", ".json"})
-        files.extend(ROOT / "scripts/v03" / name for name in ("baseline", "acceptance", "browser-regression"))
+        files.extend(ROOT / "scripts/v03" / name for name in (
+            "baseline", "acceptance", "browser-regression", "isolated-network",
+        ))
         files.append(WEB / "test/v03/acceptance/README.md")
         files.extend(WEB / name for name in (
             ".gitattributes", ".gitignore", "package.json", "package-lock.json", "index.html",

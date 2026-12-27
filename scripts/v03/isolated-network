@@ -1,0 +1,21 @@
+#!/bin/sh
+# Optional Linux test wrapper. Only network interfaces are isolated.
+# Chromium considers a loopback-only system offline even for local pages.
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: scripts/v03/isolated-network COMMAND [ARGS...]" >&2
+    exit 2
+fi
+# Keep network privileges only inside the new user and network namespaces
+# while configuring this private pair. Do not link it to the host or route it.
+exec unshare --user --map-current-user --net --keep-caps -- sh -eu -c '
+    ip link set lo up
+    ip link add name localtest0 type veth peer name localtest1
+    ip link set localtest1 up
+    ip address add 192.0.2.1/32 dev localtest0
+    ip link set localtest0 up
+    test -z "$(ip route show default)"
+    test -z "$(ip -6 route show default)"
+    exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- "$@"
+' fixture "$@"

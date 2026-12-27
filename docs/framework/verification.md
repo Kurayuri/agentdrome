@@ -23,6 +23,18 @@ cargo fetch --locked
 - `source` 按文件清单打包源码、文档、依赖锁、离线运行时输入、示例和测试，排除旧工具、Git 历史与开发缓存。脚本从实际归档核对不依赖 Node 或 npm 的 Cordis 资源重建。二进制包和源码包均校验随附手册的相对链接。
 - `--offline` 限制 Cargo 和 npm 使用本机缓存，不会替用户下载 Chromium，也不会关闭本机测试所需的网络。`./scripts/framework portable --offline` 可额外检查本平台和其他平台的依赖图。0.2 系列 Windows x64、macOS ARM64 的[原生验收](native-builds.md)另行记录，不计入本轮 Linux 结果。
 
+### 隔离浏览器的测试网络
+
+在网络接口频繁变动的 Linux 机器上，Chromium 可能用 `ERR_NETWORK_CHANGED` 中止回环请求。只有回环接口时，浏览器又可能将本机判为离线，阻止需要在线状态的页面。若本机允许非特权用户命名空间，且提供 util-linux 的 `unshare` 和 `setpriv`、iproute2 及 veth 支持，可选用以下入口。
+
+```bash
+./scripts/v03/isolated-network ./scripts/v03/acceptance
+./scripts/v03/isolated-network ./scripts/framework test --offline --require-node --browser
+./scripts/v03/isolated-network ./scripts/framework package --offline --browser
+```
+
+包装脚本创建私有用户和网络命名空间，启用回环及仅彼此连接的一对虚拟接口，不安装默认路由。启动被测命令前丢弃命名空间能力。它沿用当前用户和文件系统，只用于可信离线测试，不能替代临时 HOME 或保护磁盘文件。脚本不修改浏览器在线标志、失败处理或等待时间。出现写入结果未知时，按操作 ID 查询回执，不重发确认。
+
 ## 从干净源码构建和解包
 
 选用与记录提交一致的干净 Git 检出，清除开发环境中指向其他宿主、插件和网页的覆盖变量。`source` 读取当前目录，`scripts/v03/acceptance` 则导出启动时的 Git HEAD。提交号必须对应实际输入。已有可信源码归档时，先将归档和校验文件放在 `dist/`，从构建记录取得完整的 `AGENTDROME_TEST_REVISION`，保留其他环境设置，跳过 `git rev-parse` 和 `source` 命令。发布报告仍需同一提交的 Git 检出复核。
@@ -115,8 +127,15 @@ node apps/web/test/v03/acceptance/publish.mjs --release --check
   python3 -B tests/framework/v03/migration_in_place.py --bin "$candidate" --output "$run/m01.json"
   python3 -B tests/framework/v03/migration_mixed.py --bin "$candidate" --output "$run/m02.json"
   python3 -B tests/framework/v03/stress.py --bin "$candidate" --rounds 100 -v
+  python3 -B tests/framework/v03/process_v1.py --bin "$candidate" --deadline -v
+  python3 -B tests/framework/v03/rust_sdk.py --bin "$candidate" \
+    --legacy "$AGENTDROME_BASELINE_DIR/examples/minimal/agentdrome-example-rust" -v
+  python3 -B tests/framework/v03/checks.py --bin "$candidate" --trace -v
+  python3 -B tests/ci/test_native_node.py --bin "$candidate" -v
 )
 ```
+
+后四项分别覆盖 v1 回调的真实超时与进程回收、无 Node 环境里的旧版 Rust 二进制、两个静态检查的进程与网络跟踪、解包节点重启与断线补传。跟踪需安装 `strace`。原生节点用例中的 Windows 和 macOS 项在 Linux 跳过。已安装 Codex 时，还可在同一源码目录用 `./scripts/v03/isolated-network python3 -B tests/framework/v03/native_contract.py --sessions` 检查本机客户端协议和合成会话分支。客户端使用空白 HOME，不登录或发送消息。
 
 逐项核对新旧授权、绑定、原中心待传批次、回执、游标及增量数据。出现越权、重复发送或扣费风险、错误入账或不可恢复的数据差异时，停止发行并保留现场与冷备份。
 
@@ -216,7 +235,7 @@ python3 -B tests/framework/stress/upgrade.py --bin "$candidate"
 AGENTDROME_OLD_HOST="$old020" \
   python3 -B tests/framework/stress/upgrade.py --v2-source --bin "$candidate"
 python3 -B tests/framework/stress/recovery.py --bin "$candidate" \
-  --old-bin "$old010" --old-bin "$old020"
+  --old-bin "$old010" --old-bin "$old020" --old-bin "$AGENTDROME_BASELINE_DIR/agentdrome"
 ```
 
 - `collector.py` 对 40,001 条记录分段预演、重启、独立复核，再做两次重扫，确认请求数和费用不变。

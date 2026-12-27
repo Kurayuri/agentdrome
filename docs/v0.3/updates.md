@@ -63,4 +63,6 @@ node apps/web/test/v03/updates.mjs
 node apps/web/test/v03/acceptance/index.mjs --only=updates,services,disconnect
 ```
 
-[发行夹具](../../apps/web/test/v03/updates-build.mjs) 在临时工作区用已锁定的依赖离线构建下一个补丁版本。可通过 `AGENTDROME_TEST_BIN`、`AGENTDROME_TEST_WEB`、`AGENTDROME_TEST_PLUGINS` 和 `AGENTDROME_TEST_NEXT_BIN` 明确指定两套测试构建和随包资源。两个测试宿主旁均需保留构建时的 `agentdrome-distribution.json`，用于核对测试程序集一致。所有默认程序逐字节复制，不能在编译宿主后另行剥离调试信息。测试生成临时签名密钥、独立 HOME 和私有目录，只使用回环网络和模拟的用户服务管理器。安装的是两套来自同一份源码的测试构建，未验证生产签名渠道、跨格式数据迁移或真实系统服务。
+[发行夹具](../../apps/web/test/v03/updates-build.mjs) 在临时工作区用已锁定的依赖离线构建下一个补丁版本。可通过 `AGENTDROME_TEST_BIN`、`AGENTDROME_TEST_WEB`、`AGENTDROME_TEST_PLUGINS` 和 `AGENTDROME_TEST_NEXT_BIN` 指定两套测试构建和随包资源。开发构建从各自宿主旁读取 `agentdrome-distribution.json`。解包后的正式宿主没有这份构建参考表。此时把 `AGENTDROME_TEST_PACKAGE_BUILD` 指向同次编译的 `target/release`，夹具会先比对两份宿主的字节摘要再读取参考表。不要在编译宿主后另行剥离调试信息。
+
+测试使用临时签名密钥、独立 HOME、回环网络和模拟的用户服务管理器。W16 报告的 `releases[].sha256` 对应测试安装目录的清单，含专门的夹具标志。核对正式归档时请使用该归档的 `.sha256` 及解包后的 `SHA256SUMS`。下一补丁版本仅供测试。此流程不验证生产签名渠道、跨格式数据迁移或真实系统服务。

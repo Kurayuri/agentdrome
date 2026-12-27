@@ -105,6 +105,11 @@ export async function publish(page, item, upgrade = false) {
   await button(area, upgrade ? '更新插件' : '安装插件').click()
   await review(page, { expected: [item.sha256, item.manifest.id, ...item.manifest.requires] })
   await switchPane(page, '已登记插件')
+  // Closing review can also mean an unknown or failed write. Check the
+  // receipt separately from the following registry read. Never resubmit.
+  const confirmation = upgrade ? /^更新插件程序已完成。$/u : /^登记停用的插件已完成。$/u
+  const receipt = management(page).getByRole('status').filter({ hasText: confirmation })
+  assert(await receipt.isVisible(), 'Plugin publish did not return a successful receipt')
   await card(page, item).getByText('SHA-256 ' + item.sha256, { exact: true }).waitFor()
 }
 
