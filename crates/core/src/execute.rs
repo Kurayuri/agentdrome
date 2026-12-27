@@ -1,5 +1,6 @@
 use crate::{
     backend::{Event, Launch},
+    lifecycle::{Lifecycle, ServiceKey},
     registry::{Plugin, Registry, bad},
     storage::Store,
 };
@@ -24,6 +25,7 @@ pub struct Executor<'a> {
     pub store: &'a Store,
     pub registry: &'a Registry,
     pub grants: &'a Grants,
+    pub lifecycle: &'a Lifecycle,
 }
 
 fn validate(schema: &Value, data: &Value) -> bool {
@@ -141,6 +143,8 @@ impl Executor<'_> {
         let environment = self.grants.environment(plugin.id());
         let verified = self.registry.verified(plugin)?;
         context.check(self.registry)?;
+        let key = ServiceKey::for_call(call, plugin.id(), cap.version);
+        let _activity = self.lifecycle.enter(key, context.generation);
         let mut session = verified
             .backend()
             .invoke(Launch {

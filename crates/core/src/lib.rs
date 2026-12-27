@@ -5,6 +5,7 @@ mod binding;
 #[cfg(target_os = "linux")]
 mod cordis;
 mod execute;
+mod lifecycle;
 mod management;
 #[cfg(all(test, unix))]
 mod pairing_tests;
@@ -76,6 +77,7 @@ pub struct Core {
     pairing: SyncMutex<Pairing>,
     store: Store,
     registry: registry::State,
+    lifecycle: lifecycle::Lifecycle,
     pending: Mutex<HashMap<String, Pending>>,
     mutation: RwLock<()>,
     permits: Semaphore,
@@ -107,6 +109,7 @@ impl Core {
             pairing: SyncMutex::default(),
             store,
             registry: registry::State::new(registry),
+            lifecycle: lifecycle::Lifecycle::default(),
             pending: Mutex::new(HashMap::new()),
             mutation: RwLock::new(()),
             permits: Semaphore::new(32),
@@ -289,6 +292,7 @@ impl Core {
             store: &self.store,
             registry,
             grants: &self.grants,
+            lifecycle: &self.lifecycle,
         }
     }
     fn prepare(&self, req: &Invoke, node: &str, phase: Phase, preview: Option<Value>) -> Call {

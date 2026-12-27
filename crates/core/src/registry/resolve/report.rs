@@ -1,6 +1,7 @@
 //! Only the local operator may enumerate providers, including disabled or
 //! private ones. This read-only view is separate from the v1 request schema.
 use super::{Owner, Registry, Target, eligible};
+use crate::lifecycle::{Availability, Lifecycle, ServiceKey};
 use crate::{Core, Grants, internal_error, registry::bad};
 use agentdrome_contracts::{Invoke, Outcome, valid_id};
 use serde::Deserialize;
@@ -35,14 +36,24 @@ impl Core {
         let node = self.node.id.clone();
         let snapshot = self.registry.pin().await;
         let grants = self.grants.clone();
-        tokio::task::spawn_blocking(move || snapshot.explain(&grants, &node, &req, query.version))
-            .await
-            .map_err(internal_error)
+        let lifecycle = self.lifecycle.clone();
+        tokio::task::spawn_blocking(move || {
+            snapshot.explain(&grants, &lifecycle, &node, &req, query.version)
+        })
+        .await
+        .map_err(internal_error)
     }
 }
 
 impl Registry {
-    fn explain(&self, grants: &Grants, node: &str, req: &Invoke, version: u16) -> Value {
+    fn explain(
+        &self,
+        grants: &Grants,
+        lifecycle: &Lifecycle,
+        node: &str,
+        req: &Invoke,
+        version: u16,
+    ) -> Value {
         let group = self.group(&req.capability);
         let owner = self.effective_in(&self.config, req, group).ok().flatten();
         let route = self.resolve(req, version);
@@ -51,6 +62,7 @@ impl Registry {
         // Verify a selected file without running it. Failure leaves the
         // binding and all other candidates in place, exactly as for invoke.
         let mut dependencies = Value::Null;
+        let mut availability = Availability::Failed;
         let result = route.and_then(|s| {
             self.verify_executable(s.provider)?;
             let target = Target {
@@ -60,10 +72,14 @@ impl Registry {
             };
             dependencies =
                 match self.check_injected(grants, target, s.provider, s.capability, &[], None) {
-                    Ok(()) => json!({"status":"ready", "reason":null, "chain":[]}),
+                    Ok(()) => {
+                        availability = Availability::Ready;
+                        json!({"status":availability, "reason":null, "chain":[]})
+                    }
                     Err(blocked) => {
                         let mut report = json!(blocked);
-                        report["status"] = json!("waiting");
+                        availability = Availability::Waiting;
+                        report["status"] = json!(availability);
                         report
                     }
                 };
@@ -76,6 +92,16 @@ impl Registry {
             None => (None, None),
         };
         let fixed = owner.map(Owner::id);
+        // Failed discovery can remove the live provider. Explicit intent is
+        // still known from the persisted configuration of a pinned owner.
+        let state = chosen.or(fixed).map(|plugin| {
+            lifecycle.state(
+                ServiceKey::for_request(node, req, plugin, version),
+                !self.config.disabled.contains(plugin),
+                availability,
+                self.generation,
+            )
+        });
         let mut candidates = BTreeMap::new();
         let mut omitted = 0;
         for p in self.plugins.values() {
@@ -115,7 +141,7 @@ impl Registry {
             "node":node, "generation":self.generation, "app":req.app,
             "instance":req.instance, "capability":req.capability, "version":version,
             "binding":binding, "via":via, "owner":fixed,
-            "dependencies":dependencies,
+            "dependencies":dependencies, "state":state,
             "selected":result.as_ref().ok(), "error":result.as_ref().err(),
             "candidates":candidates.into_values().collect::<Vec<_>>(), "omitted":omitted
         })

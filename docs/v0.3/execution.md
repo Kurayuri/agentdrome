@@ -35,6 +35,23 @@ agentdrome --json plugin resolve instance.list --app codex --version 2
 python3 -B tests/framework/v03/scope.py --bin target/debug/agentdrome -v
 ```
 
+## 分开判断意图、就绪状态与执行实例
+
+对已选中的实现或固定所有者，`plugin resolve` 在 `state` 中返回以下字段。未绑定且没有唯一选择时，`state` 为空，请查看 `candidates`。查询不会启动被诊断的程序。
+
+| 字段 | 含义 |
+| --- | --- |
+| `plugin`、`intent` | 所有者及启用选择。显式停用为 `disabled`，重启保持停用。程序丢失不改写这个选择。 |
+| `availability` | 就绪为 `ready`，缺少必需服务为 `waiting`，固定实现无法使用为 `failed`，已停用则为空。可在 `dependencies.chain` 查看依赖路径。 |
+| `execution`、`active` | 当前目标、应用、实例、能力及契约版本的在途调用数。运行中为 `running`，空闲为 `idle`。停用后尚有旧调用退出时显示 `draining`，全部退出后为 `disposed`。 |
+| `generation` | 宿主进程内的代际编号。重启后重新建立，不能跨进程比较。 |
+
+例如一个提供帮助和简报的插件缺少汇总服务时，可以继续使用帮助。单次进程完成或业务请求被拒绝后，活动数会回落，能力仍可接收下一次请求。
+
+```sh
+python3 -B tests/framework/v03/lifecycle.py --bin target/debug/agentdrome -v
+```
+
 ## 在途调用与撤权
 
 宿主为每个调用生成独立标识，保留父调用、路由快照、目标、阶段和截止时间。依赖只能在该目标的同一应用与实例内解析。v1 的 `host.call` 只接受 `capability` 和 `input`，`host.call_many` 只接受 `capability`、`inputs` 和 `timeout_s`。输入对象内部的同名键不会改变宿主的目标或授权。读取和预演不能经回调发起写入。

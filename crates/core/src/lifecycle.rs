@@ -1,0 +1,170 @@
+//! Execution state belongs to the host, never to the persisted intent or to
+//! a cloned registry. One-shot processes only hold a slot while they run.
+use agentdrome_contracts::{Call, Invoke};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ServiceKey {
+    pub node: String,
+    pub app: String,
+    pub instance: String,
+    pub plugin: String,
+    pub capability: String,
+    pub version: u16,
+}
+
+impl ServiceKey {
+    pub fn for_call(call: &Call, plugin: &str, version: u16) -> Self {
+        Self {
+            node: call.local_node.clone(),
+            app: call.app.clone(),
+            instance: call.instance.clone(),
+            capability: call.capability.clone(),
+            plugin: plugin.into(),
+            version,
+        }
+    }
+
+    pub fn for_request(node: &str, request: &Invoke, plugin: &str, version: u16) -> Self {
+        Self {
+            node: node.into(),
+            app: request.app.clone(),
+            instance: request.instance.clone(),
+            capability: request.capability.clone(),
+            plugin: plugin.into(),
+            version,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Availability {
+    Ready,
+    Waiting,
+    Failed,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Execution {
+    Idle,
+    Running,
+    Draining,
+    Disposed,
+}
+
+#[derive(Serialize)]
+pub(crate) struct State {
+    plugin: String,
+    intent: &'static str,
+    availability: Option<Availability>,
+    execution: Execution,
+    active: usize,
+    generation: u64,
+}
+
+type Counts = BTreeMap<ServiceKey, BTreeMap<u64, usize>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Lifecycle {
+    calls: Arc<Mutex<Counts>>,
+}
+
+#[must_use]
+pub(crate) struct Activity<'a> {
+    host: &'a Lifecycle,
+    key: ServiceKey,
+    generation: u64,
+}
+
+impl Lifecycle {
+    pub fn enter(&self, key: ServiceKey, generation: u64) -> Activity<'_> {
+        let mut calls = self.calls.lock().unwrap();
+        *calls
+            .entry(key.clone())
+            .or_default()
+            .entry(generation)
+            .or_default() += 1;
+        Activity {
+            host: self,
+            key,
+            generation,
+        }
+    }
+
+    pub fn state(
+        &self,
+        key: ServiceKey,
+        enabled: bool,
+        availability: Availability,
+        generation: u64,
+    ) -> State {
+        let active = self
+            .calls
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map_or(0, |counts| counts.values().sum());
+        let execution = match (enabled, active) {
+            (true, 0) => Execution::Idle,
+            (true, _) => Execution::Running,
+            (false, 0) => Execution::Disposed,
+            (false, _) => Execution::Draining,
+        };
+        State {
+            plugin: key.plugin,
+            intent: if enabled { "enabled" } else { "disabled" },
+            availability: enabled.then_some(availability),
+            execution,
+            active,
+            generation,
+        }
+    }
+}
+
+impl Drop for Activity<'_> {
+    fn drop(&mut self) {
+        let mut calls = self.host.calls.lock().unwrap();
+        let counts = calls.get_mut(&self.key).expect("live invocation");
+        let count = counts.get_mut(&self.generation).expect("live generation");
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(&self.generation);
+        }
+        if counts.is_empty() {
+            calls.remove(&self.key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn late_exit_only_releases_its_own_generation_and_scope() {
+        let lifecycle = Lifecycle::default();
+        let req = Invoke::new("sample.read", Value::Null);
+        let key = |node, version| ServiceKey::for_request(node, &req, "sample", version);
+        let state = |node, version, enabled| {
+            lifecycle.state(key(node, version), enabled, Availability::Ready, 2)
+        };
+        let old = lifecycle.enter(key("here", 1), 1);
+        assert_eq!(state("here", 1, false).execution, Execution::Draining);
+        assert_eq!(state("other", 1, true).active, 0);
+        assert_eq!(state("here", 2, true).active, 0);
+        let new = lifecycle.enter(key("here", 1), 2);
+        assert_eq!(state("here", 1, true).active, 2);
+        drop(old);
+        assert_eq!(state("here", 1, true).active, 1);
+        drop(new);
+        assert_eq!(state("here", 1, true).execution, Execution::Idle);
+        assert!(lifecycle.calls.lock().unwrap().is_empty());
+    }
+}
