@@ -1,8 +1,13 @@
 //! Explicit local verification. A successful official login, the selected
 //! managed profile and a confirmed workspace are three different signals.
-use crate::{profile::Native, spec};
+#[cfg(target_os = "linux")]
+use crate::profile::Native;
+use crate::spec;
 use agentdrome_native_spec::Identity;
-use agentdrome_plugin_sdk::{Call, Context};
+use agentdrome_plugin_sdk::Call;
+#[cfg(target_os = "linux")]
+use agentdrome_plugin_sdk::Context;
+#[cfg(target_os = "linux")]
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 
@@ -29,6 +34,7 @@ pub(crate) fn verified_profile(call: &Call, state: &Value) -> bool {
 
 /// A MatchedAccount adapter provides an independent observed_account_id
 /// in its private evidence. The observation never enters the public reply.
+#[cfg(target_os = "linux")]
 pub fn verify(
     ctx: &mut Context,
     call: &Call,
@@ -76,7 +82,7 @@ pub fn verify(
     Ok(result)
 }
 
-fn decide(call: &Call, evidence: Value) -> Value {
+pub(crate) fn decide(call: &Call, evidence: Value) -> Value {
     if evidence["app"] != call.app
         || evidence["instance"] != call.instance
         || evidence["account_id"] != call.input["account_id"]
@@ -158,7 +164,7 @@ fn report(call: &Call, status: &str, login: &str) -> Value {
     value
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use uuid::Uuid;

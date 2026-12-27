@@ -1,5 +1,9 @@
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(windows, target_os = "macos"))]
+mod portable;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod quota_fields;
 
 #[cfg(target_os = "linux")]
 pub fn run(standalone: bool) -> anyhow::Result<()> {
@@ -8,6 +12,10 @@ pub fn run(standalone: bool) -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn run(standalone: bool) -> anyhow::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    if !standalone {
+        return portable::run();
+    }
     agentdrome_agent_adapter::unavailable::serve(
         if standalone {
             "agy-managed"

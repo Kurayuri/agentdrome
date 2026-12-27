@@ -4,15 +4,15 @@ use super::{
     daemon::Daemon,
     rpc::{Client, Rejected, Rpc},
 };
+use crate::quota_fields::{parse, plan, pool_ref};
 use agentdrome_agent_adapter::{
     account,
-    quota::{Metric, current_observation, metric, observation},
+    quota::{Metric, current_observation, observation},
 };
 use agentdrome_platform::files::read_owned;
 use agentdrome_plugin_sdk::{Call, Phase};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 
 fn status(e: anyhow::Error) -> &'static str {
@@ -48,11 +48,6 @@ fn identity(node: &str, data: &Value, home: Option<&Path>) -> Result<Option<Stri
     Ok(running.map(|id| pool_ref(node, id)))
 }
 
-fn pool_ref(node: &str, id: &str) -> String {
-    let digest = Sha256::digest(format!("codex\0{node}\0{id}").as_bytes());
-    format!("native:{digest:x}")
-}
-
 struct Snapshot {
     client: Client,
     account: Value,
@@ -71,15 +66,6 @@ fn snapshot(node: &str, home: Option<&Path>) -> Result<Snapshot, &'static str> {
         client,
         account,
         pool,
-    })
-}
-
-fn plan(account: &Value) -> Option<&str> {
-    account["account"]["planType"].as_str().filter(|v| {
-        matches!(
-            *v,
-            "free" | "go" | "plus" | "pro" | "business" | "team" | "enterprise" | "edu"
-        )
     })
 }
 
@@ -175,55 +161,6 @@ pub fn collect(call: &Call) -> Result<Value> {
         }
         Err(_) => observation("codex", "unknown", "unavailable", vec![]),
     }
-}
-
-fn parse(data: &Value) -> Result<Vec<Metric>> {
-    let mut metrics = Vec::new();
-    if let Some(limits) = data["rateLimitsByLimitId"]
-        .as_object()
-        .filter(|map| !map.is_empty())
-    {
-        for (id, limit) in limits {
-            bucket(&mut metrics, id, limit)?;
-        }
-    } else {
-        let limit = &data["rateLimits"];
-        bucket(
-            &mut metrics,
-            limit["limitId"].as_str().unwrap_or("codex"),
-            limit,
-        )?;
-    }
-    Ok(metrics)
-}
-
-fn bucket(metrics: &mut Vec<Metric>, id: &str, limit: &Value) -> Result<()> {
-    ensure!(
-        !id.is_empty()
-            && id.len() <= 160
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)),
-        "invalid quota limit ID"
-    );
-    for slot in ["primary", "secondary"] {
-        let entry = &limit[slot];
-        if entry.is_null() {
-            continue;
-        }
-        let percent = entry["usedPercent"].as_f64();
-        ensure!(
-            percent.is_some_and(|n| (0.0..=100.0).contains(&n)),
-            "invalid quota percentage"
-        );
-        let label = match entry["windowDurationMins"].as_u64() {
-            Some(duration) => format!("{id} {duration} min"),
-            None => format!("{id} {slot}"),
-        };
-        let reset = entry["resetsAt"].as_i64().filter(|n| *n > 0);
-        metrics.push(metric(format!("{id}.{slot}"), label, percent, reset));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
