@@ -112,7 +112,10 @@ def cordis_tests(binary, *, packaged, require_node):
         *(["--release"] if packaged else []))
     if require_node or packaged:
         run("cargo", "test", "--offline", "--locked", "-p", "agentdrome-core",
-            "--lib", "cordis::", "--", "--include-ignored")
+            "--lib", "--", "--include-ignored")
+        run(*PY, tests / "package_release.py", "--bin", binary, "-v", *flags)
+        run(*PY, tests / "package_examples.py", "--bin", binary, "-v", *selected, *flags,
+            "--host-integration")
 
 
 def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=False, require_node=False,
@@ -141,6 +144,12 @@ def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=Fa
                            AGENTDROME_TEST_EXAMPLES=str(examples))
         run(NPM, "run", "test:browser", cwd=WEB, **environment)
         run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
+        if require_node or packaged:
+            with tempfile.TemporaryDirectory() as temp:
+                packages = Path(temp) / "examples"
+                run(*PY, ROOT / "examples/usage-brief/build.py", "--output", packages)
+                run("node", "test/v03/packages.mjs", cwd=WEB, **environment,
+                    AGENTDROME_TEST_PACKAGES=str(packages))
 
 
 def test(project, browser, require_node=False):
@@ -157,6 +166,9 @@ def bundle_guides(folder, *, source_tree=False):
     """Keep the package independent of the checkout and exclude development state."""
     files = [ROOT / "plugins/pricing/data/NOTICE", ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
     files.append(ROOT / "plugins/routing/SIMULATION.md")
+    if not source_tree:
+        files.extend(ROOT / "packages/cordis-sdk" / name
+                     for name in ("README.md", "index.d.mts"))
     desktop = ROOT / "apps/desktop"
     files.append(desktop / "agentdrome-desktop")
     files.extend(desktop.glob("*.py"))
@@ -196,6 +208,7 @@ def bundle_guides(folder, *, source_tree=False):
         "- [导航分组与插件入口](docs/framework/navigation.md) · [隔离拓扑图](examples/topology-view/README.md)\n"
         "- [原生适配契约](docs/framework/native-adapters.md) · [平台诊断](docs/framework/platforms.md)\n"
         "- [Cordis 离线运行时与本机检测](docs/framework/cordis-runtime.md) · [只读简报示例](examples/cordis-minimal/README.md)\n"
+        "- [Rust 与 TypeScript 插件开发](docs/framework/developing-plugins.md) · [Cordis 类型契约](packages/cordis-sdk/README.md)\n"
         "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
         "[工程验收](docs/framework/verification.md)\n"
