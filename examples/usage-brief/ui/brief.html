@@ -1,36 +1,25 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta charset="utf-8" />
   <title>用量简报</title>
-  <style>
-    :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif }
-    body { margin: 0; padding: clamp(1rem, 5vw, 2rem) }
-    main { max-width: 40rem; margin: auto }
-    h1 { font-size: 1.3rem; margin: 0 }
-    p { opacity: .8; font-size: .93rem; margin: .3rem 0 }
-    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem }
-    div { padding: 1rem; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: .8rem }
-    dt { font-size: .9rem }
-    dd { margin: .45rem 0 0; font-weight: 600; font-size: 1.6rem; font-variant-numeric: tabular-nums }
-    details { margin-top: 1rem }
-    summary { cursor: pointer }
-  </style>
 </head>
 <body>
-  <main>
+  <main style="background-color:#eff6f5; color:#17433f; border-radius:16px">
     <h1>用量简报</h1>
-    <p id="state" role="status">尚未读取当前目标的账本。</p>
-    <dl>
-      <div><dt>已保存请求数</dt><dd id="requests">未读取</dd></div>
-      <div><dt>最近配额读数</dt><dd id="quota">未知</dd></div>
-    </dl>
-    <details>
-      <summary>这些读数从哪里来？</summary>
-      <p>请求数取自已保存的用量汇总。配额取最近一条观测的首项百分比，含义由来源定义。缺少观测时显示未知。</p>
-      <p>简报不会联网刷新，也不会预留或消耗额度。</p>
-    </details>
+    <p>仅查询当前目标的本地账本。读取不会触发联网刷新或模型请求。</p>
+    <section data-query="brief.show" style="border-color:#bdded9">
+      <h2>已保存用量</h2>
+      <label>已保存请求数<output data-field="requests">未读取</output></label>
+      <label>最近配额读数<output data-field="quota_percent" data-format="percent">未读取</output></label>
+      <button type="button">读取简报</button>
+    </section>
+    <section data-query="brief.help" style="border-color:#bdded9">
+      <h2>数据来源</h2>
+      <p>配额使用最近一条观测的首项百分比，其含义由来源定义。</p>
+      <label>简报说明<output data-field="message">未读取</output></label>
+      <button type="button">读取说明</button>
+    </section>
   </main>
 </body>
 </html>

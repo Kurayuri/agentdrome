@@ -144,6 +144,7 @@ def integration(binary, web, browser, examples=ROOT / "examples", *, packaged=Fa
                            AGENTDROME_TEST_EXAMPLES=str(examples))
         run(NPM, "run", "test:browser", cwd=WEB, **environment)
         run("node", "test/custom-topology-browser.mjs", cwd=WEB, **environment)
+        run("node", "test/v03/package-frame.mjs", cwd=WEB, **environment)
         if require_node or packaged:
             with tempfile.TemporaryDirectory() as temp:
                 packages = Path(temp) / "examples"
@@ -286,7 +287,8 @@ def source(project):
                 ".gitattributes", "Cargo.toml", "Cargo.lock", "src/main.rs", "manifest.json",
             ))
         files.extend(ROOT / "examples/usage-brief" / name for name in (
-            "build.py", "ui/brief.html", "script/index.mts", "script/manifest.json",
+            "build.py", "ui/brief.html", "ui/minimal.html", "ui/quota.html",
+            "script/index.mts", "script/manifest.json",
             "script/tsconfig.json", "script/plugin/manifest.json", "script/plugin/plugin.mjs",
             "script/plugin/SHA256SUMS",
         ))
@@ -306,7 +308,7 @@ def source(project):
         files.append(WEB / "test/v03/acceptance/README.md")
         files.extend(WEB / name for name in (
             ".gitattributes", ".gitignore", "package.json", "package-lock.json", "index.html",
-            "tsconfig.json", "vite.config.ts", "public/mark.svg",
+            "tsconfig.json", "vite.config.ts", "public/mark.svg", "src/custom-views/package/frame.htm",
         ))
         for section in ("src", "test"):
             files.extend(p for p in (WEB / section).rglob("*")

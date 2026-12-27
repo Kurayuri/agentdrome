@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-VlWHKRH+eCvijn/R1JaI4hXqZ8YrXLfY+AHUPZcpZfk='; style-src 'sha256-bylmM5/d/S/GwX5/9plMpgbPXXIzP10A/PVo2FakJYU='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; worker-src 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>隔离插件页面</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; color: #27324a; font: 14px/1.55 system-ui, sans-serif; overflow-wrap: anywhere }
+    main { padding: 15px; border-radius: 14px; background: #f5f7fb }
+    section { padding: 16px; border: 1px solid #dde4ef; border-radius: 12px; background: white; margin-top: 12px }
+    h1, h2, p { margin: 0 0 6px }
+    h1 { font-size: 20px }
+    h2 { font-size: 16px }
+    p { opacity: .85 }
+    div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 12px }
+    div:not(:empty) { margin: 12px 0 }
+    label, output, input { display: block; width: 100%; min-width: 0 }
+    label { font-size: 13px }
+    output { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums }
+    input, button { font: inherit; border-radius: 7px; padding: 8px 12px }
+    input { margin-top: 4px; border: 1px solid #ccd4e1 }
+    button { background: #344a99; color: white; border: 0; cursor: pointer }
+    button:disabled { opacity: .55; cursor: progress }
+    :focus-visible { outline: 3px solid #ab5200; outline-offset: 2px }
+    [role=status] { color: #32497f; background: white; margin: 8px 0 0; padding: 2px 5px; font-size: 13px }
+    [role=status]:empty { display: none }
+    @media (max-width: 420px) { main, section { padding: 10px } }
+  </style>
+</head>
+<body>
+<script>
+'use strict'
+;(() => {
+  const session = location.hash.slice(1)
+  if (window === parent || self.origin !== 'null' || !/^[0-9a-f]{32}$/.test(session)) return
+  const destination = new URL(location.href).origin
+  const { port1: port, port2 } = new MessageChannel()
+  const buttons = []
+  let scope, active, seq = 0
+
+  function add(parentNode, tag, text) {
+    const element = document.createElement(tag)
+    if (text) element.textContent = text
+    parentNode.append(element)
+    return element
+  }
+
+  function block(root, model, index) {
+    const section = add(root, 'section')
+    Object.assign(section.style, model.style)
+    if (model.title) add(section, 'h2', model.title)
+    if (model.description) add(section, 'p', model.description)
+    const fields = add(section, 'div')
+    const inputs = model.inputs.map(entry => {
+      const input = add(add(fields, 'label', entry.label), 'input')
+      input.type = entry.type
+      if (entry.type === 'number') input.min = String(entry.minimum)
+      input.autocomplete = 'off'
+      input.spellcheck = false
+      input.maxLength = 128
+      input.value = entry.value
+      return input
+    })
+    const values = add(section, 'div')
+    const outputs = model.outputs.map(entry => add(add(values, 'label', entry.label), 'output', '未读取'))
+    const button = add(section, 'button', model.button)
+    button.type = 'button'
+    buttons.push(button)
+    const status = add(section, 'p')
+    status.setAttribute('role', 'status')
+    button.addEventListener('click', event => {
+      if (!event.isTrusted || active) return
+      for (const other of buttons) other.disabled = true
+      for (const output of outputs) output.textContent = '未读取'
+      for (const field of inputs) field.disabled = true
+      status.textContent = '等待宿主核对…'
+      active = { inputs, outputs, status }
+      parent.postMessage({
+        type: 'ad.page.call', session, ...scope, seq: ++seq, block: index,
+        action: model.action, capability: model.capability, values: inputs.map(input => input.value),
+      }, destination)
+    })
+  }
+
+  port.onmessage = ({ data }) => {
+    if (!scope) {
+      if (data?.type !== 'render' || data.session !== session) return
+      scope = { target: data.target, generation: data.generation }
+      const main = add(document.body, 'main')
+      Object.assign(main.style, data.layout.style)
+      add(main, 'h1', data.layout.title)
+      if (data.layout.description) add(main, 'p', data.layout.description)
+      data.layout.blocks.forEach((model, index) => block(main, model, index))
+      new ResizeObserver(() => port.postMessage(document.body.offsetHeight + 4)).observe(main)
+      return
+    }
+    if (!active || data?.seq !== seq) return
+    if (data.status === 'ok') {
+      active.outputs.forEach((output, i) => { output.textContent = data.values[i] })
+      active.status.textContent = '已读取'
+    } else {
+      active.status.textContent = data.status === 'preview'
+        ? '请在宿主中核对预演。此页不能确认操作。'
+        : '请核对输入。数值需填写允许范围内的非负整数。'
+    }
+    for (const input of active.inputs) input.disabled = false
+    for (const button of buttons) button.disabled = false
+    active = null
+  }
+  addEventListener('pagehide', () => { port.postMessage('closed'); port.close() }, { once: true })
+  parent.postMessage({ type: 'ad.page.open', session }, destination, [port2])
+})()
+</script>
+</body>
+</html>

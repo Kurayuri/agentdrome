@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>离线额度试算</title>
+</head>
+<body>
+  <main style="background-color:#fbf4e9; color:#593920">
+    <h1>离线额度试算</h1>
+    <p>三项用量请使用相同单位的整数，本次申请至少为 1。仅试算，不会实际扣减。</p>
+    <section data-query="quota.check" style="border-color:#e8d5ba; padding:18px">
+      <label>总额度<input type="number" name="limit" value="10" /></label>
+      <label>已使用<input type="number" name="used" value="4" /></label>
+      <label>本次申请<input type="number" name="requested" min="1" value="6" /></label>
+      <label>申请前可用<output data-field="available">未读取</output></label>
+      <label>是否在额度内<output data-field="allowed">未读取</output></label>
+      <button type="button">试算</button>
+    </section>
+  </main>
+</body>
+</html>

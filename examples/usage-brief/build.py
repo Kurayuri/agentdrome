@@ -104,14 +104,20 @@ def script(source):
     return ({"runtime": "cordis", "entry": "script/plugin.mjs", "manifest": info}, data)
 
 
-def link(component, capability, title, **options):
-    return {"plugin": component[0]["manifest"]["id"], "capability": capability,
-            "title": title, **options}
+def link(component, capability, title, *, page=None, queries=()):
+    entry = {"plugin": component[0]["manifest"]["id"], "capability": capability, "title": title}
+    if page:
+        entry.update(page=page, queries=queries or [capability])
+    return entry
 
 
-def package(root, name, components, navigation, pages=None):
+def package(root, name, components, navigation):
     content = {component["entry"]: data for component, data in components}
-    content.update(pages or {})
+    for entry in navigation:
+        if page := entry.get("page"):
+            if page not in {"ui/brief.html", "ui/minimal.html", "ui/quota.html"}:
+                raise ValueError("Unknown example page")
+            content[page] = read(HERE / page, 64 * 1024)
     manifest = {
         "format": 1, "id": name, "version": "1.0.0", "minimum_host": host_version(),
         "components": [component for component, _ in components], "navigation": navigation,
@@ -128,7 +134,7 @@ def package(root, name, components, navigation, pages=None):
             file.write(data)
 
 
-def build(output, kind):
+def build(output, kind, pages=False):
     parent = output.parent
     if not output.is_absolute() or ".." in output.parts or parent.resolve(strict=True) != parent \
             or not parent.is_dir() or os.path.lexists(output):
@@ -139,11 +145,13 @@ def build(output, kind):
         cache = Path(work) / "cargo"
         if kind in ("all", "rust"):
             quota = native(HERE.parent / "rust-quota", "example-offline-quota", cache)
-            package(stage, "rust-quota", [quota], [link(quota, "quota.check", "离线额度试算")])
+            package(stage, "rust-quota", [quota], [
+                link(quota, "quota.check", "离线额度试算", page="ui/quota.html" if pages else None),
+            ])
         if kind in ("all", "ts"):
             minimal = script(HERE.parent / "cordis-minimal")
             package(stage, "cordis-minimal", [minimal], [
-                link(minimal, "brief.show", "已保存请求数"),
+                link(minimal, "brief.show", "已保存请求数", page="ui/minimal.html" if pages else None),
                 link(minimal, "brief.help", "数据来源"),
             ])
         if kind in ("all", "mixed"):
@@ -154,7 +162,7 @@ def build(output, kind):
                 link(brief, "brief.show", "用量简报", page="ui/brief.html",
                      queries=["brief.show", "brief.help"]),
                 link(brief, "brief.help", "简报帮助"),
-            ], pages={"ui/brief.html": read(HERE / "ui/brief.html", 64 * 1024)})
+            ])
 
         # Reserve a fresh directory only after every requested build succeeded.
         output.mkdir(mode=0o700)
@@ -167,8 +175,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--kind", choices=("all", "rust", "ts", "mixed"), default="all")
+    parser.add_argument("--pages", action="store_true", help="Also attach pages to the Rust-only and TS-only examples")
     args = parser.parse_args()
     try:
-        build(args.output, args.kind)
+        build(args.output, args.kind, args.pages)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
