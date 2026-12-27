@@ -1,0 +1,138 @@
+// The unmodified v1 feed uses fixed HTTPS hosts. A private build of the
+// original plugin adds reqwest's native CA and proxy features for this run.
+// No system trust changes, URL switches, simulated plugin or host handlers.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { homedir, networkInterfaces, tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+
+const root = resolve(import.meta.dirname, '../../../..')
+const feed = 'antigravity-hub-auto-updater-974169037036.us-central1.run.app'
+const storage = 'storage.googleapis.com'
+
+export function runIsolated(script) {
+  const work = mkdtempSync(join(tmpdir(), 'agentdrome-hub-'))
+  try {
+    const build = join(work, 'build')
+    execFileSync('cargo', [
+      'build', '--locked', '--offline', '--quiet', '--target-dir', build,
+      '-p', 'agentdrome-antigravity', '--bin', 'agentdrome-antigravity',
+      '--features', 'reqwest/rustls-tls-native-roots,reqwest/system-proxy',
+    ], { cwd: root, stdio: 'inherit' })
+    const bin = resolve(process.env.AGENTDROME_TEST_BIN || join(root, 'target/debug/agentdrome'))
+    const stock = resolve(process.env.AGENTDROME_TEST_PLUGINS || dirname(bin))
+    const bundled = readFileSync(join(root, 'apps/agentdrome/src/distribution.rs'), 'utf8')
+      .split('const BUNDLED:')[1].split('];')[0]
+    const plugins = join(work, 'plugins')
+    mkdirSync(plugins, { mode: 0o700 })
+    for (const [, id] of bundled.matchAll(/^\s*"([a-z0-9-]+)",/gm)) {
+      const name = 'agentdrome-' + id
+      const source = id === 'antigravity' ? join(build, 'debug') : stock
+      copyFileSync(join(source, name), join(plugins, name))
+    }
+    execFileSync('bwrap', [
+      '--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/',
+      '--proc', '/proc', '--dev', '/dev', '--bind', work, work,
+      '--', process.execPath, script, '--isolated',
+    ], {
+      cwd: root, stdio: 'inherit', env: {
+        HOME: work, TMPDIR: work, LANG: 'C.UTF-8', PATH: process.env.PATH,
+        PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), '.cache/ms-playwright'),
+        AGENTDROME_TEST_BIN: bin, AGENTDROME_TEST_PLUGINS: stock,
+        AGENTDROME_TEST_WEB: resolve(process.env.AGENTDROME_TEST_WEB || join(root, 'apps/web/dist')),
+      },
+    })
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
+function certificate(dir) {
+  const openssl = (...args) => execFileSync('openssl', args, { cwd: dir, stdio: 'pipe' })
+  const key = ['-newkey', 'rsa:2048', '-nodes']
+  openssl('req', '-x509', ...key, '-days', '1', '-subj', '/CN=Private Hub fixture CA',
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', 'ca.key', '-out', 'ca.pem')
+  openssl('req', '-new', ...key, '-subj', '/CN=Private Hub fixture', '-keyout', 'leaf.key', '-out', 'leaf.csr')
+  writeFileSync(join(dir, 'extensions'), [
+    'basicConstraints=critical,CA:FALSE', 'extendedKeyUsage=serverAuth',
+    'subjectAltName=DNS:' + feed + ',DNS:' + storage,
+  ].join('\n'))
+  openssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '1',
+    '-days', '1', '-extfile', 'extensions', '-out', 'leaf.pem')
+  return { cert: readFileSync(join(dir, 'leaf.pem')), key: readFileSync(join(dir, 'leaf.key')) }
+}
+
+// Ordinary local ELF files supply real architecture, size and checksums.
+// No fixture binary is ever launched by this scenario.
+function release(version, generation, binary) {
+  const arch = { x64: 'x64', arm64: 'arm64' }[process.arch]
+  assert(arch)
+  const bytes = readFileSync(binary)
+  const crc32c = execFileSync('python3', ['-B', '-c', [
+    'import sys,base64,pathlib', 'from scripts.agentctl.agy_update import crc32c',
+    'print(base64.b64encode(crc32c(pathlib.Path(sys.argv[1]))).decode())',
+  ].join('\n'), binary], { cwd: root, encoding: 'utf8' }).trim()
+  const object = 'antigravity-hub/' + version + '-99/unsigned/language_server-linux-' + arch
+  return {
+    version, bytes, sha256: createHash('sha256').update(bytes).digest('hex'),
+    metadata: { size: String(bytes.length), crc32c, generation },
+    metaPath: '/storage/v1/b/antigravity-public/o/' + encodeURIComponent(object) + '?fields=size,crc32c,generation',
+    downloadPath: '/antigravity-public/' + object + '?generation=' + generation,
+  }
+}
+
+export async function mirror() {
+  assert.deepEqual(Object.keys(networkInterfaces()), ['lo'], 'The mirror requires an isolated network namespace')
+  const dir = mkdtempSync(join(tmpdir(), 'cert-'))
+  const releases = [release('1.0.0', '41', '/usr/bin/true'), release('2.0.0', '42', '/usr/bin/false')]
+  const calls = []
+  const errors = []
+  let current = releases[0]
+  const server = createHttpsServer(certificate(dir), (request, response) => {
+    const host = request.headers.host
+    const send = (name, data) => {
+      calls.push(name)
+      response.writeHead(200, { Connection: 'close' })
+      response.end(Buffer.isBuffer(data) ? data : JSON.stringify(data))
+    }
+    if (request.method === 'GET' && request.socket.servername === host) {
+      if (host === feed && request.url === '/releases') return send('index', [
+        { version: '3.0.0-rc.1', execution_id: '100' }, { version: current.version, execution_id: '99' },
+      ])
+      if (host === storage && request.url === current.metaPath) return send('metadata', current.metadata)
+      if (host === storage && request.url === current.downloadPath) return send('download', current.bytes)
+    }
+    errors.push('unexpected request')
+    response.writeHead(404).end()
+  })
+  server.on('tlsClientError', error => errors.push(error.code))
+  // Terminate each allowed CONNECT locally. No resolver, upstream client,
+  // socket forwarding or default route exists in this fixture.
+  const listener = createServer((_request, response) => response.writeHead(405).end())
+  listener.on('connect', (request, socket, head) => {
+    if (![feed + ':443', storage + ':443'].includes(request.url)) {
+      errors.push('unexpected authority')
+      return socket.destroy()
+    }
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    if (head.length) socket.unshift(head)
+    server.emit('connection', socket)
+  })
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  return {
+    env: {
+      AGENTDROME_PLUGIN_DIR: join(tmpdir(), 'plugins'),
+      SSL_CERT_FILE: join(dir, 'ca.pem'), HTTPS_PROXY: 'http://127.0.0.1:' + listener.address().port,
+      NO_PROXY: '127.0.0.1,localhost',
+    },
+    releases, calls, errors,
+    offer(index) { current = releases[index] },
+    close() { if (listener.listening) listener.close() },
+  }
+}
