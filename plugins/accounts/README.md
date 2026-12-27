@@ -1,6 +1,6 @@
 # 本机账号、CLI 实例与选择建议
 
-本文的节点操作面向 Linux。Windows 版账号插件的[主密钥封装](../../docs/framework/platforms.md#windows-账号库主密钥)仅通过隔离测试，Windows 和 macOS 宿主均未开放账号操作。
+本文的节点操作以 Linux 为例。Windows 账号插件使用 [DPAPI](../../docs/framework/platforms.md#windows-账号库主密钥)，macOS 使用[当前用户钥匙串](../../docs/framework/macos.md#keychain)。使用前先核对当前发行包可用的能力，诊断包不提供账号操作。
 
 「账号」页可按名称、应用、分组和标签筛选，进入「账号与实例」后按应用检查本机账号、配置受管启动或查看建议。账号目录默认由全局的 `accounts` 插件保管，启动配置保存在各应用自己的原生适配器中。所有操作继续使用已有账号 ID，旧版目录无需重建。
 

@@ -41,6 +41,11 @@ fn request(bin: &str, root: &Path, method: &str, params: Value, external: bool) 
 fn alternate_process_has_identical_private_contract_and_refuses_external_vault() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+    }
     let first = request(REGISTRY, root, "manifest", Value::Null, false)?;
     let second = request(CANDIDATE, root, "manifest", Value::Null, false)?;
     assert_eq!(first["result"]["id"], "accounts");
