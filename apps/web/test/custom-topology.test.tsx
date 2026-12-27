@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { discover, type Capability, type Host, type Plugin, type Snapshot } from '../src/contracts'
-import { Workspace, type Dashboard } from '../src/dashboard'
+import { Workspace, useRead, type Dashboard } from '../src/dashboard'
 import { TopologyView } from '../src/custom-views/TopologyView'
 import { layoutSource, parseLayout, type Layout } from '../src/custom-views/contract'
 import { diagram } from '../src/custom-views/diagram'
@@ -119,14 +120,14 @@ it('projects only bounded ordinal relationships and clears inconsistent data', (
   const data = metadata()
   const account = data.accounts[0]
   const raw = { ...data, api_key: 'hidden-credential', text: 'hidden-conversation', path: '/hidden-path' }
-  const graph = project(raw, [node], Date.now())!.graph
+  const graph = project(raw, [node], Date.now(), Date.now())!.graph
   expect(graph).toEqual({
     accounts: [1], devices: ['offline'], links: [{ account: 0, device: 0, state: 'active' }],
   })
   const malicious = { ...account, name: '<span>hidden-name</span>' }
   const second = { ...account, account_id: 'other', providers: [] }
-  expect(project({ ...raw, accounts: [malicious, second] }, [], Date.now())?.graph.devices).toEqual(['unknown'])
-  const reject = (candidate: unknown) => expect(project(candidate, [node], Date.now())).toBeUndefined()
+  expect(project({ ...raw, accounts: [malicious, second] }, [], Date.now(), Date.now())?.graph.devices).toEqual(['unknown'])
+  const reject = (candidate: unknown) => expect(project(candidate, [node], Date.now(), Date.now())).toBeUndefined()
   reject({ ...data, providers_available: false })
   reject({ ...data, at: start - 60 })
   reject({ ...data, accounts: [account, account] })
@@ -152,7 +153,7 @@ it('lays out shared devices and branches in either direction without serializing
       { ...data.accounts[0].providers[0], id: 'hidden-third' },
     ],
   })
-  const graph = project(data, [node], Date.now())!.graph
+  const graph = project(data, [node], Date.now(), Date.now())!.graph
   expect(graph.devices).toHaveLength(1)
   const normal = diagram(graph, layout)
   const reversed = diagram(graph, { ...layout, direction: 'devices-first', connections: 'step',
@@ -173,16 +174,16 @@ function panel() {
   const snapshot = registry()
   const read = vi.fn()
   let data: unknown = metadata()
-  function ui() {
+  function ui(snapshotUpdatedAt = Date.now(), updated = Date.now()) {
     const value = {
-      ...context(snapshot), nodes: snapshot.nodes, api: { read }, launch: vi.fn(), switchTo: vi.fn(),
+      ...context(snapshot), nodes: snapshot.nodes, snapshotUpdatedAt, api: { read }, launch: vi.fn(), switchTo: vi.fn(),
     } as unknown as Dashboard
-    return <Workspace.Provider value={value}><TopologyView data={data} updated={Date.now()} /></Workspace.Provider>
+    return <Workspace.Provider value={value}><TopologyView data={data} updated={updated} /></Workspace.Provider>
   }
   const result = render(ui())
-  function update(next: unknown = metadata()) {
+  function update(next: unknown = metadata(), snapshotUpdatedAt = Date.now(), updated = Date.now()) {
     data = next
-    result.rerender(ui())
+    result.rerender(ui(snapshotUpdatedAt, updated))
   }
   function review() {
     fireEvent.click(screen.getByRole('button', { name: '设备关系图' }))
@@ -207,11 +208,18 @@ it('renders nothing before approval and releases the frame on close, offline or 
   expect(visible()?.getAttribute('srcdoc')).not.toContain('hidden')
   fireEvent.click(screen.getByRole('button', { name: '撤销查看并关闭' }))
   expect(visible()).toBeNull()
-  for (const event of ['offline', 'pagehide']) {
-    allow()
-    fireEvent(window, new Event(event))
-    expect(visible()).toBeNull()
-  }
+  allow()
+  fireEvent(window, new Event('offline'))
+  expect(visible()).toBeNull()
+  const launcher = screen.getByRole('button', { name: '设备关系图' }) as HTMLButtonElement
+  expect(launcher.disabled).toBe(true)
+  fireEvent.click(launcher)
+  expect(screen.queryByRole('button', { name: '允许本次查看' })).toBeNull()
+  fireEvent(window, new Event('online'))
+  expect(visible()).toBeNull()
+  allow()
+  fireEvent(window, new Event('pagehide'))
+  expect(visible()).toBeNull()
   expect(read).not.toHaveBeenCalled()
 })
 
@@ -271,6 +279,113 @@ it('never restores an old approval after a plugin, binding, target or underlying
   snapshot.node.id = 'different-target'
   update()
   expect(visible()).toBeNull()
+})
+
+it('ends consent when the required provider catalog changes or disappears', () => {
+  const { snapshot, update, allow } = panel()
+  const directory = plugin('directory', 'provider.list', false)
+  directory.manifest.capabilities[0].visibility = 'public'
+  snapshot.plugins[1].manifest.requires.push('provider.list')
+  update()
+  expect(screen.queryByRole('button', { name: '设备关系图' })).toBeNull()
+  snapshot.plugins.push(directory)
+  update()
+  for (const change of [
+    () => { directory.manifest.version = '1.0.1' },
+    () => { directory.grants = ['account.list'] },
+    () => { directory.enabled = false },
+  ]) {
+    allow()
+    change()
+    update()
+    expect(visible()).toBeNull()
+  }
+  expect(screen.queryByRole('button', { name: '设备关系图' })).toBeNull()
+  directory.enabled = true
+  update()
+  expect(visible()).toBeNull()
+  allow()
+})
+
+it('waits for a new account topology response after changing the directory binding or version', async () => {
+  const snapshot = registry()
+  const directory = plugin('directory', 'provider.list', false)
+  snapshot.plugins.push(directory)
+  snapshot.plugins[1].manifest.requires.push('provider.list')
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: false } } })
+  const read = vi.fn(async () => metadata())
+  function Panel() {
+    const query = useRead('account.topology')
+    return <TopologyView data={query.data} updated={query.dataUpdatedAt} />
+  }
+  function ui() {
+    const value = {
+      ...context(snapshot), nodes: snapshot.nodes, snapshotUpdatedAt: Date.now(), api: { read },
+    } as unknown as Dashboard
+    return <QueryClientProvider client={client}>
+      <Workspace.Provider value={value}><Panel /></Workspace.Provider>
+    </QueryClientProvider>
+  }
+  const result = render(ui())
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+  for (const change of [
+    () => { directory.manifest.version = '1.0.1' },
+    () => { snapshot.bindings.push({ capability: 'provider.list', plugin: 'directory', app: '', instance: '' }) },
+    () => { snapshot.plugins[1].manifest.version = '1.0.2' },
+  ]) {
+    fireEvent.click(screen.getByRole('button', { name: '设备关系图' }))
+    fireEvent.click(screen.getByRole('button', { name: '允许本次查看' }))
+    expect(visible()).toBeTruthy()
+    change()
+    result.rerender(ui())
+    expect(visible()).toBeNull()
+    expect(screen.queryByRole('button', { name: '设备关系图' })).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(screen.queryByRole('button', { name: '设备关系图' })).toBeTruthy()
+    expect(visible()).toBeNull()
+  }
+  expect(read).toHaveBeenCalledTimes(4)
+  result.unmount()
+  client.clear()
+})
+
+it.each(['review', 'view'])('does not bridge a stalled timer during %s with fresh snapshots', (stage) => {
+  const { review, allow, update } = panel()
+  if (stage === 'review') review()
+  else allow()
+  // Simulate resumption with network responses ready before throttled timers.
+  vi.setSystemTime(Date.now() + 60_000)
+  update()
+  expect(visible()).toBeNull()
+  expect(screen.queryByRole('button', { name: '允许本次查看' })).toBeNull()
+  allow()
+})
+
+it.each(['snapshot', 'assignment'])('closes when only the %s query stops refreshing', (stalled) => {
+  const { update, allow } = panel()
+  const old = Date.now()
+  const data = metadata()
+  allow()
+  act(() => vi.advanceTimersByTime(30_000))
+  if (stalled === 'snapshot') update(metadata(), old)
+  else update(data, Date.now(), old)
+  expect(visible()).toBeTruthy()
+  act(() => vi.advanceTimersByTime(15_000))
+  expect(visible()).toBeNull()
+  expect((screen.getByRole('button', { name: '设备关系图' }) as HTMLButtonElement).disabled).toBe(true)
+  update()
+  expect(visible()).toBeNull()
+  allow()
+})
+
+it('expires the invitation even if the dialog has never been opened', () => {
+  const { update } = panel()
+  act(() => vi.advanceTimersByTime(45_000))
+  const launcher = screen.getByRole('button', { name: '设备关系图' }) as HTMLButtonElement
+  expect(launcher.disabled).toBe(true)
+  update()
+  expect(launcher.disabled).toBe(false)
+  expect(project(metadata(), [node], Date.now(), undefined)).toBeUndefined()
 })
 
 it('times out without fresh data, at a status transition or after five minutes even across refreshes', () => {

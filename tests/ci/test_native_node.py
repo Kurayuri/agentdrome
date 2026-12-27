@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "framework"))
 if __name__ == "__main__" and "--bin" not in sys.argv:
     raise SystemExit("Pass --bin with the trusted unpacked agentdrome program")
@@ -15,6 +16,7 @@ if __name__ == "__main__" and "--bin" not in sys.argv:
 from support import BIN, Host, http, port, until
 from managed_usage import transcript
 from platforms import require_native
+from native_clients import PLUGINS, install_clients
 
 
 def collect(host, app):
@@ -73,13 +75,100 @@ class NativeNode(unittest.TestCase):
             self.assertEqual(host.invoke("telemetry.summary", {"app": app})["requests"], 1)
         self.assertEqual(host.invoke("telemetry.quota")["observations"], [])
 
+    def check_manual_quota(self, host, client):
+        app = client.app
+        self.assertEqual(client.calls(), [])
+        login = host.invoke("account.login", app=app)
+        command = "codex login" if app == "codex" else "agy"
+        self.assertEqual((login["command"], login["status"]), (command, "action_required"))
+        self.assertEqual(client.calls(), [])
+        runtime = host.invoke("runtime.status", app=app)
+        self.assertTrue(runtime["configured"])
+        self.assertEqual(runtime["status"], "unknown" if app == "codex" else "running")
+        status = host.invoke("account.status", app=app)
+        self.assertEqual(status["status"], "authenticated")
+        check = host.invoke("account.verify", app=app)
+        self.assertEqual((check["scope"], check["status"]), ("current_login", "authenticated"))
+        self.assertFalse(check["verified"])  # No managed account identity was proved.
+        login_check = "login status" if app == "codex" else "login --status"
+        trace = [] if app == "codex" else ["--help", "server --help", "server status"]
+        trace += ["--help", "login --help", login_check] * 2
+        self.assertEqual(client.calls(), trace)
+
+        plan = host.json("invoke", "quota.collect", "--app", app)
+        self.assertEqual(plan["status"], "preview")
+        self.assertTrue(plan["result"]["network"])
+        self.assertFalse(plan["result"]["inference"])
+        self.assertEqual(client.calls(), trace)
+        sample = host.json("confirm", plan["operation_id"])["result"]
+        self.assertEqual((sample["app"], sample["status"]), (app, "ok"))
+        self.assertEqual(sample["metrics"][0]["percent"], client.percent)
+        self.assertEqual(client.calls(), trace + client.quota_commands)
+        self.assertNotIn("private-fixture", json.dumps([login, runtime, status, check, plan, sample]))
+
+    def check_nested_quota_denied(self, host, client):
+        before = client.calls()
+        result = host.run("invoke", "telemetry.sync", "--app", client.app, "--apply", "--input", "-",
+                          stdin=json.dumps({"usage": False, "quota": True}), fail=True)
+        report = json.loads(result.stdout)["result"]
+        self.assertEqual((report["status"], report["quota"]["error"]), ("failed", "quota_unavailable"))
+        self.assertEqual(report["quota"]["observations"], 0)
+        self.assertEqual(client.calls(), before)
+
+    @unittest.skipUnless(sys.platform in ("win32", "darwin"), "desktop-native adapter contract")
+    def test_login_opt_in_quota_and_persistent_ledger(self):
+        host = self.create("standalone")
+        clients = install_clients(host)
+        for client in clients:
+            transcript(client.app, host.root / "profile", "isolated")
+        # Even the global schedule cannot opt a specific native client in.
+        host.env.update(AGENTDROME_SYNC_SECONDS="3600", AGENTDROME_SYNC_QUOTA="1")
+        host.start()
+        until(lambda: host.invoke("telemetry.summary")["requests"] == len(clients), "startup usage", seconds=60)
+        for client in clients:
+            with self.subTest(client=client.app):
+                self.check_manual_quota(host, client)
+                self.check_nested_quota_denied(host, client)
+        self.assertEqual(host.invoke("telemetry.quota")["observations"], [])
+        jobs = host.json("collection", "jobs")["result"]["latest"]
+        self.assertCountEqual([(j["app"], j["lane"]) for j in jobs], [(c.app, "usage") for c in clients])
+
+        host.env["AGENTDROME_SYNC_SECONDS"] = "0"
+        for client in clients:
+            host.stop()
+            host.env[client.quota_flag] = "1"
+            host.start()
+            for other in clients:
+                if other.quota_flag not in host.env:
+                    self.check_nested_quota_denied(host, other)
+            before = client.calls()
+            reply = host.invoke("telemetry.sync", {"usage": False, "quota": True}, app=client.app, apply=True)
+            self.assertEqual((reply["status"], reply["quota"]["observations"]), ("ok", 1))
+            self.assertEqual(client.calls(), before + client.quota_commands)
+        rows = host.invoke("telemetry.quota")["observations"]
+        self.assertCountEqual([r["app"] for r in rows], [c.app for c in clients])
+        for client in clients:
+            row = next(r for r in rows if r["app"] == client.app)
+            self.assertEqual((row["node"], row["provider"], row["status"]), (host.id, "native", "ok"))
+            self.assertEqual(row["metrics"][0]["percent"], client.percent)
+            del host.env[client.quota_flag]
+        self.assertNotIn("private-fixture", json.dumps(rows))
+        host.stop()
+        host.start()
+        self.assertEqual(host.invoke("telemetry.quota")["observations"], rows)
+        for client in clients:
+            self.check_nested_quota_denied(host, client)
+
     def check_local_adapters(self, hub, worker):
-        # Read manifests only. No account actions and no native client launch.
+        # Check both discovery and enforcement on a paired node with no client selected.
         expected = {"runtime.status", "account.status", "account.login", "account.verify", "quota.collect"}
         local = {p["manifest"]["id"]: p for p in worker.json("plugin", "list")}
         snapshot = hub.json("--node", worker.id, "capabilities")
         remote = {p["manifest"]["id"]: p["manifest"]["capabilities"] for p in snapshot["plugins"]}
-        for plugin, app in (("codex", "codex"), ("antigravity", "agy")):
+        self.assertEqual(snapshot["node"]["id"], worker.id)
+        self.assertIn("telemetry.summary", {c["id"] for c in remote["telemetry"]})
+        self.assertEqual(hub.invoke("telemetry.summary", target=worker.id)["requests"], 0)
+        for plugin, app in PLUGINS.items():
             with self.subTest(adapter=plugin):
                 self.assertIn(plugin, local)
                 self.assertTrue(local[plugin]["builtin"])
@@ -89,6 +178,8 @@ class NativeNode(unittest.TestCase):
                 self.assertCountEqual([c["id"] for c in manifest["capabilities"]], expected)
                 self.assertTrue(all(c["visibility"] == "local" for c in manifest["capabilities"]))
                 self.assertFalse(remote.get(plugin))
+                for capability in sorted(expected):
+                    self.assertIn("forbidden", hub.invoke(capability, app=app, target=worker.id, fail=True))
                 self.assertFalse(BIN.with_name(f"agentdrome-{app}-managed" + BIN.suffix).exists())
 
     def test_worker_restarts_while_hub_offline_then_delivers_once(self):

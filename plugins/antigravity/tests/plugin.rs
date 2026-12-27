@@ -19,9 +19,12 @@ fn unsupported_login_is_passive_and_usage_requires_confirmation() {
     host.install_mock(r#"
 printf '%s\n' "$*" >> "$HOME/calls"
 case "$*" in
-    "help usage") echo 'usage --json';;
-    "help login") echo 'unknown subcommand'; exit 1;;
-    "usage --json") echo '{"command":{"data":{"groups":[{"name":"Test","buckets":[{"id":"test","remaining_fraction":0.2}]}]}}}';;
+    "help usage") printf '%s\n' 'Usage: agy usage [flags]' '' 'Show account quota usage' '' 'Flags:' \
+        '  --help           Show help' '  --json           Shorthand for --output-format json' >&2;;
+    "help login") echo 'Error: unknown subcommand: login' >&2; exit 1;;
+    "usage --json")
+        echo 'diagnostic outside JSON' >&2
+        echo '{"command":{"data":{"groups":[{"name":"Test","buckets":[{"id":"test","remaining_fraction":0.2}]}]}}}';;
     *) exit 7;;
 esac
 "#);
@@ -44,6 +47,56 @@ esac
         fs::read_to_string(tmp.path().join("calls")).unwrap(),
         "help login\nhelp usage\nusage --json\n"
     );
+}
+
+#[test]
+fn quota_readiness_requires_an_explicit_flag_on_the_requested_subcommand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = fixture(tmp.path());
+    for (usage, expected) in [
+        ("echo 'usage --json'", "ready"),
+        ("echo '  -j, --json  Print JSON' >&2", "ready"),
+        (
+            "echo '  --json-schema  --json is not available'",
+            "unsupported",
+        ),
+        (
+            "echo 'usage --json'; echo 'Unknown subcommand: usage' >&2",
+            "unsupported",
+        ),
+        ("echo 'Usage of agy:'; echo '  --json'", "unsupported"),
+        (
+            "echo 'Usage: agy other [flags]'; echo '  --json'",
+            "unsupported",
+        ),
+        ("echo 'usage --json'; exit 1", "unsupported"),
+    ] {
+        host.install_mock(&format!(
+            r#"
+printf '%s\n' "$*" >> "$HOME/calls"
+case "$*" in
+    "help login") echo '  --status-name  Pick a label';;
+    "help usage") {usage};;
+    *) exit 7;;
+esac
+"#
+        ));
+        let status = host.invoke(
+            "account.status",
+            "query",
+            json!({"quota":true}),
+            Value::Null,
+            |_, _| panic!(),
+        );
+        assert_eq!(status["result"]["status"], "unknown");
+        assert_eq!(status["result"]["quota"]["status"], expected, "{usage}");
+        let calls = tmp.path().join("calls");
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "help login\nhelp usage\n"
+        );
+        fs::remove_file(calls).unwrap();
+    }
 }
 
 #[test]

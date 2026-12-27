@@ -22,10 +22,11 @@ export function parseLayout(data: unknown): Layout | undefined {
   return { version, direction, connections, palette, order }
 }
 
-function localProvider(plugins: Plugin[], action?: Action) {
+function readProvider(plugins: Plugin[], action: Action | undefined, allowPublic = false) {
   if (!action || action.app || action.instance !== 'default' ||
-      action.capability.effect !== 'read' || action.capability.visibility !== 'local' ||
-      action.capability.version !== 1) return
+      action.capability.effect !== 'read' || action.capability.version !== 1) return
+  const visibility = action.capability.visibility
+  if (visibility !== 'local' && !(allowPublic && visibility === 'public')) return
   const entries = plugins.filter((p) => p.manifest.id === action.plugin)
   const item = entries[0]
   if (entries.length !== 1 || !item.enabled || item.status !== 'ready' ||
@@ -41,10 +42,15 @@ export function layoutSource({ local, snapshot, actions }: Pick<Dashboard, 'loca
   if (local.role !== 'hub' || !local.online || node.role !== 'hub' || node.id !== local.id ||
       !node.online || snapshot.supports_expected_plugin !== true || !label(snapshot.host_version)) return
   const query = findAction(actions, 'account.topology')
-  const source = localProvider(plugins, query)
+  const source = readProvider(plugins, query)
   const action = findAction(actions, 'topology.layout')
-  const plugin = localProvider(plugins, action)
+  const plugin = readProvider(plugins, action)
   if (!source || !action || !plugin || action.capability.presentation !== 'topology') return
+  // When the account plugin builds its graph from a separate provider catalog,
+  // a directory change must also end consent before the next assignment read.
+  const needsCatalog = source.manifest.requires.includes('provider.list')
+  const directory = needsCatalog ? readProvider(plugins, findAction(actions, 'provider.list'), true) : undefined
+  if (needsCatalog && !directory) return
   const { manifest } = plugin
   if (manifest.capabilities.length !== 1 || manifest.apps.length || manifest.instances.length ||
       manifest.requires.length || manifest.permissions.length || plugin.grants?.length ||
@@ -65,6 +71,7 @@ export function layoutSource({ local, snapshot, actions }: Pick<Dashboard, 'loca
   const stamp = JSON.stringify([
     local.id, snapshot.host_version, manifest.id, manifest.version, layout,
     source.manifest.id, source.manifest.version, source.grants, relevant,
+    directory?.manifest.id, directory?.manifest.version, directory?.grants,
   ])
   return { layout, stamp, label: manifest.id + ' · v' + manifest.version }
 }

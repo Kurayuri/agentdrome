@@ -202,7 +202,8 @@ function Topology() {
       title="中心授权"
       extra={
         <div className="flex flex-wrap gap-2">
-          <TopologyView data={query.isSuccess && !query.isPaused ? query.data : null} updated={query.dataUpdatedAt} />
+          <TopologyView data={query.isSuccess && query.isFetchedAfterMount && !query.isPaused ? query.data : null}
+            updated={query.dataUpdatedAt} />
           {controls.map(
             ({ mode, label, show }) =>
               show && (

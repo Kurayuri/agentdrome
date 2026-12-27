@@ -1,6 +1,9 @@
 use crate::quota_fields::parse;
-use agentdrome_agent_adapter::quota::{Metric, observation};
-use agentdrome_platform::command::{configured, run};
+use agentdrome_agent_adapter::{
+    cli_help,
+    quota::{Metric, observation},
+};
+use agentdrome_platform::command::{configured, run, run_help};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
@@ -23,16 +26,13 @@ pub fn command(bin: &Path) -> Command {
 
 /// Guard against older versions treating an unfamiliar subcommand as a prompt.
 fn supports(bin: &Path, subcommand: &str, flag: &str) -> bool {
-    let Ok(result) = run(
+    let Ok(result) = run_help(
         command(bin).args(["help", subcommand]),
         Duration::from_secs(4),
     ) else {
         return false;
     };
-    let text = String::from_utf8_lossy(&result.stdout);
-    result.status.success()
-        && text.contains(flag)
-        && !text.to_ascii_lowercase().contains("unknown subcommand")
+    result.status.success() && cli_help::offers(&result.stdout, "agy", subcommand, flag)
 }
 
 pub fn check_login(home: Option<&Path>) -> Option<bool> {

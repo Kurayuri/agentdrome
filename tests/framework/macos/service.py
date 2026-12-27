@@ -334,6 +334,38 @@ class TestLaunchAgent(unittest.TestCase):
         self.apply(*self.rollback)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_same_version_new_build_can_switch_but_a_copy_must_not_replace_the_rollback_pin(self):
+        self.apply(*self.install)
+        # Both fixtures report the same version. The manifest distinguishes builds.
+        self.assertNotEqual(self.pin, self.next)
+        self.apply(*self.switch)
+        original = self.path.read_bytes()
+        duplicate = shutil.copytree(self.second, self.account / "Copy of B")
+        with self.assertRaisesRegex(Refused, "distinct release"):
+            self.invoke("switch", "--release", str(duplicate), "--sha256", self.next)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.apply(*self.rollback)["settings"]["current"]["sha256"], self.pin)
+
+    def test_same_version_prior_build_requires_rollback_even_from_a_different_directory(self):
+        self.apply(*self.install)
+        self.apply(*self.switch)
+        original = self.path.read_bytes()
+        previous_copy = shutil.copytree(self.first, self.account / "Copy of A")
+        state = self.home / "host.sqlite3"
+        cold = state.read_bytes()
+        for data in (cold, b"new format"):
+            state.write_bytes(data)
+            for release_dir in (self.first, previous_copy):
+                with self.subTest(changed=data != cold, release=release_dir.name):
+                    with self.assertRaisesRegex(Refused, "use rollback"):
+                        self.invoke("switch", "--release", str(release_dir), "--sha256", self.pin)
+        with self.assertRaisesRegex(Refused, "node data changed"):
+            self.invoke(*self.rollback)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(state.read_bytes(), b"new format")
+        state.write_bytes(cold)
+        self.assertEqual(self.apply(*self.rollback)["settings"]["current"]["path"], str(self.first))
+
     def test_downgrades_and_removed_plugins_never_replace_the_managed_job(self):
         self.apply(*self.install)
         self.manager.versions[self.second] = (0, 1, 1)

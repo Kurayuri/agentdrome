@@ -12,7 +12,9 @@ pub fn run() -> Result<()> {
     portable::serve(Client {
         app: "agy",
         name: "Antigravity",
-        login_command: "agy login",
+        // Some releases treat unknown words (including "login") as a prompt.
+        // Start the official interactive sign-in flow with no arguments.
+        login_command: "agy",
         quota_source: "agy usage --json",
         runtime_status,
         login_status,

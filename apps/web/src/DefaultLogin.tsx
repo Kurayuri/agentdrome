@@ -1,31 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { findAction, record, type Action, type Request } from './contracts'
-import { useDashboard, type Dashboard } from './dashboard'
-import { Badge, Modal, Notice } from './ui'
-
-export function localLogin(
-  dashboard: Dashboard,
-  app: string,
-  id: 'account.login' | 'account.verify_default' = 'account.login',
-) {
-  const { actions, local, snapshot } = dashboard
-  const action = findAction(actions, id, app)
-  if (
-    !action ||
-    !['codex', 'agy'].includes(app) ||
-    action.app !== app ||
-    action.plugin !== app ||
-    action.capability.version !== 1 ||
-    action.capability.effect !== 'read' ||
-    snapshot.node.id !== local.id ||
-    !snapshot.node.online ||
-    !snapshot.plugins.some((p) => p.builtin && p.enabled && p.status === 'ready' && p.manifest.id === app)
-  )
-    return
-  if (id === 'account.verify_default')
-    return app === 'codex' && action.capability.visibility === 'local' ? action : undefined
-  return action.capability.visibility === 'public' ? action : undefined
-}
+import { record, type Action, type Request } from './contracts'
+import { useDashboard } from './dashboard'
+import { useQueryClient } from '@tanstack/react-query'
+import { Badge, Modal, Notice, time } from './ui'
+import { localLogin, refreshLogin } from './native/login'
 
 export function DefaultLoginLink() {
   const dashboard = useDashboard()
@@ -95,7 +73,9 @@ function verdict(data: unknown): keyof typeof explanations {
 function Check({ action }: { action: Action }) {
   const dashboard = useDashboard()
   const { api, local, launch } = dashboard
+  const client = useQueryClient()
   const [result, setResult] = useState<keyof typeof explanations>()
+  const [checked, setChecked] = useState<number>()
   const [busy, setBusy] = useState(false)
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
@@ -106,6 +86,7 @@ function Check({ action }: { action: Action }) {
     pending.current = request
     setBusy(true)
     setResult(undefined)
+    setChecked(undefined)
     try {
       const reply = await api.invoke(
         local.id,
@@ -113,7 +94,14 @@ function Check({ action }: { action: Action }) {
         { quota: true, verify_default: true },
         { signal: request.signal, localNode: local.id },
       )
-      if (!request.signal.aborted) setResult(reply.status === 'ok' ? verdict(reply.result) : 'unknown')
+      if (!request.signal.aborted) {
+        const state = reply.status === 'ok' ? verdict(reply.result) : 'unknown'
+        setResult(state)
+        if (state !== 'unknown') {
+          setChecked(Math.floor(Date.now() / 1000))
+          refreshLogin(client, local.id, action.app)
+        }
+      }
     } catch {
       if (!request.signal.aborted) setResult('unknown')
     } finally {
@@ -142,6 +130,7 @@ function Check({ action }: { action: Action }) {
       {result && (
         <div className="grid gap-2" role="status">
           <Badge status={result === 'verified' || result === 'auth_expired' ? result : 'unverified'} />
+          {checked && <small>本机核实时间 · {time(checked)}</small>}
           <p>{explanations[result]}</p>
         </div>
       )}

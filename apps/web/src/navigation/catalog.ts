@@ -1,4 +1,7 @@
 import { views } from '../analysis/views'
+import { available as canCompare } from '../analysis/simulation/access'
+import { hasWorkspace } from '../projects/access'
+import { readerVersion } from '../reader/protocol'
 import { record, type Action, type Snapshot } from '../contracts'
 
 // This is the host's route catalog. Only the host can register a React component.
@@ -43,8 +46,6 @@ const common = [
   page('accounts', 'identity', '账号与供应商', 'users', 10),
   page('usage', 'data', '用量与配额', 'usage', 10),
   page('analysis', 'data', '分析看板', 'chart', 20),
-  page('projects', 'workspace', '项目配置', 'folder', 10),
-  page('reader', 'workspace', '会话阅读器', 'book', 20),
   page('plugins', 'system', '插件管理', 'boxes', 10),
   page('audit', 'system', '操作记录', 'history', 20),
   page('settings', 'system', '本机设置', 'settings', 30),
@@ -70,8 +71,15 @@ function select(available: Action[], requested: unknown) {
   if (!Array.isArray(requested) || !requested.length || requested.length > 16 ||
     !requested.every(identifier) || new Set(requested).size !== requested.length) return []
   const selected = available.filter(a => requested.includes(a.capability.id))
-  return selected.filter(a => requested.every(id => selected.some(b =>
-    b.app === a.app && b.instance === a.instance && b.capability.id === id)))
+  if (requested.length === 1) return selected
+  const capabilities = new Map<string, Set<string>>()
+  const target = (a: Action) => JSON.stringify([a.app, a.instance])
+  for (const action of selected) {
+    const key = target(action)
+    if (!capabilities.has(key)) capabilities.set(key, new Set())
+    capabilities.get(key)!.add(action.capability.id)
+  }
+  return selected.filter(a => capabilities.get(target(a))?.size === requested.length)
 }
 
 const entryFields = new Set(['version', 'id', 'label', 'icon', 'order', 'group', 'group_label', 'capabilities', 'view'])
@@ -79,21 +87,35 @@ const entryFields = new Set(['version', 'id', 'label', 'icon', 'order', 'group',
 export function catalog(snapshot: Snapshot, actions: Action[], local: boolean): Catalog {
   const pages = [...common]
   if (local) pages.push(page('jobs', 'automation', '任务与检测', 'clock', 10))
+  // These tools only exist on a local host that has the corresponding
+  // backends. Reading session content still needs an independent grant.
+  if (local && snapshot.node.online && readerVersion(snapshot))
+    pages.push(page('reader', 'workspace', '会话阅读器', 'book', 20))
+  if (local && hasWorkspace(snapshot, actions))
+    pages.push(page('projects', 'workspace', '项目配置', 'folder', 10))
   const groups: Group[] = [...defaults]
+  const groupIds = new Set(groups.map(g => g.id))
+  const byPlugin = new Map<string, Action[]>()
+  for (const action of actions) {
+    if (action.capability.version !== 1) continue
+    if (!byPlugin.has(action.plugin)) byPlugin.set(action.plugin, [])
+    byPlugin.get(action.plugin)!.push(action)
+  }
   const reports = new Map(views(actions).filter(v => v.query && !v.reason).map(v => [v.key, v]))
   const occupied = new Set(pages.map(p => p.id))
   for (const { enabled, status, builtin, missing_grants, manifest } of snapshot.plugins) {
     const { id: plugin, navigation } = manifest
     if (!enabled || status !== 'ready' || missing_grants?.length || manifest.protocol !== 1 ||
       !identifier(plugin) || !Array.isArray(navigation) || navigation.length > 16) continue
-    const available = actions.filter(a => a.plugin === plugin && a.capability.version === 1)
+    const available = byPlugin.get(plugin)
+    if (!available) continue
     for (const item of navigation as unknown[]) {
       if (!record(item) || item.version !== 1 || !identifier(item.id) ||
         !plainLabel(item.label) || !identifier(item.icon) || !identifier(item.group) ||
         typeof item.order !== 'number' || !Number.isInteger(item.order) || item.order < 0 || item.order > 65535 ||
         Object.keys(item).some(k => !entryFields.has(k))) continue
       const id = 'p/' + plugin + '/' + item.id
-      if (occupied.has(id) || pages.length >= 256) continue
+      if (occupied.has(id)) continue
       const selected = select(available, item.capabilities)
       if (!selected.length || !Array.isArray(item.capabilities)) continue
       const contribution: Contribution = { plugin, actions: selected }
@@ -106,12 +128,19 @@ export function catalog(snapshot: Snapshot, actions: Action[], local: boolean): 
         contribution.native = trusted.find(t => t.route === id &&
           selected.some(a => a.capability.id === t.capability && a.capability.effect === 'read'))?.native
         if (contribution.native && contribution.native !== 'models' && !local) continue
+        if (contribution.native === 'simulation') {
+          const ctx = { snapshot, actions, local: snapshot.node }
+          if (!canCompare(ctx, 'codex') && !canCompare(ctx, 'agy')) continue
+        }
       }
       let group = item.group
       if (item.group_label !== undefined) {
         if (!plainLabel(item.group_label)) continue
         group = 'p/' + plugin + '/' + item.group
-        if (!groups.some(g => g.id === group)) groups.push({ id: group, label: item.group_label })
+        if (!groupIds.has(group)) {
+          groupIds.add(group)
+          groups.push({ id: group, label: item.group_label })
+        }
       } else if (!defaults.some(g => g.id === group) || group === 'system' || group === 'home') {
         group = 'extensions'
       }

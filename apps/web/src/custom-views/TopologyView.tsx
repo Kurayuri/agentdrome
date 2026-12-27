@@ -51,40 +51,59 @@ type SessionProps = {
 }
 
 function Session({ layout, label, graph, deadline }: SessionProps) {
-  const [stage, setStage] = useState<'closed' | 'review' | number>('closed')
-  const close = () => setStage('closed')
-  const expires = typeof stage === 'number' ? Math.min(stage, deadline) : deadline
-  const shown = stage !== 'closed' && expires > Date.now()
+  const [stage, setStage] = useState<{ dataExpires: number; grantExpires?: number }>()
+  const [online, setOnline] = useState(navigator.onLine)
+  const [expired, expire] = useState<number>()
+  const close = () => setStage(undefined)
+  const expires = Math.min(stage?.grantExpires ?? Infinity, deadline)
+  const ready = online && expired !== deadline && deadline > Date.now()
+  const shown = ready && stage && stage.dataExpires > Date.now() && expires > Date.now()
+  const review = !stage?.grantExpires
   useEffect(() => {
-    if (stage === 'closed') return
-    if (expires <= Date.now() || document.hidden) {
-      close()
-      return
+    // Timers may run late after a suspended tab. A new response may extend
+    // an uninterrupted session, but cannot bridge an expired snapshot.
+    if (stage && stage.dataExpires !== deadline) {
+      if (stage.dataExpires <= Date.now()) close()
+      else setStage({ ...stage, dataExpires: deadline })
     }
-    const timer = window.setTimeout(close, Math.max(0, expires - Date.now()))
     const visibility = () => {
       if (document.hidden) close()
     }
+    const reconnect = () => setOnline(true)
+    const disconnect = () => {
+      setOnline(false)
+      close()
+    }
+    visibility()
+    if (expires <= Date.now()) close()
+    // Expire the launcher as well, even while no dialog is mounted.
+    const timer = window.setTimeout(() => {
+      expire(expires)
+      close()
+    }, Math.max(0, expires - Date.now()))
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('pagehide', close)
-    window.addEventListener('offline', close)
+    window.addEventListener('offline', disconnect)
+    window.addEventListener('online', reconnect)
     return () => {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('pagehide', close)
-      window.removeEventListener('offline', close)
+      window.removeEventListener('offline', disconnect)
+      window.removeEventListener('online', reconnect)
     }
-  }, [stage, expires])
+  }, [stage, expires, deadline])
   return (
     <>
-      <button className="btn small" onClick={() => setStage('review')} disabled={deadline <= Date.now()}>
+      <button className="btn small" onClick={() => setStage({ dataExpires: deadline })} disabled={!ready}
+        title={!ready ? '等待网络连接、最新授权和设备信息。' : undefined}>
         <GitFork /> 设备关系图
       </button>
       {shown && (
-        <Modal title="设备关系图" className={stage === 'review' ? '' : 'topology-modal'}
+        <Modal title="设备关系图" className={review ? '' : 'topology-modal'}
           detail={'布局插件 · ' + label} onClose={close}>
           <div className="modal-body">
-            {stage === 'review' ? (
+            {review ? (
               <>
                 <strong className="flex items-center gap-2">
                   <ShieldCheck size={18} /> 允许在隔离窗口中绘制匿名关系图？
@@ -103,10 +122,14 @@ function Session({ layout, label, graph, deadline }: SessionProps) {
             ) : <Diagram graph={graph} layout={layout} />}
           </div>
           <footer>
-            {stage === 'review' ? (
+            {review ? (
               <>
                 <button className="btn" onClick={close}>取消</button>
-                <button className="btn primary" onClick={() => setStage(Date.now() + LIFETIME)}>
+                <button className="btn primary" onClick={() => {
+                  const now = Date.now()
+                  if (deadline <= now || document.hidden || !navigator.onLine) return close()
+                  setStage({ dataExpires: deadline, grantExpires: now + LIFETIME })
+                }}>
                   允许本次查看
                 </button>
               </>
@@ -122,7 +145,7 @@ export function TopologyView({ data, updated }: { data: unknown; updated: number
   const dashboard = useDashboard()
   const source = layoutSource(dashboard)
   if (!source || !data) return null
-  const model = project(data, dashboard.nodes, updated)
+  const model = project(data, dashboard.nodes, updated, dashboard.snapshotUpdatedAt)
   if (!model) return (
     <button disabled className="btn small" title="需有完整的账号、供应商与设备关系，且在关系图的展示上限内。">
       <GitFork /> 设备关系图

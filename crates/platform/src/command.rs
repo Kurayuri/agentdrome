@@ -41,13 +41,31 @@ pub struct Output {
 /// A child that inherits stdout from a daemon can leave a pipe open indefinitely.
 /// Poll the nonblocking pipe only until its direct child exits; never log raw output.
 pub fn run(cmd: &mut Command, limit: Duration) -> Result<Output> {
-    let mut child = cmd
+    capture(cmd, limit, false)
+}
+
+/// Some CLIs print successful help to stderr. Keep both streams in the same
+/// bounded pipe for help probes only. Never mix diagnostics into JSON output.
+pub fn run_help(cmd: &mut Command, limit: Duration) -> Result<Output> {
+    capture(cmd, limit, true)
+}
+
+fn capture(cmd: &mut Command, limit: Duration, help: bool) -> Result<Output> {
+    let (reader, writer) = io::pipe()?;
+    let stderr = if help {
+        Stdio::from(writer.try_clone()?)
+    } else {
+        Stdio::null()
+    };
+    let spawned = cmd
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| anyhow!("native executable unavailable"))?;
-    let result = collect(&mut child, limit);
+        .stderr(stderr)
+        .stdout(writer)
+        .spawn();
+    // Command retains its descriptors for reuse. Close our copies promptly.
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = spawned.map_err(|_| anyhow!("native executable unavailable"))?;
+    let result = collect(&mut child, reader, limit);
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -55,11 +73,7 @@ pub fn run(cmd: &mut Command, limit: Duration) -> Result<Output> {
     result
 }
 
-fn collect(child: &mut Child, limit: Duration) -> Result<Output> {
-    let mut stream = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("missing child output pipe"))?;
+fn collect(child: &mut Child, mut stream: io::PipeReader, limit: Duration) -> Result<Output> {
     fcntl_setfl(&stream, fcntl_getfl(&stream)? | OFlags::NONBLOCK)?;
     let mut stdout = Vec::new();
     let mut buf = [0; 16384];
@@ -107,6 +121,21 @@ pub fn configured(name: &str, key: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_help_reads_stderr_and_shares_the_output_limit() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf 'normal'; printf ' help' >&2"]);
+        let limit = Duration::from_secs(2);
+        assert_eq!(run_help(&mut cmd, limit).unwrap().stdout, b"normal help");
+        assert_eq!(run(&mut cmd, limit).unwrap().stdout, b"normal");
+        let mut oversized = Command::new("/bin/sh");
+        oversized.args(["-c", "printf x; printf '%4194304s' '' >&2"]);
+        let limit = Duration::from_secs(15);
+        assert!(
+            matches!(run_help(&mut oversized, limit), Err(e) if e.to_string() == "native output too large")
+        );
+    }
+
     #[test]
     fn output_is_bounded_even_when_child_stalls() {
         let output = run(

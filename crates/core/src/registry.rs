@@ -200,13 +200,18 @@ fn verify(m: &Manifest) -> Outcome<()> {
         return Err(bad("Incompatible plugin manifest or invalid identifier"));
     }
     let mut entries = BTreeSet::new();
+    let mut groups = BTreeMap::new();
     if m.navigation.len() > 16
-        || m.navigation
-            .iter()
-            .any(|e| !entries.insert(&e.id) || !e.valid_for(&m.capabilities))
+        || m.navigation.iter().any(|e| {
+            !entries.insert(&e.id)
+                || !e.valid_for(&m.capabilities)
+                || groups
+                    .insert(&e.group, &e.group_label)
+                    .is_some_and(|previous| previous != &e.group_label)
+        })
     {
         return Err(bad(
-            "Invalid navigation declaration or inaccessible capability",
+            "Invalid navigation declaration, inconsistent group label or inaccessible capability",
         ));
     }
     let mut ids = BTreeSet::new();

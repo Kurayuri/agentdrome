@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ActionDialog } from '../src/ActionDialog'
@@ -34,7 +34,11 @@ function plugin(id: string, app: string, ids: string[]): Plugin {
       capabilities: ids.map((id): Capability => ({
         id, title: id, version: 1, description: '', resource: '', effect: 'read', presentation: '',
         visibility: id.startsWith('account.verify') ? 'local' : 'public',
-        input_schema: {}, output_schema: {},
+        input_schema: {
+          properties: id === 'account.login' || id === 'account.verify'
+            ? { account_id: { type: 'string' }, account_revision: { type: 'integer' } }
+            : {},
+        }, output_schema: {},
       })),
     },
   }
@@ -42,12 +46,12 @@ function plugin(id: string, app: string, ids: string[]): Plugin {
 
 function setup({
   node = home, app = 'codex', legacy = false, builtin = true,
-  targets, history = [], input, desktop = false,
+  targets, history = [], input, desktop = false, waitForVerify,
 }: {
   node?: Host; app?: string; legacy?: boolean; builtin?: boolean; targets?: QuotaTarget[]
-  history?: Sample[]; input?: Request['input']; desktop?: boolean
+  history?: Sample[]; input?: Request['input']; desktop?: boolean; waitForVerify?: Promise<void>
 } = {}) {
-  const native = plugin(app, app, ['account.login', 'account.verify', ...(legacy ? [] : ['account.verify_default'])])
+  const native = plugin(app === 'agy' ? 'antigravity' : app, app, ['account.login', 'account.verify', ...(legacy ? [] : ['account.verify_default'])])
   native.builtin = builtin
   const snapshot: Snapshot = {
     node, nodes: [home, peer], bindings: [], supports_expected_plugin: true,
@@ -61,12 +65,16 @@ function setup({
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     calls.push(body)
+    if (body.capability === 'account.verify' && waitForVerify) await waitForVerify
     const results: Record<string, unknown> = {
       'account.verify_default': result,
       'account.login': {
-        app, status: 'action_required', command: 'codex login', scope: 'current_login',
+        app, status: 'action_required', command: app === 'agy' ? 'agy' : 'codex login', scope: 'current_login',
       },
-      'account.verify': {
+      'account.verify': body.input.account_id ? {
+        app, status: 'verified', instance: 'default', scope: 'managed_cli', ...body.input,
+        verified: true, login_status: 'authenticated', message: '受管目录与客户端一致。',
+      } : {
         app, status: 'authenticated', instance: 'default', scope: 'current_login',
         verified: false, login_status: 'authenticated', message: '默认客户端已登录。',
       },
@@ -124,6 +132,7 @@ it('sends only the local boolean contract after an explicit click and renders no
     expected_plugin: 'codex', input: { quota: true, verify_default: true },
   }])
   expect(screen.getByText(/不能确认上游授权仍有效/)).toBeTruthy()
+  expect(screen.getByText(/本机核实时间/)).toBeTruthy()
   for (const marker of [secret, pool]) {
     expect(document.body.textContent).not.toContain(marker)
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain(marker)
@@ -227,7 +236,7 @@ it.each([
   await user.click(await screen.findByRole('button', { name }))
   expect(launch).toHaveBeenCalledWith({
     action: expect.objectContaining({
-      app: target.app, instance: 'default', plugin: target.app,
+      app: target.app, instance: 'default', plugin: target.app === 'agy' ? 'antigravity' : target.app,
       capability: expect.objectContaining({ id: 'account.login', effect: 'read' }),
     }),
     fixed: true, input,
@@ -265,4 +274,157 @@ it('never derives a login action from history, even for the same target revision
   await screen.findByText('就绪')
   expect(screen.queryByRole('button', { name: /登录指引/ })).toBeNull()
   expect(launch).not.toHaveBeenCalled()
+})
+
+it.each([managed, routed])('rechecks the exact managed login revision of an expired target %#', async (target) => {
+  const { calls, user } = setup({ targets: [{ ...target, account_revision: 7 }] })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  expect(screen.getByText(/不能证明上游授权已恢复/)).toBeTruthy()
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+  await user.click(button('开始核实'))
+  await screen.findByText('受管目录与客户端一致。')
+  expect(calls.filter((c) => c.capability === 'account.verify')).toEqual([{
+    node: home.id, instance: 'default', app: 'codex', expected_plugin: 'codex', capability: 'account.verify',
+    input: { account_id: account, account_revision: 7 },
+  }])
+  expect(calls.filter((c) => c.capability === 'quota.targets')).toHaveLength(2)
+  expect(calls.filter((c) => c.capability === 'telemetry.quota_status')).toHaveLength(1)
+  expect(calls.every((c) => ['account.verify', 'quota.targets', 'telemetry.quota_status'].includes(c.capability))).toBe(true)
+})
+
+it('keeps the managed guide but never defaults when an older directory lacks a revision', async () => {
+  setup({ targets: [managed] })
+  await screen.findByText('受管登录指引')
+  expect(screen.queryByText('复核本机登录')).toBeNull()
+  expect(screen.queryByText('默认登录指引')).toBeNull()
+})
+
+const ready = { ...current, pool_ref: pool, status: 'ready', available: true, login_status: 'authenticated' }
+const observed: Sample = {
+  node: home.id, app: 'codex', provider: 'native', at: 0, status: 'auth_expired', metrics: [],
+  target_v2: { id: current.id, revision: current.revision, pool_ref: pool },
+}
+
+const recent = () => [{ ...observed, at: Math.floor(Date.now() / 1000) - 10 }]
+function refreshDirectory(client: QueryClient, ...targets: QuotaTarget[]) {
+  const key = client.getQueryCache().getAll().find((q) => q.queryKey[3] === 'quota.targets')!.queryKey
+  act(() => { client.setQueryData(key, { targets }) })
+}
+
+it.each([
+  [], [ready, ready], [{ ...ready, node: peer.id }], [{ ...ready, app: 'agy' }],
+  [{ ...ready, pool_ref: 'native:' + 'b'.repeat(64) }], [{ ...ready, revision: 'b'.repeat(64) }],
+  [{ ...ready, kind: 'balance' }], [{ ...ready, status: 'unverified', available: false }],
+] as QuotaTarget[][])('retires an open historical review on a directory change %#', async (...next) => {
+  const { user, calls, client } = setup({ targets: [ready], history: recent() })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  refreshDirectory(client, ...next)
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(button('开始核实'))
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+})
+
+it.each([
+  { account_revision: 8 }, { account_ref: provider }, { provider_ref: undefined }, { custody: 'hub' },
+])('cannot retarget an open local provider check after refresh %#', async (change) => {
+  const target = { ...routed, account_revision: 7 }
+  const { user, calls, client } = setup({ targets: [target] })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  refreshDirectory(client, { ...target, ...change })
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+})
+
+it('discards a response received after the observed workspace changed', async () => {
+  let release!: () => void
+  const waitForVerify = new Promise<void>((resolve) => { release = resolve })
+  const { user, calls, client } = setup({ targets: [ready], history: recent(), waitForVerify })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  await user.click(button('开始核实'))
+  expect(calls.filter((c) => c.capability === 'account.verify')).toHaveLength(1)
+  refreshDirectory(client, { ...ready, pool_ref: 'native:' + 'e'.repeat(64) })
+  release()
+  await screen.findByText(/未采纳本次结果/)
+  expect(screen.queryByText(/本机核实时间/)).toBeNull()
+})
+
+it('keeps the completed receipt when a recovered target disappears from the failure list', async () => {
+  const { user, client } = setup({ targets: [current] })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  await user.click(button('开始核实'))
+  await screen.findByText(/本机核实时间/)
+  refreshDirectory(client, ready)
+  expect(screen.getByText('默认客户端已登录。')).toBeTruthy()
+  expect(screen.getByText(/下方保留本次核实结果/)).toBeTruthy()
+  expect((button('再次核实登录') as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('blocks new checks while a directory refresh could replace the active workspace', async () => {
+  const { user, calls, client } = setup({ targets: [ready], history: recent() })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const original = globalThis.fetch
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    await gate
+    return original(...args)
+  })
+  let request!: Promise<void>
+  act(() => { request = client.invalidateQueries({ predicate: (q) => q.queryKey[3] === 'quota.targets' }) })
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => { release(); await request })
+  expect((button('开始核实') as HTMLButtonElement).disabled).toBe(false)
+  expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+})
+
+it.each(['timer', 'suspended'])('rejects an observation that ages out while open (%s)', async (mode) => {
+  const now = Date.now()
+  const history = [{ ...observed, at: Math.floor(now / 1000) - 3595 }]
+  const { calls } = setup({ targets: [ready], history })
+  const launch = await screen.findByRole('button', { name: '复核本机登录' })
+  vi.useFakeTimers()
+  try {
+    fireEvent.click(launch)
+    if (mode === 'timer') {
+      act(() => vi.advanceTimersByTime(10_000))
+      expect((button('开始核实') as HTMLButtonElement).disabled).toBe(true)
+      expect(screen.getByText(/额度观测已满一小时/)).toBeTruthy()
+    } else {
+      vi.setSystemTime(now + 10_000)
+      fireEvent.click(button('开始核实'))
+    }
+    expect(calls.some((c) => c.capability === 'account.verify')).toBe(false)
+    expect(screen.queryByText(/本机核实时间/)).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('offers a separate local check for a recent upstream failure without amending that observation', async () => {
+  const history = [{ ...observed, at: Math.floor(Date.now() / 1000) - 10 }]
+  const { user, calls } = setup({ targets: [ready], history })
+  await user.click(await screen.findByRole('button', { name: '复核本机登录' }))
+  expect(screen.getByText(/额度观测记录了授权过期/)).toBeTruthy()
+  await user.click(button('开始核实'))
+  await screen.findByText(/本机核实时间/)
+  expect(screen.getByText(/不能证明上游授权已恢复/)).toBeTruthy()
+  await user.click(button('关闭窗口'))
+  expect(screen.getByText('授权过期', { selector: '.badge' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /登录指引/ })).toBeNull()
+  expect(calls.filter((c) => c.capability === 'account.verify').map((c) => c.input)).toEqual([{}])
+  expect(calls.filter((c) => c.capability === 'telemetry.quota_status')).toHaveLength(1)
+})
+
+it.each([
+  { seconds: -3605 }, { seconds: 60 }, { result: 'ok' }, { result: 'timeout' },
+  { change: { pool_ref: 'other' } }, { change: { pool_ref: undefined } },
+  { change: { account_ref: account } }, { change: { revision: 'b'.repeat(64) } },
+])('cannot infer a repair target from stale or inconsistent evidence %#', async ({ seconds, result, change }) => {
+  setup({ targets: [ready], history: [{
+    ...observed, at: Math.floor(Date.now() / 1000) + (seconds ?? -5), status: result ?? observed.status,
+    target_v2: { ...observed.target_v2, ...change },
+  }] })
+  await screen.findByText('就绪')
+  await screen.findByText('暂无成功样本')
+  expect(screen.queryByRole('button', { name: /复核本机登录|登录指引/ })).toBeNull()
 })

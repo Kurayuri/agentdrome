@@ -1,3 +1,4 @@
+import { supportsAccount } from './native/login'
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { Account } from './Accounts'
@@ -276,7 +277,7 @@ function Advice({ action, people }: { action: Action; people: Account[] }) {
               <td>{row.remaining_percent == null ? '—' : row.remaining_percent.toFixed(1) + '%'}</td>
               <td>{time(row.last_success_at)}</td>
               <td>
-                {login && (
+                {login && supportsAccount(login) && (
                   <button
                     className="link"
                     onClick={() =>

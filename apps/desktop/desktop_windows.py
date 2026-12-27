@@ -1,4 +1,5 @@
 """Windows tray integration. All Tk operations stay on its event thread."""
+from contextlib import suppress
 from queue import Empty, SimpleQueue
 import sys
 
@@ -42,7 +43,7 @@ class Tray:
             raise
 
     def update(self, report):
-        if self.closed:
+        if self.closed or report.status == "rate_limited":
             return
         if self.ready and self.notify and self.connected and not report.connected:
             self.shell.disconnected()
@@ -50,6 +51,25 @@ class Tray:
 
     def _poll(self):
         self.timer = None
+        if self.closed:
+            return
+        try:
+            self._drain()
+        except Exception:
+            # A failed action must not strand a hidden window. Keep consuming
+            # events, including Quit, without printing local exception details.
+            if not self.closed:
+                with suppress(Exception):
+                    self.window.reveal()
+        finally:
+            if not self.closed:
+                try:
+                    self.timer = self.window.root.after(150, self._poll)
+                except Exception:
+                    # The interpreter may already have gone away.
+                    self.close()
+
+    def _drain(self):
         # Bound the work of each Tk callback even during repeated clicks.
         for _ in range(16):
             if self.closed:
@@ -76,17 +96,18 @@ class Tray:
                     self.close()
                     self.window.close()
                     return
-        if not self.closed:
-            self.timer = self.window.root.after(150, self._poll)
 
     def close(self):
         if self.closed:
             return
         self.closed = True
         if self.timer is not None:
-            self.window.root.after_cancel(self.timer)
+            with suppress(Exception):
+                self.window.root.after_cancel(self.timer)
             self.timer = None
         if self.ready:
-            self.window.root.protocol("WM_DELETE_WINDOW", self.window.close)
+            with suppress(Exception):
+                self.window.root.protocol("WM_DELETE_WINDOW", self.window.close)
             self.ready = False
+        # A failed Tcl cleanup must never leave the Win32 message pump alive.
         self.shell.close()

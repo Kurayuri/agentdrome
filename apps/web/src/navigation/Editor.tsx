@@ -25,7 +25,8 @@ export function Editor({ catalog, initial, close, save }: Props) {
   const groups = sections(catalog, draft)
   const current = groups.find(g => g.id === selected) ?? groups[0]
   const index = groups.indexOf(current)
-  const count = catalog.pages.filter(p => draft.hidden.includes(p.id)).length
+  const hiddenIds = new Set(draft.hidden)
+  const count = catalog.pages.filter(p => hiddenIds.has(p.id)).length
   function show(group: string) {
     select(group)
     changeName(undefined)
@@ -123,11 +124,11 @@ export function Editor({ catalog, initial, close, save }: Props) {
                   onClick={() => { edit(remove(draft, current.id)); show('') }}><Trash2 size={15} /></button>}
               </div>
             )}
-        {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
-          : error && <Notice>{error}</Notice>}
+            {stale ? <Notice>其他标签页已修改导航，请取消并重新打开以查看最新设置。</Notice>
+              : error && <Notice>{error}</Notice>}
             <div className="nav-entries" {...dropTarget(current.id)}>
               {current.pages.map((page, i) => {
-                const hidden = draft.hidden.includes(page.id)
+                const hidden = hiddenIds.has(page.id)
                 const visibility = (hidden ? '显示' : '隐藏') + page.label
                 return (
                   <div key={page.id} className="nav-entry" data-hidden={hidden}

@@ -23,7 +23,12 @@ async function open({ app = 'codex', current = false, remote = false, old = fals
       app,
       instance: 'default',
       plugin: app,
-      capability: { id, effect: 'read', title: '官方登录指引', input_schema: {}, output_schema: {} },
+      capability: {
+        id, effect: 'read', version: 1, visibility: id === 'account.verify' ? 'local' : 'public',
+        title: '官方登录指引', resource: 'account', presentation: '', description: '', input_schema: {
+          properties: { account_id: { type: 'string' }, account_revision: { type: 'integer' } },
+        }, output_schema: {},
+      },
     }) as Action
   const login = action('account.login')
   const verify = action('account.verify')

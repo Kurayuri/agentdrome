@@ -10,6 +10,7 @@ LABELS = {
     "checking": "读取中", "online": "在线", "partial": "部分缺失",
     "stale": "摘要过期", "expired": "授权失效", "offline": "服务离线",
     "invalid": "摘要无效", "timeout": "读取超时", "unavailable": "暂不可用",
+    "rate_limited": "刷新限流",
 }
 NOTICES = {
     "offline": 'display notification "摘要暂时无法连接，请检查小窗。" with title "Agentdrome"',
@@ -26,7 +27,7 @@ class Notifications:
         self.pending = self.process = None
 
     def update(self, status):
-        if not self.enabled or status == "checking":
+        if not self.enabled or status in ("checking", "rate_limited"):
             return
         if status in ("online", "partial"):
             self.alerted.clear()
@@ -138,16 +139,28 @@ class Status:
             self.window.reveal()
             return
         if action == "quit":
+            self.close()
             self.window.close()
             return
-        if action == "reveal":
-            self.window.reveal()
-        elif action == "refresh" and self.can_refresh:
-            self.window.refresh()
-        elif action == "dashboard" and self.dashboard and self.connected:
-            self.window.open_dashboard()
-        if not self.closed:
-            self.timer = self.root.after(200, self.tick)
+        try:
+            if action == "reveal":
+                self.window.reveal()
+            elif action == "refresh" and self.can_refresh:
+                self.window.refresh()
+            elif action == "dashboard" and self.dashboard and self.connected:
+                self.window.open_dashboard()
+        except Exception:
+            # Keep the ordinary window accessible if an action fails. Do not
+            # let Tk log the exception, which may include a local path.
+            if not self.closed:
+                with suppress(Exception):
+                    self.window.reveal()
+        finally:
+            if not self.closed:
+                try:
+                    self.timer = self.root.after(200, self.tick)
+                except Exception:
+                    self.close()
 
     def close(self):
         if self.closed:
@@ -156,6 +169,7 @@ class Status:
         if self.timer is not None:
             with suppress(Exception):
                 self.root.after_cancel(self.timer)
+            self.timer = None
         # Even when the Tcl interpreter is already going away, run every
         # cleanup handler, including notification reaping and AppKit release.
         with suppress(Exception):

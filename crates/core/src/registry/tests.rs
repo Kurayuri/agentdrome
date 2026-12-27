@@ -20,6 +20,22 @@ fn navigation_entries_cannot_promote_unrelated_or_private_actions() {
     }
 }
 
+#[test]
+fn plugin_groups_remain_unambiguous_after_public_projection() {
+    let mut first = NavigationEntry::new("first", "First", "custom", "chart", 10, &["demo.read"]);
+    first.group_label = Some("Shared".into());
+    let mut second = first.clone();
+    second.id = "second".into();
+    let base = Manifest::new("demo", "Demo", "")
+        .capability(Capability::new("demo.read", "Read", Effect::Read))
+        .navigation(first);
+    verify(&base.clone().navigation(second.clone())).unwrap();
+    second.group_label = Some("Different".into());
+    assert!(verify(&base.clone().navigation(second.clone())).is_err());
+    second.group_label = None;
+    assert!(verify(&base.navigation(second)).is_err());
+}
+
 fn binding(capability: &str, plugin: &str, app: &str) -> Binding {
     Binding {
         capability: capability.into(),

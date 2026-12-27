@@ -1,11 +1,14 @@
 """Native-runner checks for the standalone desktop. No node, Tk, WSL or account required."""
+import contextlib
 from dataclasses import replace
 from email.message import Message
 import hashlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import ssl
 import subprocess
 import sys
@@ -51,9 +54,40 @@ def wait(reader):
 
 
 class TaskbarActions(unittest.TestCase):
+    def test_native_node_uses_the_same_home_for_sharing_and_local_reads(self):
+        helper = str(APP / "agentdrome-desktop")
+        home = APP / "Example Node"
+        args = [helper, "--bin", sys.executable, "--home", str(home)]
+
+        def call(*options):
+            with patch.object(sys, "argv", [*args, *options]):
+                return launch()
+
+        for platform in ("win32", "darwin"):
+            with (self.subTest(platform=platform), patch.object(sys, "platform", platform),
+                  patch.object(sys, "path", list(sys.path)), contextlib.redirect_stderr(io.StringIO()),
+                  contextlib.redirect_stdout(io.StringIO()) as stdout,
+                  patch("desktop_share.share", return_value=0) as share,
+                  patch("desktop_connect.refresh", return_value=View(sample())) as read_local):
+                launch = runpy.run_path(helper)["main"]
+                with self.assertRaises(SystemExit) as result:
+                    call("--help")
+                self.assertEqual(result.exception.code, 0)
+                for option in ("--share", "--minutes", "--all-nodes", "--tray", "--server", "--once"):
+                    self.assertIn(option, stdout.getvalue())
+                self.assertEqual(call("--once"), 0)
+                read_local.assert_called_once_with(Path(sys.executable), home)
+                share.assert_not_called()
+                self.assertEqual(call("--share=0", "--minutes", "12", "--all-nodes"), 0)
+                share.assert_called_once_with(Path(sys.executable), home, 0, 12, True)
+                for invalid in (["--minutes", "3"], ["--all-nodes"], ["--share", "5", "--tray"],
+                                ["--share", "5", "--once"], ["--share", "5", "--minutes", "0"]):
+                    with self.assertRaises(SystemExit) as result:
+                        call(*invalid)
+                    self.assertEqual(result.exception.code, 2)
+                self.assertEqual(share.call_count, 1)
+
     def test_tray_options_are_explicit_and_exclude_batch_reads(self):
-        import contextlib
-        import io
         with patch.object(sys, "platform", "win32"), contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(settings([])[1].tray)
             self.assertFalse(settings(["--tray"])[1].notify)
@@ -139,8 +173,25 @@ class ReadOnlySummary(unittest.TestCase):
                 client.close()
         self.snapshot.assert_not_called()
         self.assertEqual(read(self.url, self.code).scope, "ledger")
-        self.assertEqual(read(self.url, self.code).status, "unavailable")
+        self.assertEqual(read(self.url, self.code).status, "rate_limited")
         self.snapshot.assert_called_once()
+
+    def test_busy_bridge_is_distinct_from_outage_and_only_blocks_readers_temporarily(self):
+        start = remote_source(self.url, self.code)
+        self.server.next_read = time.monotonic() + 30
+        limited = Report("rate_limited", 0)
+        self.assertEqual(wait(start()), limited)
+        self.snapshot.assert_not_called()
+        self.server.next_read = 0
+        self.assertEqual(wait(start()).status, "online")
+        self.snapshot.assert_called_once()
+        with patch("desktop_remote.connection") as connect:
+            connect.return_value.getresponse.return_value.status = 503
+            self.assertEqual(read(self.url, self.code), Report("unavailable", 0))
+        now = int(time.time())
+        for code, shared in [(None, True), (1, False), (0, True)]:
+            self.assertEqual(decode(encode(limited), code, now, shared=shared).status, "invalid")
+        self.assertEqual(decode(encode(replace(limited, checked_at=now)), 1, now, shared=True).status, "invalid")
 
     def test_denied_or_revoked_during_refresh_withholds_output(self):
         self.assertEqual(read(self.url, "ads1_" + "A" * 43).status, "expired")
@@ -280,6 +331,15 @@ class ReadOnlySummary(unittest.TestCase):
             for name in ("desktop_dashboard", "desktop_appkit", "desktop_macos", "desktop_win32", "desktop_windows"):
                 self.assertTrue((client / (name + ".py")).is_file())
             self.assertFalse((client / "desktop_share.py").exists())
+            guide = (client / "README.zh-CN.md").read_text(encoding="utf-8")
+            self.assertNotIn("docs/framework/desktop.md", guide)
+            for launch in (r'py -3 -I .\apps\desktop\agentdrome-desktop --home "$env:LOCALAPPDATA\Agentdrome-Lab"',
+                           'python3 -I ./apps/desktop/agentdrome-desktop --home "$HOME/Library/Application Support/Agentdrome-Lab"'):
+                self.assertIn(launch + " --share 8765 --minutes 60", guide)
+            help_text = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", client / "agentdrome_taskbar.py", "--help"],
+                                       cwd=temp, capture_output=True, timeout=10, check=True).stdout
+            self.assertIn(b"--server", help_text)
+            self.assertNotIn(b"--share", help_text)
             result = subprocess.run([
                 sys.executable, "-I", "-B", client / "agentdrome_taskbar.py", "--once",
                 "--server", self.url, "--code-stdin",

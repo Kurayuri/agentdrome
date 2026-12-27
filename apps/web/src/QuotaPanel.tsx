@@ -16,6 +16,7 @@ import {
   type Sample,
 } from './quota'
 import { QuotaTargets } from './QuotaTargets'
+import { QuotaLogin } from './native/QuotaLogin'
 import { Badge, DataState, Notice, Panel, Pending, Table, time, translate } from './ui'
 import './quota.css'
 
@@ -248,6 +249,7 @@ function Recent({ report, targets }: { report: QuotaReport; targets: QuotaTarget
                 <span className="stack">
                   <Badge status={row.status} />
                   <small>{date(row.at)}</small>
+                  {target && <QuotaLogin app={row.app} target={target} observation={row} />}
                 </span>
               </td>
               <td className="wrap">

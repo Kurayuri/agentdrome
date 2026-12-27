@@ -120,7 +120,11 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - name: Link workspace binaries, run native checks and verify the extracted node
+      # The archive test resolves both portable test executables from Cargo's
+      # existing test profile. Only temporary copies act as the two native CLIs.
+      - name: Verify unpacked nodes, local login checks, quota opt-in and recovery
+        env:
+          CARGO_NET_OFFLINE: "true"
         run: >-
           python -B scripts/check-platforms package --target ${{ matrix.target }}
           --output-dir dist/node

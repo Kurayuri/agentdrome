@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import { discover, findAction, record, type Action, type Snapshot } from './contracts'
-import { useDashboard } from './dashboard'
+import { topologyKey, useDashboard } from './dashboard'
 import type { QuotaReport, Sample } from './quota'
 import {
   category,
@@ -197,9 +197,12 @@ function Monitor({ api, snapshot, at, prefs }: { api: Api; snapshot: Snapshot; a
     staleTime: 0,
   })
   const topology = useQuery({
-    queryKey: ['read', id, grants?.plugin, 'account.topology', '', 'default', {}],
-    queryFn: ({ signal }) => api.read(id, grants!, {}, signal),
+    queryKey: topologyKey(snapshot, actions, grants),
+    queryFn: ({ signal }) => snapshot.supports_expected_plugin
+      ? api.read(id, grants!, {}, signal, id)
+      : api.read(id, grants!, {}, signal),
     enabled: !!grants && prefs.expired,
+    gcTime: 0,
     staleTime: 0,
   })
   const jobs = useQuery({

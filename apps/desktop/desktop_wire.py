@@ -14,6 +14,7 @@ LIMIT = 4096
 TIMEOUT = 20
 MAX_AGE = 90
 MAX_GRANT = 24 * 3600
+MIN_PERIOD = 2
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,11 @@ def decode(raw, code, now, *, shared=False):
         require(isinstance(data, dict))
         status, checked = data["status"], count(data["checked_at"])
         fields = data["usage"], data["schedule"], data["jobs"], data["peers"]
-        if status in ("offline", "expired", "invalid", "stale", "timeout", "unavailable"):
+        if status in ("offline", "expired", "invalid", "stale", "timeout", "unavailable", "rate_limited"):
+            # Only our shared one-shot reader may translate HTTP 429 into this
+            # state. Never schedule retries at the request of an HTTP 200 body.
+            if status == "rate_limited":
+                require(shared and code == 1 and checked == 0)
             require(data.keys() == Report.__dataclass_fields__.keys())
             require(code in (1, None) and all(v is None for v in fields))
             return Report(status, 0)

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, LogOut, SlidersHorizontal } from 'lucide-react'
+import { Activity, ChevronDown, LogOut, SlidersHorizontal } from 'lucide-react'
 import { roleName } from '../contracts'
 import { useDashboard } from '../dashboard'
 import { Brand } from '../ui'
 import { catalog, type Page } from './catalog'
-import { layoutKey, parseLayout, sections, type Layout } from './layout'
+import { fold, layoutKey, parseLayout, sections, type Layout } from './layout'
 import { Icon } from './Icon'
 import './navigation.css'
 
@@ -18,6 +18,7 @@ export function useNavigation() {
   const menu = useMemo(() => catalog(snapshot, actions, local.id === snapshot.node.id), [snapshot, actions, local.id])
   const [raw, change] = useState(() => read(key))
   const layout = useMemo(() => parseLayout(raw), [raw])
+  const [temporary, setTemporary] = useState<{ base: Layout; draft: Layout }>()
   const [hash, route] = useState(location.hash)
   useEffect(() => {
     function onHash() { route(location.hash) }
@@ -37,18 +38,28 @@ export function useNavigation() {
       if (JSON.stringify(parseLayout(value)) !== value || read(key) !== raw) return false
       localStorage.setItem(key, value)
       change(value)
+      setTemporary(undefined)
       return true
     } catch {
       return false
     }
   }
+  // Collapsing a section must work even if browser storage is blocked.
+  // Never write a stale layout just to save a fold.
+  const display = temporary?.base === layout ? temporary.draft : layout
+  function toggleGroup(id: string) {
+    const draft = fold(display, id)
+    if (!save(draft)) setTemporary({ base: layout, draft })
+  }
+  const hidden = new Set(layout.hidden)
   const visible = sections(menu, layout)
-    .map(group => ({ ...group, pages: group.pages.filter(p => !layout.hidden.includes(p.id)) }))
+    .map(group => ({ ...group, pages: group.pages.filter(p => !hidden.has(p.id)) }))
     .filter(group => group.pages.length)
   const requested = hash.slice(1)
   const current = menu.pages.find(p => p.id === requested)
-  const missing = !current && requested.startsWith('p/')
-  return { current: current ?? menu.pages.find(p => p.id === 'overview')!, missing, visible, menu, layout, save }
+  const missing = !current && (requested.startsWith('p/') || ['reader', 'projects', 'jobs'].includes(requested))
+  return { current: current ?? menu.pages.find(p => p.id === 'overview')!, missing, visible, menu, layout,
+    collapsed: display.collapsed ?? [], toggleGroup, save }
 }
 
 function Link({ page, active, close }: { page: Page; active: boolean; close: () => void }) {
@@ -79,13 +90,21 @@ export function Navigation({ nav, close, organize, logout }: {
     <>
       <a href="#overview" onClick={close}><Brand /></a>
       <nav aria-label="主导航">
-        {nav.visible.map(({ id, label, pages }) => (
-          <div key={id} className="nav-section" role="group" aria-label={label}>
-            <div className="nav-group">{label}</div>
-            {pages.map(page => <Link key={page.id} page={page}
-              active={!nav.missing && page.id === nav.current.id} close={close} />)}
-          </div>
-        ))}
+        {nav.visible.map(({ id, label, pages }) => {
+          const collapsed = nav.collapsed.includes(id)
+          const active = !nav.missing && pages.some(page => page.id === nav.current.id)
+          return (
+            <div key={id} className="nav-section" role="group" aria-label={label}>
+              <button className="nav-group" aria-expanded={!collapsed} title={label}
+                data-active={collapsed && active || undefined}
+                onClick={() => nav.toggleGroup(id)}>
+                <span>{label}</span><ChevronDown size={13} aria-hidden />
+              </button>
+              {!collapsed && pages.map(page => <Link key={page.id} page={page}
+                active={!nav.missing && page.id === nav.current.id} close={close} />)}
+            </div>
+          )
+        })}
         {!nav.visible.length && <p className="nav-empty">全部入口已隐藏，可在下方恢复。</p>}
       </nav>
       <button className="nav-organize" onClick={organize}>

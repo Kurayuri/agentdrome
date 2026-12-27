@@ -159,7 +159,7 @@ it('limits automatic queries to the expected local built-in', () => {
   const local = { id: 'home', online: true }
   const action = {
     plugin: 'mcp',
-    capability: { id: 'mcp.list', visibility: 'local', effect: 'read' },
+    capability: { id: 'mcp.list', visibility: 'local', effect: 'read', version: 1 },
     app: 'codex',
     instance: 'default',
   }
@@ -179,8 +179,11 @@ it('limits automatic queries to the expected local built-in', () => {
   expect(read()).toBe(action)
   expect(read({ node: { id: 'peer', online: true } })).toBeUndefined()
   expect(read({ supports_expected_plugin: false })).toBeUndefined()
+  expect(read({ plugins: [{ ...plugin, missing_grants: ['extra.read'] }] })).toBeUndefined()
   expect(read({ plugins: [{ ...plugin, builtin: false }] })).toBeUndefined()
   expect(read({ plugins: [{ ...plugin, enabled: false }] })).toBeUndefined()
+  action.capability.version = 2
+  expect(read()).toBeUndefined()
 })
 
 it('discards bodies, unknown payloads and secret values from list projections', () => {

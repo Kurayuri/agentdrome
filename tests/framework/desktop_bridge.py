@@ -210,7 +210,7 @@ class Sharing(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("tkinter") and all(
         shutil.which(name) for name in ("xvfb-run", "Xvfb", "xauth")), "requires Tk and Xvfb")
-    def test_source_chooser_and_expiry_during_an_outage(self):
+    def test_source_chooser_bounded_retry_and_expiry_during_an_outage(self):
         env = {"HOME": str(self.dir), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.dir),
                "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": str(self.dir)}
         result = subprocess.run(
@@ -257,6 +257,44 @@ assert "中心全部来源" in window.brand.cget("text")
 assert window.brand.winfo_width() < window.badge.winfo_x()
 assert "2 / 3" in window.rows["peers"].cget("text")
 assert "到期" in window.note.cget("text")
+
+def tick():
+    root.after_cancel(window.timer)
+    window.tick()
+
+limited = Report("rate_limited", 0)
+with (patch("agentdrome_taskbar.random.randrange", return_value=3),
+      patch("agentdrome_taskbar.time.monotonic", return_value=1000) as clock,
+      patch("desktop_connect.Probe", return_value=reader) as start):
+    window.tray = Mock()
+    reader.poll.return_value = limited
+    tick()
+    window.tray.update.assert_called_once_with(limited)
+    assert window.retrying and window.next_read == 1005
+    assert window.report == summary and "限流" in window.badge.cget("text")
+    assert window.button.instate(["disabled"])
+    window.refresh()
+    start.assert_not_called()
+    with patch("agentdrome_taskbar.time.time", return_value=now + 91):
+        tick()
+        assert window.report.status == "stale"
+        assert all(row.cget("text") == "—" for row in window.rows.values())
+    clock.return_value = 1005
+    tick()
+    start.assert_called_once()
+    tick()
+    assert window.report == limited and not window.retrying and window.next_read == 1065
+    window.refresh()
+    start.assert_called_once()
+    clock.return_value = 1065
+    reader.poll.return_value = summary
+    tick()
+    tick()
+    assert start.call_count == 2 and window.report == summary
+    assert not window.button.instate(["disabled"])
+    reader.poll.return_value = None
+    window.refresh()
+
 window.show(Report("offline", 0))
 assert all(row.cget("text") == "—" for row in window.rows.values())
 with patch("agentdrome_taskbar.time.time", return_value=now + 301):
@@ -267,6 +305,34 @@ assert window.start is None and window.report.status == "expired"
 assert window.button.instate(["disabled"])
 window.change()
 assert window.reconnect
+
+for cancel in ("close", "change", "expired", "deadline"):
+    root = tk.Tk()
+    root.withdraw()
+    reader = Mock()
+    reader.poll.return_value = limited
+    with (patch("desktop_connect.Probe", return_value=reader) as start,
+          patch("agentdrome_taskbar.random.randrange", return_value=0),
+          patch("agentdrome_taskbar.time.monotonic", return_value=1000) as clock):
+        window = Taskbar(root, source, 60, source.label)
+        window.show(summary)
+        tick()
+        assert window.retrying and window.next_read == 1002
+        if cancel in ("close", "change"):
+            getattr(window, cancel)()
+        elif cancel == "expired":
+            window.show(Report("expired", 0))
+        else:
+            clock.return_value = 1003
+            with patch("agentdrome_taskbar.time.time", return_value=summary.expires):
+                tick()
+        assert window.start is None and not window.retrying
+        clock.return_value = 1004
+        window.refresh()
+        start.assert_called_once()
+        if cancel in ("expired", "deadline"):
+            assert window.report.status == "expired"
+            window.close()
 
 root = tk.Tk()
 root.withdraw()

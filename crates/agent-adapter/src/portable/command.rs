@@ -1,11 +1,12 @@
 //! An explicit native executable, a fixed command vocabulary and private pipes.
 //! The application, not Agentdrome, owns the profile and its login material.
+use crate::cli_help;
 use agentdrome_native_spec::Adapter;
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::Read,
+    io::{Read, pipe},
     path::{Component, Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc,
@@ -14,6 +15,11 @@ use std::{
 };
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
+
+enum Capture {
+    Stdout,
+    Help,
+}
 
 fn local(path: &Path) -> bool {
     #[cfg(windows)]
@@ -137,7 +143,7 @@ impl Cli {
         })
     }
 
-    fn child(&self, args: &[&'static str]) -> Result<Owned> {
+    fn command(&self, args: &[&'static str]) -> Result<Command> {
         ensure!(
             Self::configured(self.spec)?.revision == self.revision,
             "client changed"
@@ -180,31 +186,23 @@ impl Cli {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
-        Ok(Owned(
-            command
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?,
-        ))
+        command
+            .args(args)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null());
+        Ok(command)
     }
 
     /// Keep blocking pipe operations off the deadline owner. Closing both
     /// ends tells a stdio server to exit. A slow reader cannot block cleanup.
     fn exchange<T: Send + 'static>(
-        &self,
-        args: &[&'static str],
-        seconds: u64,
-        task: impl FnOnce(ChildStdin, ChildStdout) -> Result<T> + Send + 'static,
+        mut child: Owned,
+        deadline: Instant,
+        task: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<(T, Option<ExitStatus>)> {
-        let deadline = Instant::now() + Duration::from_secs(seconds);
-        let mut child = self.child(args)?;
-        let input = child.0.stdin.take().context("missing stdin")?;
-        let output = child.0.stdout.take().context("missing stdout")?;
         let (tx, rx) = mpsc::sync_channel(1);
         thread::Builder::new().spawn(move || {
-            let _ = tx.send(task(input, output));
+            let _ = tx.send(task());
         })?;
         let value = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))??;
         let grace = deadline.min(Instant::now() + Duration::from_millis(500));
@@ -219,9 +217,25 @@ impl Cli {
         }
     }
 
-    fn output(&self, args: &[&'static str], seconds: u64) -> Result<(Vec<u8>, ExitStatus)> {
-        let (bytes, status) = self.exchange(args, seconds, |input, output| {
-            drop(input);
+    fn output(
+        &self,
+        args: &[&'static str],
+        seconds: u64,
+        capture: Capture,
+    ) -> Result<(Vec<u8>, ExitStatus)> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let (output, writer) = pipe()?;
+        let mut child = {
+            let mut command = self.command(args)?;
+            // Some clients write help to stderr. Give both help streams one
+            // bounded reader, never mix diagnostics into a normal result.
+            if matches!(capture, Capture::Help) {
+                command.stderr(writer.try_clone()?);
+            }
+            Owned(command.stdout(writer).spawn()?)
+        }; // Drop the parent's copies of the writers before waiting for EOF.
+        drop(child.0.stdin.take());
+        let (bytes, status) = Self::exchange(child, deadline, move || {
             let mut bytes = Vec::new();
             output.take(MAX_OUTPUT + 1).read_to_end(&mut bytes)?;
             ensure!(bytes.len() as u64 <= MAX_OUTPUT, "client output too large");
@@ -231,47 +245,28 @@ impl Cli {
     }
 
     pub fn success(&self, args: &[&'static str], seconds: u64) -> Result<Vec<u8>> {
-        let (bytes, status) = self.output(args, seconds)?;
+        let (bytes, status) = self.output(args, seconds, Capture::Stdout)?;
         ensure!(status.success(), "client command failed");
         Ok(bytes)
     }
 
     pub fn status(&self, args: &[&'static str]) -> Option<i32> {
-        self.output(args, 4).ok()?.1.code()
+        self.output(args, 4, Capture::Stdout).ok()?.1.code()
+    }
+
+    fn help(&self, args: &[&'static str]) -> Option<Vec<u8>> {
+        let (text, status) = self.output(args, 2, Capture::Help).ok()?;
+        status.success().then_some(text)
     }
 
     /// Older CLIs can mistake an unknown command for a prompt. Verify the
     /// command in root help before even asking for subcommand help.
     pub fn supports(&self, command: &'static str, flag: &str) -> bool {
-        let Ok(help) = self.success(&["--help"], 2) else {
-            return false;
-        };
-        let listed = String::from_utf8_lossy(&help).lines().any(|line| {
-            let mut words = line.split_whitespace();
-            match words.next() {
-                Some(prefix) if prefix == self.spec.program => words.next() == Some(command),
-                first => first == Some(command),
-            }
-        });
-        if !listed {
-            return false;
-        }
-        let Ok(options) = self.success(&[command, "--help"], 2) else {
-            return false;
-        };
-        let options = String::from_utf8_lossy(&options);
-        if options.to_ascii_lowercase().contains("unknown subcommand") {
-            return false;
-        }
-        options.lines().any(|line| {
-            if flag.starts_with('-') {
-                line.split_whitespace()
-                    .take_while(|part| part.starts_with('-'))
-                    .any(|part| part.trim_end_matches(',') == flag)
-            } else {
-                line.split_whitespace().next() == Some(flag)
-            }
-        })
+        self.help(&["--help"])
+            .is_some_and(|root| cli_help::lists(&root, self.spec.program, command))
+            && self
+                .help(&[command, "--help"])
+                .is_some_and(|options| cli_help::offers(&options, self.spec.program, command, flag))
     }
 
     pub fn stdio<T: Send + 'static>(
@@ -279,7 +274,11 @@ impl Cli {
         args: &[&'static str],
         task: impl FnOnce(ChildStdin, ChildStdout) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (value, status) = self.exchange(args, 16, task)?;
+        let deadline = Instant::now() + Duration::from_secs(16);
+        let mut child = Owned(self.command(args)?.stdout(Stdio::piped()).spawn()?);
+        let input = child.0.stdin.take().context("missing stdin")?;
+        let output = child.0.stdout.take().context("missing stdout")?;
+        let (value, status) = Self::exchange(child, deadline, move || task(input, output))?;
         ensure!(
             status.is_none_or(|s| s.success()),
             "client exited unexpectedly"

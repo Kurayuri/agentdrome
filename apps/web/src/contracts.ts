@@ -159,6 +159,17 @@ export type Reply =
 
 export type Option = { label: string; value: string; app?: string; kind?: string; custody?: string }
 
+/** Ephemeral directory binding for a review, never part of an RPC or persisted. */
+export type QuotaFailure = {
+  at?: number
+  directory: string
+  version: string
+  id: string
+  revision: string
+  provider?: string
+  pool?: string
+}
+
 export interface Request {
   action: Action
   input?: Fields
@@ -167,6 +178,8 @@ export interface Request {
   fixed?: boolean
   /** Display check for a managed provider's login command. Never submitted. */
   accountRef?: string
+  /** Local verification context. Observation times never enter the RPC input. */
+  loginReview?: { node: string; version: string; failure?: QuotaFailure }
 }
 
 export const roleName = (role: Host['role']) => ({ standalone: '单机', hub: '中心', node: '节点' })[role]

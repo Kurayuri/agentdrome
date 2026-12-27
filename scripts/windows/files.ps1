@@ -81,16 +81,20 @@ function Get-AgentdromeTree([string] $Root, [string] $Sid, [string] $Role) {
     $queue.Push($Root)
     $left = 100000
     while ($queue.Count) {
-        foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($queue.Pop())) {
-            $left -= 1
-            $relative = $path.Substring($Root.Length + 1).Replace('\', '/')
-            if ($left -lt 0 -or $relative.Split('/').Length -gt 64 -or $relative -match '[\x00-\x1F:]') {
-                throw 'Unsupported file tree.'
+        $entries = [IO.Directory]::EnumerateFileSystemEntries($queue.Pop()).GetEnumerator()
+        try {
+            while ($entries.MoveNext()) {
+                $path = $entries.Current
+                $left -= 1
+                $relative = $path.Substring($Root.Length + 1).Replace('\', '/')
+                if ($left -lt 0 -or $relative.Split('/').Length -gt 64 -or $relative -match '[\x00-\x1F:]') {
+                    throw 'Unsupported file tree.'
+                }
+                $item = Get-AgentdromeEntry $path $Sid $Role
+                if ($item.PSIsContainer) { $queue.Push($path); continue }
+                $files.Add($relative, $path)
             }
-            $item = Get-AgentdromeEntry $path $Sid $Role
-            if ($item.PSIsContainer) { $queue.Push($path); continue }
-            $files.Add($relative, $path)
-        }
+        } finally { $entries.Dispose() }
     }
     return $files
 }
@@ -109,27 +113,37 @@ function Assert-AgentdromePackage([string] $Root, [string] $Sid, [string] $Expec
     }
     $guide = $files['README.zh-CN.md']
     [void]$files.Remove('SHA256SUMS')
-    foreach ($line in [IO.File]::ReadLines($manifest)) {
-        if ($line -cnotmatch '^([a-f0-9]{64})  ([A-Za-z0-9_.@+/\-]+)$') {
-            throw 'Malformed Windows package manifest.'
+    $plugins = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # PowerShell can abandon a lazy ReadLines iterator when a check throws
+    # or a pipeline stops early. Always release the handle before returning.
+    $reader = [IO.StreamReader]::new($manifest, [Text.Encoding]::UTF8)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ($line -cnotmatch '^([a-f0-9]{64})  ([A-Za-z0-9_.@+/\-]+)$') {
+                throw 'Malformed Windows package manifest.'
+            }
+            $digest = $Matches[1]
+            $relative = $Matches[2]
+            if (!$files.ContainsKey($relative)) { throw 'Unexpected or duplicate manifest path.' }
+            $file = $files[$relative]
+            if ($relative -cne $file.Substring($Root.Length + 1).Replace('\','/') -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $digest) {
+                throw 'Release file and manifest disagree.'
+            }
+            # The host resolves its bundled programs beside agentdrome.exe.
+            if ($relative -match '^agentdrome-[^/]+\.exe$') { [void]$plugins.Add($relative) }
+            [void]$files.Remove($relative)
         }
-        $digest = $Matches[1]
-        $relative = $Matches[2]
-        if (!$files.ContainsKey($relative)) { throw 'Unexpected or duplicate manifest path.' }
-        $file = $files[$relative]
-        if ($relative -cne $file.Substring($Root.Length + 1).Replace('\','/') -or
-            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $digest) {
-            throw 'Release file and manifest disagree.'
-        }
-        [void]$files.Remove($relative)
-    }
+    } finally { $reader.Dispose() }
     if ($files.Count) { throw 'The release contains unlisted files.' }
     # Read the verified manifest member; do not execute the candidate host.
-    $title = [IO.File]::ReadLines($guide, [Text.Encoding]::UTF8) | Select-Object -First 1
+    $reader = [IO.StreamReader]::new($guide, [Text.Encoding]::UTF8)
+    try { $title = $reader.ReadLine() }
+    finally { $reader.Dispose() }
     if ($title -cnotmatch '^# Agentdrome ([0-9]+\.[0-9]+\.[0-9]+) \u00b7 x86_64-pc-windows-(gnu|msvc)$') {
         throw 'Expected a versioned Agentdrome Windows x64 node package.'
     }
-    return [version]$Matches[1]
+    return [pscustomobject]@{ Version = [version]$Matches[1]; Plugins = $plugins }
 }
 
 function Get-AgentdromeColdDigest([string] $Directory, [string] $Sid) {

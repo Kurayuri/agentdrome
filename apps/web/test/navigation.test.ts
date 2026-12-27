@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Capability, Plugin, Snapshot } from '../src/contracts'
 import { consoleDiscovery } from '../src/native/actions'
 import { catalog } from '../src/navigation/catalog'
-import { emptyLayout, layoutKey, move, parseLayout, remove, rename, reorder, sections, toggle } from '../src/navigation/layout'
+import { emptyLayout, fold, layoutKey, move, parseLayout, remove, rename, reorder, sections, toggle } from '../src/navigation/layout'
 
 const cap: Capability = {
   id: 'sample.info', title: '信息', description: '', version: 1, effect: 'read',
@@ -27,6 +27,29 @@ const routes = (s: Snapshot, local = true) => menu(s, local).pages.filter(p => p
 const sample = snap([plugin()])
 
 describe('navigation recommendations', () => {
+  it('only offers workspace tools on a supported local host with an active backend', () => {
+    const provider = plugin('mcp', [])
+    provider.builtin = true
+    provider.manifest.apps = ['codex']
+    provider.manifest.capabilities = [{ ...cap, id: 'mcp.list' }]
+    const current = { ...snap([provider]), supports_expected_plugin: true }
+    const list = (s: Snapshot, local = true) => menu(s, local).pages.filter(p => p.group === 'workspace').map(p => p.id)
+    expect(list(current)).toEqual(['projects'])
+    expect(list(current, false)).toEqual([])
+    expect(list(snap([provider]))).toEqual([])
+    expect(list({ ...current, plugins: [{ ...provider, enabled: false }] })).toEqual([])
+    expect(list({ ...current, plugins: [{ ...provider, builtin: false }] })).toEqual([])
+    expect(list({ ...current, plugins: [{ ...provider, missing_grants: ['example.read'] }] })).toEqual([])
+  })
+  it('folds a group independently of page visibility and removes stale fold settings on deletion', () => {
+    const layout = toggle(rename(emptyLayout(), 'u/example', '临时分组'), 'usage')
+    const collapsed = parseLayout(JSON.stringify(fold(layout, 'u/example')))
+    expect(collapsed.collapsed).toEqual(['u/example'])
+    expect(collapsed.hidden).toEqual(['usage'])
+    expect(fold(collapsed, 'u/example').collapsed).toEqual([])
+    expect(remove(collapsed, 'u/example').collapsed).toEqual([])
+    expect(parseLayout(JSON.stringify({ ...collapsed, collapsed: [1] }))).toEqual(emptyLayout())
+  })
   it('adopts a plugin recommendation without a host route change', () => {
     const result = routes(sample)
     expect(result.map(p => p.id)).toEqual(['p/sample/show'])
@@ -35,6 +58,24 @@ describe('navigation recommendations', () => {
     expect(result[0].contribution?.native).toBeUndefined()
     const data = sections(menu(sample), emptyLayout()).find(g => g.id === 'data')
     expect(data?.pages.map(p => p.id)).toEqual(['p/sample/show', 'usage', 'analysis'])
+  })
+
+  it('keeps valid links from later plugins in a large catalog, regardless of install order', () => {
+    const plugins = Array.from({ length: 33 }, (_, i) => {
+      const action = { ...cap, id: 'sample.info' + i }
+      const owner = plugin('sample' + i, Array.from({ length: 16 }, (_, n) => ({
+        ...entry, id: 'item' + n, capabilities: [action.id],
+      })))
+      owner.manifest.capabilities = [action]
+      return owner
+    })
+    const result = menu(snap(plugins))
+    const ids = result.pages.filter(p => p.contribution).map(p => p.id)
+    expect(ids).toHaveLength(528)
+    expect(ids).toEqual(routes(snap([...plugins].reverse())).map(p => p.id))
+    const layout = move(emptyLayout(), sections(result, emptyLayout()), 'p/sample32/item15', 'data', ids[0])
+    const reloaded = sections(result, parseLayout(JSON.stringify(layout)))
+    expect(reloaded.find(g => g.id === 'data')?.pages[0].id).toBe('p/sample32/item15')
   })
 
   it('honors grants, binding ownership, visibility, protocol, role and disabled entries', () => {
@@ -69,6 +110,20 @@ describe('navigation recommendations', () => {
     expect(routes(s)).toEqual([])
     s.bindings[1].app = 'one'
     expect(routes(s)[0].contribution?.actions).toHaveLength(2)
+  })
+
+  it('opens the simulation shortcut only if that node can show the comparison page', () => {
+    const action = { ...cap, id: 'simulation.compare' }
+    const owner = plugin('simulation', [{ ...entry, id: 'compare', capabilities: [action.id] }])
+    owner.builtin = true
+    owner.manifest.apps = ['agy']
+    owner.manifest.capabilities = [action]
+    const current = { ...snap([owner]), supports_expected_plugin: true }
+    expect(routes(current)[0].contribution?.native).toBe('simulation')
+    expect(routes(snap([owner]))).toEqual([])
+    expect(routes(current, false)).toEqual([])
+    owner.manifest.apps = ['unsupported']
+    expect(routes(current)).toEqual([])
   })
 
   it('rejects malformed or inactive destinations without losing public pages', () => {
@@ -139,6 +194,22 @@ describe('per browser and per node navigation', () => {
     expect(active.find(g => g.id === 'data')?.pages.map(p => p.id)).toContain('audit')
     layout = move(layout, sections(inactive, layout), 'usage', 'home')
     expect(sections(items, layout).find(g => g.id === 'home')?.pages.map(p => p.id)).toContain('usage')
+  })
+  it('allows sorting around temporary links in either direction without changing the absent group', () => {
+    const items = menu(snap([plugin('sample', [{ ...entry, group_label: '示例' }])]))
+    const inactive = menu(snap([]))
+    let layout = move(emptyLayout(), sections(items, emptyLayout()), 'usage', 'p/sample/data')
+    const ids = (catalog = inactive, group = 'data') =>
+      sections(catalog, parseLayout(JSON.stringify(layout))).find(g => g.id === group)?.pages.map(p => p.id)
+    expect(ids()).toEqual(['usage', 'analysis'])
+    layout = move(layout, sections(inactive, layout), 'analysis', 'data', 'usage')
+    expect(ids()).toEqual(['analysis', 'usage'])
+    layout = move(layout, sections(inactive, layout), 'analysis', 'data')
+    expect(ids()).toEqual(['usage', 'analysis'])
+    layout = move(layout, sections(inactive, layout), 'audit', 'data', 'usage')
+    expect(ids()).toEqual(['audit', 'usage', 'analysis'])
+    expect(ids(items)).toEqual(['audit', 'analysis'])
+    expect(ids(items, 'p/sample/data')).toEqual(['p/sample/show', 'usage'])
   })
   it('discards damaged storage, rejects fake routes and keeps the host catalog intact', () => {
     for (const raw of ['null', '{', JSON.stringify({ ...emptyLayout(), version: 2 }),

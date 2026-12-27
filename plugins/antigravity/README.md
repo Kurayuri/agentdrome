@@ -7,7 +7,7 @@
 基础插件只开放本机 `default`。在启动 Agentdrome 的环境里，将 `AGENTDROME_AGY_BIN` 设为可信官方 `agy.exe` 或 `agy` 的绝对路径。插件不搜索 PATH，不运行脚本、批处理或 shell。若需指定已有配置目录，设置 `AGENTDROME_AGY_HOME`，官方客户端会收到对应的 `GEMINI_CLI_HOME`。系统钥匙串可能共享，请在官方客户端核对当前账号。插件自身不访问钥匙串或复制凭据。
 
 - `agentdrome invoke runtime.status --app agy` 检查配置。缺失或无效时返回 `client_not_configured`。支持 [`agy server status`](https://antigravity.google/docs/cli/agent-view/) 时只读状态，不返回服务地址、进程号或日志路径。无法识别时报告 `unknown`。
-- `agentdrome invoke account.login --app agy` 显示指引。请在本机对同一程序和配置目录执行 [`agy login`](https://antigravity.google/docs/cli/reference/)。`account.status` 和 `account.verify` 使用 `agy login --status` 的退出码。登录成功也不会标记任何受管账号已核实。
+- `agentdrome invoke account.login --app agy` 显示指引。请在本机终端使用相同程序和配置目录运行 [`agy`，按官方提示登录](https://antigravity.google/docs/install/?tab=cli)。不要给没有登录子命令的版本追加 `login` 参数。只有 CLI 帮助明确列出登录状态检查时，`account.status` 和 `account.verify` 才会使用 `agy login --status` 的退出码。否则保留未知，请在客户端内核对实际账号。登录成功也不会标记任何受管账号已核实。
 - `agentdrome invoke quota.collect --app agy` 只预览。确认后追加 `--apply`，插件检查 CLI 是否支持 [`agy usage --json`](https://antigravity.google/docs/cli/reference/)，再查询当前登录的配额。查询可能联网，不发模型请求。仅当希望同步任务也能查询时，另设 `AGENTDROME_AGY_QUOTA=1`，移除此设置即可撤销后续同步查询。
 
 适配器不控制共享服务、SSH Hub 或桌面实例，不发布账号切换、供应商写入或受管启动。以下功能和示例适用于 Linux，SSH Hub 检查适配 x86_64 与 aarch64 的 ELF 可执行文件，桌面端按下文的 x64 安装位置查找。

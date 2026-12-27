@@ -70,13 +70,55 @@ class WindowTests(unittest.TestCase):
         self.shell.close.assert_called_once_with()
         self.window.close.assert_not_called()
 
+    def test_failed_action_keeps_the_next_quit_click_reachable(self):
+        tray = self.tray()
+        self.window.open_dashboard.side_effect = OSError("synthetic dashboard failure")
+        for action in ("ready", "dashboard", "close"):
+            self.events.put(action)
+        tray._poll()
+        self.window.reveal.assert_called_once_with()
+        self.assertEqual(self.root.after.call_count, 2)
+        self.root.after.call_args.args[1]()
+        self.window.close.assert_called_once_with()
+        self.shell.close.assert_called_once_with()
+        self.assertIsNone(tray.timer)
+        self.assertEqual(self.root.after.call_count, 2)
+
+    def test_destroyed_tk_cannot_block_message_pump_shutdown(self):
+        tray = self.tray()
+        self.events.put("ready")
+        tray._poll()
+        self.root.after_cancel.side_effect = RuntimeError("no interpreter")
+        self.root.protocol.side_effect = RuntimeError("no window")
+        tray.close()
+        tray.close()
+        self.root.after_cancel.assert_called_once()
+        self.assertEqual(self.root.protocol.call_count, 2)
+        self.assertIsNone(tray.timer)
+        self.assertFalse(tray.ready)
+        self.shell.close.assert_called_once_with()
+
+    def test_tk_lost_while_scheduling_the_next_poll_releases_shell(self):
+        tray = self.tray()
+        self.events.put("ready")
+        self.root.after.side_effect = RuntimeError("no interpreter")
+        tray._poll()
+        self.assertTrue(tray.closed)
+        self.shell.close.assert_called_once_with()
+
     def test_one_generic_notification_per_opted_in_disconnect(self):
         for notify in (False, True):
             with self.subTest(notify=notify):
                 tray = self.tray(notify=notify)
                 self.events.put("ready")
                 tray._poll()
-                for status in ("offline", "online", "partial", "offline", "timeout", "expired",
+                tray.update(Report("offline", 0))
+                tray.update(Report("online", 0))
+                tray.update(Report("rate_limited", 0))
+                tray.update(Report("rate_limited", 0))
+                self.shell.disconnected.assert_not_called()
+                self.assertTrue(tray.connected)
+                for status in ("online", "partial", "offline", "rate_limited", "timeout", "expired",
                                "partial", "invalid", "offline"):
                     tray.update(Report(status, 0))
                 self.assertEqual(self.shell.disconnected.call_count, 2 if notify else 0)

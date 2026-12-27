@@ -7,6 +7,8 @@ import { ProviderTools } from './ProviderTools'
 import { AccountTools } from './AccountTools'
 import { accountReferences, nativeApps, protocols } from './native/catalog'
 import { DefaultLoginLink } from './DefaultLogin'
+import { LocalCheck } from './native/LoginReview'
+import { supportsAccount } from './native/login'
 import { AssignmentPanel } from './AssignmentPanel'
 import { Callers } from './callers/Callers'
 
@@ -63,7 +65,7 @@ export function Accounts() {
   } = useDashboard()
   const accounts = useRead<{ accounts: Account[] }>('account.list')
   const providers = useRead<{ providers: Provider[] }>('provider.list')
-  const native = useReadEach<{ status: string; source: string; mode?: string }>('account.status', 'default')
+  const native = useReadEach<{ status: string; source: string; mode?: string; warnings?: string[] }>('account.status', 'default')
   const people = accounts.data?.accounts ?? []
   const items = providers.data?.providers ?? []
   const [search, setSearch] = useState('')
@@ -138,7 +140,7 @@ export function Accounts() {
           </Empty>
         )}
         <div className="login-list">
-          {native.map(({ action, data, isPending }) => {
+          {native.map(({ action, data, isPending, error }) => {
             const login = findAction(actions, 'account.login', action.app)
             return (
               <div key={action.app} className="flex flex-wrap items-center gap-4">
@@ -147,9 +149,13 @@ export function Accounts() {
                   detail={data && translate(data.mode && data.mode !== 'unknown' ? data.mode : data.source)}
                 />
                 <div className="ml-auto">
-                  <Badge status={data?.status ?? (isPending ? 'pending' : 'unknown')} />
+                  <Badge status={error ? 'unknown' : data?.status ?? (isPending ? 'pending' : 'unknown')} />
+                  {data?.warnings?.includes('system_keyring_may_be_shared') && (
+                    <small className="block">系统钥匙串可能共享</small>
+                  )}
                 </div>
                 <div className="stack items-start">
+                  <LocalCheck app={action.app} />
                   {login && (
                     <button className="link" onClick={() => launch({ action: login, fixed: true })}>
                       登录指引
@@ -253,7 +259,10 @@ export function Accounts() {
                     )}
                   </td>
                   <td>
-                    {login && (
+                    {account.kind === 'native' && account.custody === 'local' && (
+                      <LocalCheck app={account.app} account={account} />
+                    )}
+                    {login && supportsAccount(login) && (
                       <button
                         className="link mr-2"
                         onClick={() =>

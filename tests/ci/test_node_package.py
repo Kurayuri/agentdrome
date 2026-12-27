@@ -2,6 +2,9 @@
 from hashlib import sha256
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -33,10 +36,10 @@ class NodeArchive(unittest.TestCase):
             path.write_bytes(b"example")
         self.desktop = self.root / "desktop"
         self.desktop.mkdir()
-        (self.desktop / "agentdrome-desktop").write_bytes(b"example")
-        (self.desktop / "desktop_api.py").write_bytes(b"example module")
-        (self.desktop / "package_desktop.py").write_bytes(b"FILES = ('desktop_api.py',)")
-        (self.desktop / "desktop_share.py").write_bytes(b"example share module")
+        source = API["ROOT"] / "apps/desktop"
+        self.modules = runpy.run_path(str(source / "package_desktop.py"))["FILES"]
+        for name in (*self.modules, "agentdrome-desktop", "package_desktop.py", "desktop_share.py"):
+            shutil.copyfile(source / name, self.desktop / name)
         (self.desktop / "desktop_local.py").write_bytes(b"not shipped")
         (self.root / "windows/local.ps1").write_bytes(b"not shipped")
         self.output = self.root / "dist"
@@ -61,10 +64,11 @@ class NodeArchive(unittest.TestCase):
                 manifest = folder / "SHA256SUMS"
                 files = [row[66:] for row in manifest.read_text().splitlines()]
                 self.assertEqual(files, sorted(files))
-                self.assertEqual(len(files), 12 if windows else 10)
+                self.assertEqual(len(files), len(self.modules) + (11 if windows else 9))
                 self.assertIn("apps/desktop/agentdrome-desktop", files)
                 self.assertIn("apps/desktop/desktop_api.py", files)
                 self.assertIn("apps/desktop/desktop_share.py", files)
+                self.assertIn("apps/desktop/desktop_win32.py", files)
                 self.assertNotIn("apps/desktop/package_desktop.py", files)
                 self.assertNotIn("apps/desktop/desktop_local.py", files)
                 self.assertNotIn("scripts/windows/local.ps1", files)
@@ -75,6 +79,7 @@ class NodeArchive(unittest.TestCase):
                     self.assertNotEqual(binary.parent, folder)
                     self.assertEqual((binary.parent / "web/assets/test.js").read_bytes(), b"/* example */")
                     self.assertIn("README.zh-CN.md", files)
+                    self.check_desktop(binary, windows)
                     if windows:
                         self.assertIn("agentdrome-usage.exe", files)
                         self.assertIn("scripts/windows/tasks.ps1", files)
@@ -88,13 +93,33 @@ class NodeArchive(unittest.TestCase):
                     checksum = self.output / (archive.name + suffix)
                     self.assertEqual(checksum.read_text(), f"{sha256(source.read_bytes()).hexdigest()}  {name}\n")
 
+    def check_desktop(self, binary, windows):
+        readme = (binary.parent / "README.zh-CN.md").read_text(encoding="utf-8")
+        if windows:
+            launcher = r"py -3 -I .\apps\desktop\agentdrome-desktop"
+            home = r'"$env:LOCALAPPDATA\Agentdrome-Lab"'
+        else:
+            launcher = "python3 -I ./apps/desktop/agentdrome-desktop"
+            home = '"$HOME/Library/Application Support/Agentdrome-Lab"'
+        self.assertIn(f"{binary.name} --home {home} serve", readme)
+        for action in ("--once", "--tray", "--share 8765 --minutes 60"):
+            self.assertIn(f"{launcher} --home {home} {action}", readme)
+        helper = binary.parent / "apps/desktop/agentdrome-desktop"
+        help_text = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", helper, "--help"], cwd=binary.parent,
+                                   capture_output=True, timeout=10, check=True).stdout
+        for option in (b"--home", b"--once", b"--tray", b"--share", b"--minutes", b"--all-nodes"):
+            self.assertIn(option, help_text)
+
     def test_refuse_unexpected_web_or_missing_service_files(self):
         stray = self.web / ".env"
         stray.write_text("unwanted")
         with self.assertRaisesRegex(SystemExit, "Unexpected web asset"):
             self.build(self.folder("extras"), False)
-        self.helper.unlink()
         stray.unlink()
+        (self.desktop / "package_desktop.py").write_bytes(b"FILES = ('../desktop_win32.py',)")
+        with self.assertRaisesRegex(SystemExit, "Unexpected desktop"):
+            self.build(self.folder("path"), False)
+        self.helper.unlink()
         with self.assertRaisesRegex(SystemExit, r"tasks\.ps1"):
             self.build(self.folder("missing"), True)
 
