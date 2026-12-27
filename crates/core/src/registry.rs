@@ -199,6 +199,16 @@ fn verify(m: &Manifest) -> Outcome<()> {
     {
         return Err(bad("Incompatible plugin manifest or invalid identifier"));
     }
+    let mut entries = BTreeSet::new();
+    if m.navigation.len() > 16
+        || m.navigation
+            .iter()
+            .any(|e| !entries.insert(&e.id) || !e.valid_for(&m.capabilities))
+    {
+        return Err(bad(
+            "Invalid navigation declaration or inaccessible capability",
+        ));
+    }
     let mut ids = BTreeSet::new();
     for cap in &m.capabilities {
         if cap.id.starts_with("plugin.")

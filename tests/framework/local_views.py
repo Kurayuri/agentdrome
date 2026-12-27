@@ -32,6 +32,8 @@ class DashboardViews(unittest.TestCase):
             manifest = next(p["manifest"] for p in host.json("capabilities")["plugins"]
                             if p["manifest"]["id"] == "sample-dashboard")
             advertised = manifest["capabilities"][0]["output_schema"]["x-presentation"]
+            self.assertEqual(manifest["navigation"][0]["view"], advertised["views"][0]["id"])
+            self.assertEqual(manifest["navigation"][0]["capabilities"], ["report.sample"])
             self.assertEqual(host.invoke("report.sample"), advertised)
             self.assertEqual(advertised["version"], 1)
             brief, history = advertised["views"]

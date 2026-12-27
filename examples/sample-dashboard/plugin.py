@@ -45,6 +45,8 @@ VIEWS = {
 MANIFEST = {
     "id": "sample-dashboard", "name": "用量简报示例", "version": "1.0.0", "protocol": 1,
     "description": "只声明布局。数据直接来自已绑定的账本查询。",
+    "navigation": [{"version": 1, "id": "brief", "label": "流量简报", "group": "data",
+                    "icon": "chart", "order": 30, "capabilities": ["report.sample"], "view": "volume"}],
     "capabilities": [{
         "id": "report.sample", "title": "查看简报布局", "effect": "read", "visibility": "public",
         "presentation": "dashboard",

@@ -1,6 +1,25 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn navigation_entries_cannot_promote_unrelated_or_private_actions() {
+    use agentdrome_contracts::{Capability, Effect, NavigationEntry, Visibility};
+    let entry = NavigationEntry::new("show", "Show", "data", "list", 1, &["demo.read"]);
+    let m = Manifest::new("demo", "Demo", "")
+        .capability(Capability::new("demo.read", "Read", Effect::Read))
+        .capability(
+            Capability::new("demo.secret", "Secret", Effect::Read).visibility(Visibility::Private),
+        )
+        .navigation(entry.clone());
+    verify(&m).unwrap();
+    assert!(verify(&m.clone().navigation(entry)).is_err());
+    for cap in ["unknown.read", "demo.secret"] {
+        let mut invalid = m.clone();
+        invalid.navigation[0].capabilities.push(cap.into());
+        assert!(verify(&invalid).is_err());
+    }
+}
+
 fn binding(capability: &str, plugin: &str, app: &str) -> Binding {
     Binding {
         capability: capability.into(),

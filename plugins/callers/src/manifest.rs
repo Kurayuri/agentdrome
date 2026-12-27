@@ -1,4 +1,4 @@
-use agentdrome_plugin_sdk::{Capability, Effect, Manifest, Visibility};
+use agentdrome_plugin_sdk::{Capability, Effect, Manifest, NavigationEntry, Visibility};
 use serde_json::{Value, json};
 
 fn fields(required: &[&str], properties: Value) -> Value {
@@ -72,6 +72,14 @@ pub fn manifest() -> Manifest {
         "本机代理调用方",
         "按应用管理调用方、允许的路由和每日尝试次数。",
     )
+    .navigation(NavigationEntry::new(
+        "limits",
+        "调用方与预算",
+        "gateway",
+        "key",
+        20,
+        &["caller.list"],
+    ))
     .app("codex")
     .app("agy")
     .instance("default")

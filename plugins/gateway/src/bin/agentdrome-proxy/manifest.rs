@@ -1,4 +1,4 @@
-use agentdrome_plugin_sdk::{Capability, Effect, Manifest, Visibility};
+use agentdrome_plugin_sdk::{Capability, Effect, Manifest, NavigationEntry, Visibility};
 use serde_json::json;
 
 pub(super) fn manifest() -> Manifest {
@@ -9,6 +9,7 @@ pub(super) fn manifest() -> Manifest {
         "本机代理",
         "显式选择本机代理，不覆盖客户端现有配置。",
     )
+    .navigation(NavigationEntry::new("local", "本机代理", "gateway", "network", 10, &["proxy.status"]))
     .app("codex")
     .app("agy")
     .instance("default")

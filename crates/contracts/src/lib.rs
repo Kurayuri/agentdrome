@@ -1,4 +1,6 @@
 //! Versioned, transport-independent vocabulary. No product logic belongs here.
+mod navigation;
+pub use navigation::NavigationEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -151,6 +153,8 @@ pub struct Manifest {
     #[serde(default)]
     pub instances: Vec<String>,
     pub capabilities: Vec<Capability>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub navigation: Vec<NavigationEntry>,
     #[serde(default)]
     pub requires: Vec<String>,
     #[serde(default)]
@@ -172,6 +176,7 @@ impl Manifest {
             apps: vec![],
             instances: vec![],
             capabilities: vec![],
+            navigation: vec![],
             requires: vec![],
             permissions: vec![],
         }
@@ -190,6 +195,10 @@ impl Manifest {
     }
     pub fn capability(mut self, v: Capability) -> Self {
         self.capabilities.push(v);
+        self
+    }
+    pub fn navigation(mut self, entry: NavigationEntry) -> Self {
+        self.navigation.push(entry);
         self
     }
     pub fn requires(mut self, v: impl Into<String>) -> Self {
@@ -293,6 +302,9 @@ impl Snapshot {
             p.manifest
                 .capabilities
                 .retain(|c| c.visibility == Visibility::Public);
+            p.manifest
+                .navigation
+                .retain(|entry| entry.valid_for(&p.manifest.capabilities));
             p.manifest.requires.retain(|id| public.contains(id));
             if p.error.is_some() {
                 p.error = Some("请在目标节点查看插件诊断".into());
@@ -474,6 +486,8 @@ mod tests {
                     .capability(Capability::new("read","Read",Effect::Read))
                     .capability(Capability::new("internal","Internal",Effect::Read).visibility(Visibility::Private))
                     .capability(Capability::new("edit","Edit",Effect::Write).visibility(Visibility::Local))
+                    .navigation(NavigationEntry::new("list","List","data","list",1,&["read"]))
+                    .navigation(NavigationEntry::new("edit","Edit","data","list",2,&["read","edit"]))
                     .requires("internal"),
                 "builtin":false,"enabled":true,"status":"ready","error":"missing internal",
                 "grants":["internal"],"missing_grants":["edit"]
@@ -502,6 +516,8 @@ mod tests {
                 .is_none()
         );
         snapshot.retain_public();
+        assert_eq!(snapshot.plugins[0].manifest.navigation.len(), 1);
+        assert_eq!(snapshot.plugins[0].manifest.navigation[0].id, "list");
         assert_eq!(snapshot.host_version.as_deref(), Some("1.2.3"));
         assert_eq!(snapshot.groups.len(), 1);
         assert_eq!(snapshot.groups[0].members, ["read"]);

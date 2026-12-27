@@ -5,7 +5,7 @@ mod store;
 
 use agentdrome_native_spec::lookup;
 use agentdrome_plugin_sdk::{
-    Call, Capability, Context, Effect, Manifest, Phase, Role, Visibility, serve,
+    Call, Capability, Context, Effect, Manifest, NavigationEntry, Phase, Role, Visibility, serve,
 };
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ fn main() -> Result<()> {
             .output(json!({"type":"object","required":["status","provider_id"]}))
     };
     serve(Manifest::new("models","模型目录","按供应商发现模型，保留上游名称、协议和能力")
+        .navigation(NavigationEntry::new("catalog", "模型目录", "identity", "boxes", 20, &["model.list"]))
         .permission("network")
         .requires("provider.list").requires("account.list").requires("provider.discovery")
         .capability(network("provider.probe","检查供应商连通性"))

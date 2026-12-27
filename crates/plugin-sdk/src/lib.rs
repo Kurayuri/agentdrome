@@ -2,7 +2,8 @@
 pub mod migration;
 use agentdrome_contracts::MAX_FRAME;
 pub use agentdrome_contracts::{
-    Call, Capability, Effect, Manifest, Phase, Role, Visibility, delivery_digest, now, valid_id,
+    Call, Capability, Effect, Manifest, NavigationEntry, Phase, Role, Visibility, delivery_digest,
+    now, valid_id,
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::{Value, json};
