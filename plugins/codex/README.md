@@ -2,7 +2,15 @@
 
 `agentdrome-codex` 在 Linux 上管理两种实例。`default` 对应官方 app-server daemon，`desktop` 对应 `chatgpt` 所在目录的 `ChatGPT` 主进程。插件默认查找 PATH 中的 `codex`，可用 `AGENTDROME_CODEX_BIN` 和 `AGENTDROME_CODEX_HOME` 指定检查目标。
 
-**当前仅支持 Linux。** Linux 后端（源码 `src/linux/mod.rs`） 使用 Unix socket 的本机对端信息和 `/proc` 核对进程归属。其他系统的二进制若被手动加载，仅公开只读 `runtime.status`，返回 `status=unavailable` 和 `reason=unsupported_platform`。该诊断不探测实例、访问登录文件或启动进程。
+## Windows 和 macOS
+
+基础插件只开放本机 `default`。在启动 Agentdrome 的环境里，将 `AGENTDROME_CODEX_BIN` 设为可信官方 `codex.exe` 或 `codex` 的绝对路径。直接选原生程序，插件不搜索 PATH，也不运行 npm 脚本、批处理或 shell。若需指定已有配置目录，设置 `AGENTDROME_CODEX_HOME`，官方客户端会收到对应的 `CODEX_HOME`。插件自身不读取或复制登录文件。
+
+- `agentdrome invoke runtime.status --app codex` 检查配置。缺失或无效时返回 `client_not_configured`。已配置时返回 `configured=true` 和 `status=unknown`，不推断共享服务是否运行。
+- `agentdrome invoke account.login --app codex` 显示指引。请在本机对同一程序和配置目录执行 [`codex login`](https://developers.openai.com/codex/cli/reference/)。`account.status` 和 `account.verify` 只检查 `codex login status` 的退出码。登录成功也不会标记任何受管账号已核实。
+- `agentdrome invoke quota.collect --app codex` 只预览。确认后追加 `--apply`，插件通过临时 [stdio app-server](https://developers.openai.com/codex/app-server/) 查询当前 ChatGPT 登录的 `account/rateLimits/read`。查询前后对比 `account/read`，关闭主动刷新，身份变化时丢弃读数。无工作区标识时只报告未绑定的读数。该查询可能联网，不发模型请求。仅当希望同步任务也能查询时，另设 `AGENTDROME_CODEX_QUOTA=1`，移除此设置即可撤销后续同步查询。
+
+适配器不控制共享 daemon 或桌面实例，不发布账号切换、供应商写入或受管启动。以下功能和示例适用于 Linux，Linux 后端通过 Unix socket 的本机对端信息和 `/proc` 核对进程归属。
 
 ## 日常操作
 
