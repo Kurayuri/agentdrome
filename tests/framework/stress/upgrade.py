@@ -1,10 +1,11 @@
-"""Optional rolling upgrade against the original release, with two actual v1 producers.
+"""Optional rolling upgrade with two actual v1 or v2 producers.
 
 No original state directory is opened. Only the binaries and plugins of the
 old distribution are needed. Both sites use synthetic metering data.
 
 Set AGENTDROME_OLD_HOST to the absolute path of the 0.1.1 executable and run
 python3 -B tests/framework/stress/upgrade.py --bin /path/to/new/agentdrome -v
+Use --v2-source when AGENTDROME_OLD_HOST points to the 0.2.0 executable.
 """
 import json
 import os
@@ -20,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from managed_usage import transcript
 from replacement import sessions
 from support import BIN, Host, port, until
+
+V2_SOURCE = "--v2-source" in sys.argv
 
 
 def queued(host):
@@ -37,7 +40,12 @@ def rows(host, node):
     return sorted(tuple(record.get(key) for key in keys) for record in history)
 
 
-@unittest.skipUnless(os.getenv("AGENTDROME_OLD_HOST"), "requires the 0.1.1 release")
+def evidence(host, node):
+    records = host.invoke("telemetry.history", {"node": node.id})["records"]
+    return {(row["app"], row["id"]): (row.get("metadata_v2"), row.get("quote_v2")) for row in records}
+
+
+@unittest.skipUnless(os.getenv("AGENTDROME_OLD_HOST"), "requires an earlier release")
 class RollingUpgrade(unittest.TestCase):
     def test_inventory_commands_and_identity_across_a_stopped_upgrade(self):
         """Exercise the upgrade guide without touching a user's service manager."""
@@ -87,6 +95,7 @@ class RollingUpgrade(unittest.TestCase):
             self.addCleanup(host.stop)
         address = f"127.0.0.1:{port()}"
         baseline = {}
+        original = {}
         for n in nodes:
             hub.pair(n)
             n.pair(hub, "wss://" + address)
@@ -102,10 +111,18 @@ class RollingUpgrade(unittest.TestCase):
             self.assertTrue(any(row[-2] and float(row[-2]) > 0 for row in baseline[n.id]))
             self.assertEqual(pending(n), 3)
             self.assertEqual(len(queued(n)), 3)
-            self.assertNotIn("metadata_v2", json.dumps(queued(n)))
+            pending_json = json.dumps(queued(n))
+            if V2_SOURCE:
+                self.assertIn("metadata_v2", pending_json)
+                self.assertIn("quote_v2", pending_json)
+                original[n.id] = evidence(n, n)
+                self.assertEqual(len(original[n.id]), 3)
+                self.assertTrue(any(meta and quote for meta, quote in original[n.id].values()))
+            else:
+                self.assertNotIn("metadata_v2", pending_json)
 
-        # Start the upgraded reader first. One node keeps its v1 writer, the
-        # other reopens real v1 queues and scanner state with the new host.
+        # Start the upgraded reader first. One node keeps its old writer, the
+        # other reopens existing queues and scanner state with the new host.
         legacy, canary = nodes
         before = queued(canary)
         hub.command[0] = canary.command[0] = str(BIN)
@@ -118,9 +135,11 @@ class RollingUpgrade(unittest.TestCase):
             until(lambda: hub.online(n), "paired node reconnects")
             until(lambda: pending(n) == 0, "mixed-version acknowledgement", seconds=40)
             self.assertEqual(rows(hub, n), baseline[n.id])
+            if V2_SOURCE:
+                self.assertEqual(evidence(hub, n), original[n.id])
             self.assertEqual(len(hub.invoke("telemetry.quota", {"node": n.id})["observations"]), 1)
 
-        # A cold v1 restart with the same directory must keep the original
+        # A cold restart with the same directory must keep the original
         # destination and effective manual pricing when it upgrades too.
         legacy.stop()
         legacy.command[0] = str(BIN)
@@ -130,6 +149,8 @@ class RollingUpgrade(unittest.TestCase):
             n.invoke("telemetry.sync", {"quota": False}, app="codex", apply=True)
             n.invoke("telemetry.sync", {"quota": False}, app="agy", apply=True)
             self.assertEqual(rows(n, n), baseline[n.id])
+            if V2_SOURCE:
+                self.assertEqual(evidence(n, n), original[n.id])
             sessions(n, count=3)
             n.invoke("telemetry.sync", {"quota": False}, app="codex", apply=True)
             until(lambda: pending(n) == 0, "deliver a new v2 record", seconds=40)
@@ -154,4 +175,6 @@ class RollingUpgrade(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if V2_SOURCE:
+        sys.argv.remove("--v2-source")
     unittest.main()

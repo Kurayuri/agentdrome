@@ -117,14 +117,18 @@ export AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.1.1-x86_64-unknown-linux-gnu/
 python3 -B tests/framework/stress/collector.py --bin "$PWD/target/debug/agentdrome"
 python3 -B tests/framework/stress/retention.py --bin "$PWD/target/debug/agentdrome"
 python3 -B tests/framework/stress/upgrade.py --bin "$PWD/target/debug/agentdrome"
+AGENTDROME_OLD_HOST="$PWD/dist/agentdrome-0.2.0-x86_64-unknown-linux-gnu/agentdrome" \
+  python3 -B tests/framework/stress/upgrade.py --v2-source --bin "$PWD/target/debug/agentdrome"
 python3 -B tests/framework/stress/recovery.py --bin "$PWD/target/debug/agentdrome" \
-  --old-bin "$PWD/dist/agentdrome-0.1.0-x86_64-unknown-linux-gnu/agentdrome"
+  --old-bin "$PWD/dist/agentdrome-0.1.0-x86_64-unknown-linux-gnu/agentdrome" \
+  --old-bin "$PWD/dist/agentdrome-0.2.0-x86_64-unknown-linux-gnu/agentdrome"
 ```
 
 - `collector.py` 对 40,001 条记录分段预演、重启、独立复核，再做两次重扫，确认请求数和费用不变。
 - `retention.py` 先确认 50,001 条超限会整体拒绝，再按两天分别压缩并重启，核对汇总不变、明细清空和快照版本。
 - `upgrade.py` 用运行中的 0.1.1 核对升级前的查询命令，停机后对比新旧程序导出的节点 ID 和证书指纹。另让两台旧节点离线积压，先升级中心，再逐台升级节点。逐行核对旧批次、金额和配额，检查新记录的 v2 元数据和报价，最终中心应有 8 条请求。
-- `recovery.py` 给每个版本的中心和节点建立临时目录、配对和私有数据。用新版加密备份，在隔离目录分别用原版和新版打开恢复结果。没有第二个旧版时可省略 `--old-bin`。
+- 有完整 0.2.0 发行目录时，再用 `--v2-source` 运行同一流程。此时旧队列应已包含 v2 元数据和报价，检查中心收到的内容与节点升级前一致，重启重扫后仍然保留。
+- `recovery.py` 给每个版本的中心和节点建立临时目录、配对和私有数据。用新版加密备份，在隔离目录分别用原版和新版打开恢复结果。可省略缺少的旧版对应的 `--old-bin`。
 
 ## 上线前仍需核对
 
