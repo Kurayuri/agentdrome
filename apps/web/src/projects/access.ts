@@ -1,9 +1,12 @@
 import { findAction, projectAction, type Action, type Snapshot } from '../contracts'
 import type { Dashboard } from '../dashboard'
 
-export type Target = 'codex' | 'agy'
+const apps = ['codex', 'agy'] as const
+const lists = ['mcp.list', 'resources.list', 'projects.list'] as const
+export type Target = (typeof apps)[number]
+type Access = Pick<Dashboard, 'actions' | 'snapshot' | 'local'>
 
-export function operation(ctx: Pick<Dashboard, 'actions' | 'snapshot' | 'local'>, app: Target, id: string, effect: 'read' | 'write') {
+export function operation(ctx: Access, app: Target, id: string, effect: 'read' | 'write') {
   const { snapshot, actions, local } = ctx
   if (!snapshot.node.online || snapshot.node.id !== local.id || !snapshot.supports_expected_plugin) return
   const action = findAction(actions, id, app)
@@ -26,8 +29,15 @@ export function operation(ctx: Pick<Dashboard, 'actions' | 'snapshot' | 'local'>
   return action
 }
 
+// Both the menu and the page use the same readable app/section pairs.
+// Individual mutations still require their own matching write capability.
+export function workspaceTargets(ctx: Access) {
+  return apps.map(app => ({
+    app,
+    sections: lists.filter(id => operation(ctx, app, id, 'read')),
+  })).filter(target => target.sections.length > 0)
+}
+
 export function hasWorkspace(snapshot: Snapshot, actions: Action[]) {
-  const ctx = { local: snapshot.node, snapshot, actions }
-  const targets: Target[] = ['codex', 'agy']
-  return targets.some(app => ['mcp.list', 'resources.list', 'projects.list'].some(id => operation(ctx, app, id, 'read')))
+  return workspaceTargets({ local: snapshot.node, snapshot, actions }).length > 0
 }
