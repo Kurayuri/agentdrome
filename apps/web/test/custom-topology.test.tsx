@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { discover, type Capability, type Host, type Plugin, type Snapshot } from '../src/contracts'
-import { Workspace, type Dashboard } from '../src/dashboard'
+import { Workspace, useRead, type Dashboard } from '../src/dashboard'
 import { TopologyView } from '../src/custom-views/TopologyView'
 import { layoutSource, parseLayout, type Layout } from '../src/custom-views/contract'
 import { diagram } from '../src/custom-views/diagram'
@@ -303,6 +304,60 @@ it('ends consent when the required provider catalog changes or disappears', () =
   directory.enabled = true
   update()
   expect(visible()).toBeNull()
+  allow()
+})
+
+it('waits for a new account topology response after changing the directory binding or version', async () => {
+  const snapshot = registry()
+  const directory = plugin('directory', 'provider.list', false)
+  snapshot.plugins.push(directory)
+  snapshot.plugins[1].manifest.requires.push('provider.list')
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: false } } })
+  const read = vi.fn(async () => metadata())
+  function Panel() {
+    const query = useRead('account.topology')
+    return <TopologyView data={query.data} updated={query.dataUpdatedAt} />
+  }
+  function ui() {
+    const value = {
+      ...context(snapshot), nodes: snapshot.nodes, snapshotUpdatedAt: Date.now(), api: { read },
+    } as unknown as Dashboard
+    return <QueryClientProvider client={client}>
+      <Workspace.Provider value={value}><Panel /></Workspace.Provider>
+    </QueryClientProvider>
+  }
+  const result = render(ui())
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+  for (const change of [
+    () => { directory.manifest.version = '1.0.1' },
+    () => { snapshot.bindings.push({ capability: 'provider.list', plugin: 'directory', app: '', instance: '' }) },
+    () => { snapshot.plugins[1].manifest.version = '1.0.2' },
+  ]) {
+    fireEvent.click(screen.getByRole('button', { name: '设备关系图' }))
+    fireEvent.click(screen.getByRole('button', { name: '允许本次查看' }))
+    expect(visible()).toBeTruthy()
+    change()
+    result.rerender(ui())
+    expect(visible()).toBeNull()
+    expect(screen.queryByRole('button', { name: '设备关系图' })).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(screen.queryByRole('button', { name: '设备关系图' })).toBeTruthy()
+    expect(visible()).toBeNull()
+  }
+  expect(read).toHaveBeenCalledTimes(4)
+  result.unmount()
+  client.clear()
+})
+
+it.each(['review', 'view'])('does not bridge a stalled timer during %s with fresh snapshots', (stage) => {
+  const { review, allow, update } = panel()
+  if (stage === 'review') review()
+  else allow()
+  // Simulate resumption with network responses ready before throttled timers.
+  vi.setSystemTime(Date.now() + 60_000)
+  update()
+  expect(visible()).toBeNull()
+  expect(screen.queryByRole('button', { name: '允许本次查看' })).toBeNull()
   allow()
 })
 

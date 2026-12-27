@@ -51,14 +51,21 @@ type SessionProps = {
 }
 
 function Session({ layout, label, graph, deadline }: SessionProps) {
-  const [stage, setStage] = useState<'closed' | 'review' | number>('closed')
+  const [stage, setStage] = useState<{ dataExpires: number; grantExpires?: number }>()
   const [online, setOnline] = useState(navigator.onLine)
   const [expired, expire] = useState<number>()
-  const close = () => setStage('closed')
-  const expires = typeof stage === 'number' ? Math.min(stage, deadline) : deadline
+  const close = () => setStage(undefined)
+  const expires = Math.min(stage?.grantExpires ?? Infinity, deadline)
   const ready = online && expired !== deadline && deadline > Date.now()
-  const shown = ready && stage !== 'closed' && expires > Date.now()
+  const shown = ready && stage && stage.dataExpires > Date.now() && expires > Date.now()
+  const review = !stage?.grantExpires
   useEffect(() => {
+    // Timers may run late after a suspended tab. A new response may extend
+    // an uninterrupted session, but cannot bridge an expired snapshot.
+    if (stage && stage.dataExpires !== deadline) {
+      if (stage.dataExpires <= Date.now()) close()
+      else setStage({ ...stage, dataExpires: deadline })
+    }
     const visibility = () => {
       if (document.hidden) close()
     }
@@ -85,18 +92,18 @@ function Session({ layout, label, graph, deadline }: SessionProps) {
       window.removeEventListener('offline', disconnect)
       window.removeEventListener('online', reconnect)
     }
-  }, [stage, expires])
+  }, [stage, expires, deadline])
   return (
     <>
-      <button className="btn small" onClick={() => setStage('review')} disabled={!ready}
+      <button className="btn small" onClick={() => setStage({ dataExpires: deadline })} disabled={!ready}
         title={!ready ? '等待网络连接、最新授权和设备信息。' : undefined}>
         <GitFork /> 设备关系图
       </button>
       {shown && (
-        <Modal title="设备关系图" className={stage === 'review' ? '' : 'topology-modal'}
+        <Modal title="设备关系图" className={review ? '' : 'topology-modal'}
           detail={'布局插件 · ' + label} onClose={close}>
           <div className="modal-body">
-            {stage === 'review' ? (
+            {review ? (
               <>
                 <strong className="flex items-center gap-2">
                   <ShieldCheck size={18} /> 允许在隔离窗口中绘制匿名关系图？
@@ -115,10 +122,14 @@ function Session({ layout, label, graph, deadline }: SessionProps) {
             ) : <Diagram graph={graph} layout={layout} />}
           </div>
           <footer>
-            {stage === 'review' ? (
+            {review ? (
               <>
                 <button className="btn" onClick={close}>取消</button>
-                <button className="btn primary" onClick={() => setStage(Date.now() + LIFETIME)}>
+                <button className="btn primary" onClick={() => {
+                  const now = Date.now()
+                  if (deadline <= now || document.hidden || !navigator.onLine) return close()
+                  setStage({ dataExpires: deadline, grantExpires: now + LIFETIME })
+                }}>
                   允许本次查看
                 </button>
               </>
