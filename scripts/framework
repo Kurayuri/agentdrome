@@ -93,6 +93,7 @@ def cordis_tests(binary, *, packaged, require_node):
     selected = ["--node", node] if node else []
     flags = ["--require-node"] if require_node or packaged else []
     run(*PY, tests / "cordis_assets.py", "-v", *selected, *flags)
+    run(*PY, tests / "cordis_sdk.py", "-v", *selected, *flags)
     run(*PY, tests / "cordis_distribution.py", "--bin", binary, "-v", *flags,
         *(["--release"] if packaged else []))
     if require_node or packaged:
@@ -143,6 +144,8 @@ def bundle_guides(folder, *, source_tree=False):
         files.extend((ROOT / section).glob("*.md"))
     files.extend((ROOT / "docs/v0.3").glob("*.json"))
     files.extend(ROOT / "examples" / name for name in [
+        "cordis-minimal/README.md", "cordis-minimal/plugin/manifest.json",
+        "cordis-minimal/plugin/plugin.mjs", "cordis-minimal/plugin/SHA256SUMS",
         "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
         "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
         "topology-view/README.md", "topology-view/plugin.py",
@@ -172,7 +175,7 @@ def bundle_guides(folder, *, source_tree=False):
         "- [桌面与托盘](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
         "- [导航分组与插件入口](docs/framework/navigation.md) · [隔离拓扑图](examples/topology-view/README.md)\n"
         "- [原生适配契约](docs/framework/native-adapters.md) · [平台诊断](docs/framework/platforms.md)\n"
-        "- [Cordis 离线运行时与本机检测](docs/framework/cordis-runtime.md)\n"
+        "- [Cordis 离线运行时与本机检测](docs/framework/cordis-runtime.md) · [只读简报示例](examples/cordis-minimal/README.md)\n"
         "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
         "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
         "[工程验收](docs/framework/verification.md)\n"
@@ -235,6 +238,13 @@ def source(project):
         )]
         files.extend((ROOT / "scripts/windows").glob("*.ps1"))
         files.extend(CORDIS["source_files"]())
+        files.extend(ROOT / "packages/cordis-sdk" / name for name in (
+            ".gitattributes", "README.md", "build.mjs", "index.d.mts", "index.mjs",
+            "manifest.mjs", "package.json", "test/contract.mjs",
+        ))
+        files.extend(ROOT / "examples/cordis-minimal" / name for name in (
+            ".gitattributes", "index.mjs", "index.mts", "manifest.json", "tsconfig.json",
+        ))
         files.extend((ROOT / "tests/ci").glob("*.py"))
         files.extend((ROOT / "tests/framework/macos").glob("*.py"))
         files.extend((ROOT / "crates/agent-adapter/examples").rglob("*.rs"))
