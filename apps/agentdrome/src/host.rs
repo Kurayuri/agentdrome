@@ -269,7 +269,7 @@ impl App {
 impl Handler for App {
     async fn handle(&self, peer: &str, req: Request, events: Events) -> Outcome<Value> {
         match self.core.node.role {
-            Role::Node if self.network.hub() == Some(peer) => {
+            Role::Node if self.network.hub().as_deref() == Some(peer) => {
                 self.control(req, Origin::Remote).await
             }
             Role::Hub => {

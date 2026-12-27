@@ -80,16 +80,21 @@ fn refresh_catalog(app: Arc<App>, port: u16) {
         let mut previous = None;
         loop {
             timer.tick().await;
-            let Some(hub) = app.network.hub() else { return };
-            let Some(session) = app.network.session_id(hub) else {
+            let Some(hub) = app.network.hub_session() else {
                 continue;
             };
+            let session = hub.session_id;
             let res = app
                 .network
-                .call(hub, Request::new("offers", json!({"input":{}})), None)
+                .call_session(
+                    &hub.id,
+                    &session,
+                    Request::new("offers", json!({"input":{}})),
+                    None,
+                )
                 .await;
             if let Ok(catalog) = res
-                && app.network.session_id(hub).as_ref() == Some(&session)
+                && app.network.session_id(&hub.id).as_ref() == Some(&session)
             {
                 // Do not queue an unchanged directory behind an unrelated
                 // slow write. A plugin rebind or reconnect forces a full sync.
@@ -103,10 +108,10 @@ fn refresh_catalog(app: Arc<App>, port: u16) {
                 }
                 let input = json!({"providers":catalog["providers"],"port":port});
                 let req = Invoke::new("provider.receive", input);
-                match app.local_service(&req).await {
+                match app.core.service_for_hub(&req, &hub.destination).await {
                     Ok(data) => {
                         if let Ok(revisions) = serde_json::from_value(data["revisions"].clone())
-                            && app.network.session_id(hub).as_ref() == Some(&session)
+                            && app.network.session_id(&hub.id).as_ref() == Some(&session)
                         {
                             app.relay.refresh(session, revisions);
                             previous = Some((generation, catalog));

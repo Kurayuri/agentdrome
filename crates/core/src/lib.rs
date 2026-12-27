@@ -2,6 +2,8 @@
 //! and pinned plugin selection are shared by all frontends and transports.
 mod binding;
 mod execute;
+#[cfg(all(test, unix))]
+mod pairing_tests;
 mod policy;
 mod process;
 mod registry;
@@ -19,7 +21,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex as SyncMutex},
     time::{Duration, Instant},
 };
 pub use storage::{HostBusy, Store, private_dir, write_private};
@@ -49,15 +51,22 @@ struct Pending {
     preview: Value,
     plugin: String,
     generation: u64,
+    pairing: u64,
     from: Origin,
     expires: Instant,
     bytes: usize,
     trace: String,
 }
 
+#[derive(Default)]
+struct Pairing {
+    destination: Option<String>,
+    generation: u64,
+}
+
 pub struct Core {
     pub node: Node,
-    hub_id: OnceLock<String>,
+    pairing: SyncMutex<Pairing>,
     store: Store,
     registry: RwLock<Registry>,
     pending: Mutex<HashMap<String, Pending>>,
@@ -78,7 +87,7 @@ impl Core {
         store.set("identity", &node)?;
         Ok(Arc::new(Self {
             node,
-            hub_id: OnceLock::new(),
+            pairing: SyncMutex::default(),
             store,
             registry: RwLock::new(registry),
             pending: Mutex::new(HashMap::new()),
@@ -96,9 +105,31 @@ impl Core {
             self.node.role == Role::Node && !identity.is_empty(),
             "invalid hub identity"
         );
-        self.hub_id
-            .set(identity)
-            .map_err(|_| anyhow::anyhow!("already pinned to a hub"))
+        let mut pairing = self.pairing.lock().unwrap();
+        anyhow::ensure!(pairing.generation == 0, "already pinned to a hub");
+        pairing.destination = Some(identity);
+        pairing.generation = 1;
+        Ok(())
+    }
+
+    /// Publish only a transport-validated destination, under the same trust
+    /// change that replaces active links. Existing calls retain their original
+    /// destination; a later retry must re-read the matching queue lane.
+    pub fn replace_hub(&self, identity: Option<String>) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.node.role == Role::Node && identity.as_ref().is_none_or(|id| !id.is_empty()),
+            "invalid hub identity"
+        );
+        let mut pairing = self.pairing.lock().unwrap();
+        if pairing.destination != identity {
+            pairing.destination = identity;
+            pairing.generation += 1;
+        }
+        Ok(())
+    }
+
+    fn pairing_generation(&self) -> u64 {
+        self.pairing.lock().unwrap().generation
     }
     pub async fn expire_previews(&self) {
         self.pending
@@ -251,7 +282,7 @@ impl Core {
             input: req.input.clone(),
             node: node.to_owned(),
             local_node: self.node.id.clone(),
-            hub_id: self.hub_id.get().cloned(),
+            hub_id: self.pairing.lock().unwrap().destination.clone(),
             role: self.node.role,
             phase,
             preview,
@@ -260,6 +291,7 @@ impl Core {
 
     /// Callers cannot set effect, phase, or select an implementation.
     pub async fn invoke(&self, mut req: Invoke, from: Origin) -> Outcome<Reply> {
+        let pairing = self.pairing_generation();
         let scoped = self.grants.scoped.contains(req.capability.as_str());
         if (scoped && matches!(from, Origin::Local | Origin::Remote))
             || (!scoped && matches!(from, Origin::Scoped { .. }))
@@ -379,6 +411,9 @@ impl Core {
                 "Too many operations awaiting confirmation",
             ));
         }
+        if self.pairing_generation() != pairing {
+            return Err(Fault::new("conflict", "Pairing changed. Preview again."));
+        }
         self.record(&req, &plugin, "preview", "", Some(&trace))?;
         let ttl = Instant::now() + Duration::from_secs(120);
         pending.insert(
@@ -388,6 +423,7 @@ impl Core {
                 preview: preview.clone(),
                 plugin,
                 generation,
+                pairing,
                 from,
                 bytes,
                 trace,
@@ -421,6 +457,9 @@ impl Core {
         }
         if op.expires <= Instant::now() {
             return Err(Fault::new("expired", "Preview is no longer valid"));
+        }
+        if self.pairing_generation() != op.pairing {
+            return Err(Fault::new("conflict", "Pairing changed. Preview again."));
         }
         let req = &op.request;
         let record = |status: &str, message: &str| {
@@ -504,6 +543,9 @@ impl Core {
             return Err(stale());
         }
         let call = self.prepare(req, &self.node.id, Phase::Apply, Some(op.preview.clone()));
+        if self.pairing_generation() != op.pairing {
+            return Err(stale());
+        }
         executor.call(plugin, &call, None).await.map_err(|err| {
             if matches!(err.code.as_str(), "plugin_timeout" | "plugin_protocol") {
                 Fault::new(
@@ -604,6 +646,26 @@ impl Core {
         stream: Option<Stream>,
         admit: impl FnOnce(&Capability) -> Outcome<()> + Send,
     ) -> Outcome<Value> {
+        self.admitted_service(req, source, stream, None, admit)
+            .await
+    }
+
+    /// Only local host adapters may use this entry point. Check against the
+    /// actual prepared call after any wait on the write gate, not a separate
+    /// lookup before starting a queue or catalog operation.
+    pub async fn service_for_hub(&self, req: &Invoke, destination: &str) -> Outcome<Value> {
+        self.admitted_service(req, &self.node.id, None, Some(destination), |_| Ok(()))
+            .await
+    }
+
+    async fn admitted_service(
+        &self,
+        req: &Invoke,
+        source: &str,
+        stream: Option<Stream>,
+        destination: Option<&str>,
+        admit: impl FnOnce(&Capability) -> Outcome<()> + Send,
+    ) -> Outcome<Value> {
         // The write gate is always acquired *before* the registry. A read
         // (notably a credential callback) must never queue behind its caller.
         // A stream pins its plugin for its lifetime but is not a state writer.
@@ -641,6 +703,9 @@ impl Core {
             Phase::Apply
         };
         let call = self.prepare(req, source, phase, None);
+        if destination.is_some() && call.hub_id.as_deref() != destination {
+            return Err(Fault::new("offline", "Hub pairing changed"));
+        }
         self.executor(&registry).call(p, &call, stream).await
     }
 }

@@ -109,7 +109,7 @@ impl Inbound {
         stream: bool,
         peer: &str,
         handler: &Arc<dyn Handler>,
-        queue: &mpsc::Sender<Packet>,
+        channel: &Channel,
     ) -> Option<Packet> {
         while let Some(joined) = self.tasks.try_join_next_with_id() {
             self.reap(joined);
@@ -120,7 +120,8 @@ impl Inbound {
                 result: Err(channel::busy()),
             });
         }
-        let tx = queue.clone();
+        let channel = channel.clone();
+        let tx = channel.queue.clone();
         let handler = handler.clone();
         let peer = peer.to_owned();
         let window = stream.then(|| Arc::new(Semaphore::new(STREAM_WINDOW)));
@@ -148,7 +149,13 @@ impl Inbound {
                 }
                 Ok(())
             };
-            let (result, sent) = tokio::join!(dispatch, pump);
+            // A queued task may not have polled the handler yet when its
+            // channel is revoked. Do not dispatch it under a new pairing.
+            let (result, sent) = tokio::select! {
+                biased;
+                _ = channel.revoked() => return,
+                result = async { tokio::join!(dispatch, pump) } => result,
+            };
             let result = sent.and(result);
             let _ = tx.send(Packet::Response { id, result }).await;
         });
@@ -194,7 +201,7 @@ impl Session {
                 request,
                 stream,
             } => {
-                return inbound.request(id, request, stream, peer, handler, &self.channel.queue);
+                return inbound.request(id, request, stream, peer, handler, &self.channel);
             }
         }
         None
@@ -203,6 +210,9 @@ impl Session {
     fn encode(&self, packet: Packet, inbound: &mut Inbound) -> Option<Message> {
         // A cancelled or timed out caller must not start a fresh operation
         // while the socket is still draining an earlier queue.
+        if !self.channel.is_open() {
+            return None;
+        }
         if let Packet::Request { id, .. } = &packet
             && !self.channel.waiting(*id)
         {

@@ -210,6 +210,32 @@ async fn disconnect_aborts_streams_and_disambiguates_pending_from_unsent() {
 }
 
 #[tokio::test]
+async fn revoked_channels_do_not_start_queued_dispatches() {
+    let controlled = Arc::new(Controlled {
+        started: Semaphore::new(0),
+        resume: Semaphore::new(1),
+        stopped: Semaphore::new(0),
+    });
+    let handler: Arc<dyn Handler> = controlled.clone();
+    let mut inbound = Inbound::default();
+    let session = Session::new();
+    let channel = session.channel();
+    let packet = inbound.request(
+        Uuid::new_v4(),
+        Request::new("hold", Value::Null),
+        false,
+        "peer",
+        &handler,
+        &channel,
+    );
+    assert!(packet.is_none());
+    channel.revoke();
+    bound(inbound.tasks.join_next()).await.unwrap().unwrap();
+    assert_eq!(controlled.started.available_permits(), 0);
+    assert!(!channel.is_open());
+}
+
+#[tokio::test]
 async fn oversized_request_does_not_drop_the_connection() {
     let link = Pair::open().await;
     let request = Request::new("large", Value::String("x".repeat(MAX_FRAME)));

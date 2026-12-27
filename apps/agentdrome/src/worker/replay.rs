@@ -94,10 +94,7 @@ pub(super) async fn run(app: Arc<App>) {
         let Ok(items) = destinations(&app).await else {
             continue;
         };
-        let connected = app
-            .network
-            .hub()
-            .is_some_and(|hub| app.network.session_id(hub).is_some());
+        let connected = app.network.hub_session().is_some();
         for key in round(&items, app.core.node.role, connected, cursor.as_ref()) {
             if running.len() >= MAX_REPLAYS {
                 break;
@@ -131,15 +128,20 @@ async fn flush_gateway(app: &App, product: &str) -> Outcome<()> {
 }
 
 async fn drain(app: &App, product: &str, lane: &str) -> Outcome<()> {
-    let Some(hub) = app.network.hub() else {
+    // Capture the UUID, certificate destination and session together. Every
+    // queue operation verifies its own destination; every send is limited
+    // to this exact live connection, including the protocol probe.
+    let Some(hub) = app.network.hub_session() else {
         return Ok(());
     };
-    if !app.network.nodes().iter().any(|n| n.id == hub && n.online) {
-        return Ok(());
-    }
+    let destination = &hub.destination;
     for _ in 0..16 {
         let pending = app
-            .local_service(&Invoke::new("telemetry.pending", json!({"lane":lane})).app(product))
+            .core
+            .service_for_hub(
+                &Invoke::new("telemetry.pending", json!({"lane":lane})).app(product),
+                destination,
+            )
             .await?;
         if pending.get("id") == Some(&Value::Null) {
             break;
@@ -152,13 +154,14 @@ async fn drain(app: &App, product: &str, lane: &str) -> Outcome<()> {
                 json!({"lane":lane,"id":id,"digest":pending["digest"],"code":code}),
             )
             .app(product);
-            async move { app.local_service(&report).await }
+            async move { app.core.service_for_hub(&report, destination).await }
         };
         if v2 {
             match app
                 .network
-                .call(
-                    hub,
+                .call_session(
+                    &hub.id,
+                    &hub.session_id,
                     Request::new("ingest.supported", json!({"app":product})),
                     None,
                 )
@@ -180,7 +183,11 @@ async fn drain(app: &App, product: &str, lane: &str) -> Outcome<()> {
         } else {
             Request::new("ingest", json!({"app":product,"input":pending["batch"]}))
         };
-        let ack = match app.network.call(hub, request, None).await {
+        let ack = match app
+            .network
+            .call_session(&hub.id, &hub.session_id, request, None)
+            .await
+        {
             Err(e) if e.code == "upgrade_hub" => {
                 blocked("upgrade_hub").await?;
                 break;
@@ -199,14 +206,16 @@ async fn drain(app: &App, product: &str, lane: &str) -> Outcome<()> {
                 "Batch not acknowledged by the hub",
             ));
         }
-        app.local_service(
-            &Invoke::new(
-                "telemetry.ack",
-                json!({"lane":lane,"id":id,"digest":pending["digest"]}),
+        app.core
+            .service_for_hub(
+                &Invoke::new(
+                    "telemetry.ack",
+                    json!({"lane":lane,"id":id,"digest":pending["digest"]}),
+                )
+                .app(product),
+                destination,
             )
-            .app(product),
-        )
-        .await?;
+            .await?;
     }
     Ok(())
 }

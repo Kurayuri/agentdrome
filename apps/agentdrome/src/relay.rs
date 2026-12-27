@@ -135,13 +135,14 @@ pub async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(hub) = app.network.hub().map(str::to_owned) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let Some(hub) = app.network.hub_session() else {
+        return if app.network.hub().is_some() {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        } else {
+            StatusCode::NOT_FOUND.into_response()
+        };
     };
-    let Some(session) = app.network.session_id(&hub) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let binding = match app.relay.active(&session, &id) {
+    let binding = match app.relay.active(&hub.session_id, &id) {
         Ok(binding) => binding,
         Err(status) => return status.into_response(),
     };
@@ -169,7 +170,7 @@ pub async fn forward(
     tokio::spawn(async move {
         tokio::select! {
             _ = tx.closed() => {},
-            result = network.call(&hub, req, Some(tx.clone())) => {
+            result = network.call_session(&hub.id, &hub.session_id, req, Some(tx.clone())) => {
                 if result.is_err() { let _ = tx.send(Value::Null).await; }
             }
         }

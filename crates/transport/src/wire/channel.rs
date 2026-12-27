@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 use uuid::Uuid;
@@ -49,6 +49,7 @@ pub(crate) struct Channel {
     pub(super) queue: mpsc::Sender<Packet>,
     pending: Arc<Mutex<HashMap<Uuid, Pending>>>,
     seen: Arc<AtomicI64>,
+    revoked: watch::Sender<bool>,
     pub session: Uuid,
 }
 pub(crate) fn offline() -> Fault {
@@ -128,13 +129,22 @@ impl Channel {
                 queue,
                 pending: Default::default(),
                 seen: Arc::new(AtomicI64::new(now())),
+                revoked: watch::channel(false).0,
                 session: Uuid::new_v4(),
             },
             rx,
         )
     }
     pub fn is_open(&self) -> bool {
-        !self.queue.is_closed()
+        !*self.revoked.borrow() && !self.queue.is_closed()
+    }
+    pub(crate) fn revoke(&self) {
+        self.revoked.send_replace(true);
+        self.disconnect();
+    }
+    pub(crate) async fn revoked(&self) {
+        let mut state = self.revoked.subscribe();
+        let _ = state.wait_for(|revoked| *revoked).await;
     }
     pub fn last_seen(&self) -> i64 {
         self.seen.load(Ordering::Relaxed)
@@ -193,6 +203,9 @@ impl Channel {
         let (tx, buffer) = mpsc::channel(STREAM_WINDOW);
         {
             let mut pending = self.pending.lock().unwrap();
+            if !self.is_open() {
+                return Err(offline());
+            }
             if pending.len() >= MAX_PENDING {
                 return Err(busy());
             }
@@ -218,11 +231,13 @@ impl Channel {
             .map_err(unavailable)?;
         guard.cancel = cancel;
         let response = async { rx.await.map_err(|_| lost())? };
-        let (result, ()) = timeout(limit, async {
-            tokio::try_join!(response, deliver(self, id, events, buffer))
-        })
-        .await
-        .map_err(|_| lost())??;
+        let (result, ()) = tokio::select! {
+            biased;
+            _ = self.revoked() => return Err(lost()),
+            reply = timeout(limit, async {
+                tokio::try_join!(response, deliver(self, id, events, buffer))
+            }) => reply.map_err(|_| lost())??,
+        };
         Ok(result)
     }
 }

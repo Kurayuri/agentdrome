@@ -15,7 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub(crate) const SERVER_NAME: &str = "agentdrome.local";
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct PublicIdentity {
     pub protocol: u16,
     pub id: String,
@@ -45,11 +45,46 @@ impl PublicIdentity {
         Ok(())
     }
 }
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Peer {
     pub identity: PublicIdentity,
     /// Only a node has a dial target. Hubs accept incoming connections.
     pub endpoint: Option<String>,
+}
+
+impl Peer {
+    /// A durable queue destination remains stable across connections and
+    /// address changes, but never across a change of certificate.
+    pub fn destination(&self) -> Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.identity.id,
+            self.identity.fingerprint()?
+        ))
+    }
+
+    pub(crate) fn dial_url(&self) -> Result<Url> {
+        let address = self.endpoint.as_deref().context("hub URL is required")?;
+        let url = Url::parse(address)?;
+        ensure!(
+            address.len() <= 2048
+                && !address.chars().any(|c| c.is_whitespace() || c.is_control())
+                && url.scheme() == "wss"
+                && url.host().is_some()
+                && url.port() != Some(0)
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.path() == "/"
+                // Reject URLs with normalized-away paths and empty userinfo.
+                && address.split_once("://").is_some_and(|(_, authority)| {
+                    !authority.strip_suffix('/').unwrap_or(authority).contains(['/', '\\', '@'])
+                }),
+            "expected wss://host:port"
+        );
+        Ok(url)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +167,32 @@ impl Identity {
             .with_client_auth_cert(vec![self.public.der()?], self.key.clone_key())?,
         ))
     }
+
+    /// The first leg of enrollment carries public identities only. No RPC
+    /// protocol is exposed until a *separate* paired mTLS connection exists.
+    pub(crate) fn introduction_server(&self, alpn: &[u8]) -> Result<Arc<ServerConfig>> {
+        let mut config = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![self.public.der()?], self.key.clone_key())?;
+        config.alpn_protocols = vec![alpn.to_vec()];
+        Ok(Arc::new(config))
+    }
+
+    pub(crate) fn introduction_client(hub: &Peer, alpn: &[u8]) -> Result<Arc<ClientConfig>> {
+        let mut roots = RootCertStore::empty();
+        roots.add(hub.identity.der()?)?;
+        let mut config = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![alpn.to_vec()];
+        Ok(Arc::new(config))
+    }
 }
 
 pub fn check_peers(me: &PublicIdentity, role: Role, peers: &[Peer]) -> Result<()> {
@@ -153,17 +214,7 @@ pub fn check_peers(me: &PublicIdentity, role: Role, peers: &[Peer]) -> Result<()
                 "a hub accepts incoming connections only"
             ),
             Role::Node => {
-                let url = Url::parse(peer.endpoint.as_deref().context("hub URL is required")?)?;
-                ensure!(
-                    url.scheme() == "wss"
-                        && url.host().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                        && url.path() == "/",
-                    "expected wss://host:port"
-                );
+                peer.dial_url()?;
             }
             Role::Standalone => anyhow::bail!("pairing requires node or hub mode"),
         }

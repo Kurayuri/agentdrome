@@ -31,9 +31,8 @@ impl App {
             if self.core.node.role != Role::Node {
                 return Err(offline());
             }
-            let hub = self.network.hub().ok_or_else(offline)?;
-            let session = self.network.session_id(hub).ok_or_else(offline)?;
-            provider["api_key"] = json!(self.relay.lease(&session, &provider)?);
+            let hub = self.network.hub_session().ok_or_else(offline)?;
+            provider["api_key"] = json!(self.relay.lease(&hub.session_id, &provider)?);
         }
         if !provider["api_key"]
             .as_str()
