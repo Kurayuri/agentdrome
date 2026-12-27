@@ -79,6 +79,8 @@ pub struct Adapter {
     pub owner: &'static str,
     pub program: &'static str,
     pub binary_env: &'static str,
+    /// Explicit opt-in for a desktop CLI to serve background quota refreshes.
+    pub background_quota_env: Option<&'static str>,
     pub allow_path: bool,
     pub allow_remote: bool,
     pub share_paths: bool,

@@ -98,8 +98,9 @@ export function catalog(snapshot: Snapshot, actions: Action[], local: boolean): 
       if (!selected.length || !Array.isArray(item.capabilities)) continue
       const contribution: Contribution = { plugin, actions: selected }
       if (item.view !== undefined) {
+        if (!identifier(item.view)) continue
         const key = JSON.stringify([plugin, item.capabilities[0], item.view])
-        if (!identifier(item.view) || !reports.has(key)) continue
+        if (!reports.has(key)) continue
         contribution.viewKey = key
       } else if (builtin) {
         contribution.native = trusted.find(t => t.route === id &&

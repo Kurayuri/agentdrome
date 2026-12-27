@@ -21,7 +21,7 @@ export async function verifyAnalysis({
   await button('刷新').click()
   await button('刷新').waitFor()
   page.on('request', record)
-  const shortcut = page.getByRole('navigation').getByRole('link', { name: /流量简报/ })
+  const shortcut = page.getByRole('navigation').getByRole('link', { name: '流量简报', exact: true })
   await shortcut.click()
   await page.getByRole('heading', { level: 1, name: '流量简报' }).waitFor()
   await page.getByRole('heading', { name: '本期流量' }).waitFor()

@@ -3,6 +3,7 @@
 use super::{Capability, Visibility, valid_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -23,12 +24,18 @@ pub struct NavigationEntry {
     pub view: Option<String>,
 }
 
+// Match plainLabel in the console: 1–32 Unicode scalar values, excluding Cc, Cf, Zl and Zp.
 fn label(s: &str) -> bool {
+    use GeneralCategory::{Control, Format, LineSeparator, ParagraphSeparator};
     !s.is_empty()
         && s.trim() == s
         && s.chars().count() <= 32
-        && !s.chars().any(|c| c.is_control() ||
-            matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+        && !s.chars().any(|c| {
+            matches!(
+                get_general_category(c),
+                Control | Format | LineSeparator | ParagraphSeparator
+            )
+        })
 }
 
 impl NavigationEntry {
@@ -86,6 +93,27 @@ mod tests {
                 .navigation
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn page_and_group_labels_follow_the_same_console_rules() {
+        let offered = [Capability::new("demo.read", "Read", Effect::Read)];
+        let entry = NavigationEntry::new("info", "摘要", "data", "chart", 10, &["demo.read"]);
+        for hidden in ['\u{7f}', '\u{ad}', '\u{e0001}', '\u{2028}', '\u{2029}'] {
+            let invalid = format!("a{hidden}b");
+            let mut page = entry.clone();
+            page.label = invalid.clone();
+            assert!(!page.valid_for(&offered));
+            let mut group = entry.clone();
+            group.group_label = Some(invalid);
+            assert!(!group.valid_for(&offered));
+        }
+        let mut page = entry;
+        page.label = "📊".repeat(32);
+        page.group_label = Some("分析 - 数据".to_owned());
+        assert!(page.valid_for(&offered));
+        page.label.push('图');
+        assert!(!page.valid_for(&offered));
     }
 
     #[test]

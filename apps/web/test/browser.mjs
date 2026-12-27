@@ -168,13 +168,14 @@ async function verify() {
   const base = new URL(link).origin
   assert(new URL(link).hostname === '127.0.0.1')
   browser = await chromium.launch({ args: ['--no-proxy-server'], headless: true })
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
     locale: 'zh-CN',
     serviceWorkers: 'block',
   })
+  const page = await context.newPage()
   page.setDefaultTimeout(6000)
-  await page.route('**/*', (route) =>
+  await context.route('**/*', (route) =>
     new URL(route.request().url()).origin === base ? route.continue() : route.abort(),
   )
   page.on('pageerror', (err) => errors.push(err.name))

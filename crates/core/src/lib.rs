@@ -184,7 +184,7 @@ impl Core {
             .filter(|app| {
                 registry
                     .select(&Invoke::new(capability, Value::Null).app(app.as_str()))
-                    .is_ok()
+                    .is_ok_and(|p| self.grants.can_automate(p.id(), capability))
             })
             .cloned()
             .collect()
@@ -553,6 +553,9 @@ impl Core {
             ));
         }
         let plugin = registry.select(req)?;
+        if !self.grants.can_automate(plugin.id(), &req.capability) {
+            return Err(Fault::new("forbidden", "Manual confirmation required"));
+        }
         let phase = if plugin.capability(&req.capability)?.effect == Effect::Read {
             Phase::Query
         } else {

@@ -50,6 +50,7 @@ pub struct Grants {
     pub(crate) protected_global: Vec<&'static [&'static str]>,
     pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
     pub(crate) stream_callbacks: std::collections::BTreeMap<&'static str, (&'static str, usize)>,
+    interactive: Vec<(&'static str, &'static str)>,
     parallel: Vec<(&'static str, &'static str, usize)>,
     pub(crate) calls: Vec<(String, String)>,
     environment: Vec<(&'static str, &'static str)>,
@@ -57,6 +58,18 @@ pub struct Grants {
     pub(crate) builtin_only: std::collections::BTreeMap<&'static str, &'static str>,
 }
 impl Grants {
+    /// Keep this implementation available to the local confirmation flow, but
+    /// exclude it from timers and nested calls. Other implementations of the
+    /// same capability still follow their own policies after a binding change.
+    pub fn interactive_only(mut self, provider: &'static str, capability: &'static str) -> Self {
+        self.interactive.push((provider, capability));
+        self
+    }
+
+    pub(crate) fn can_automate(&self, provider: &str, capability: &str) -> bool {
+        !self.interactive.contains(&(provider, capability))
+    }
+
     /// A target has durable local data owned by this entire implementation.
     /// An explicit pre-existing route has precedence over the default owner.
     pub fn target_owner(

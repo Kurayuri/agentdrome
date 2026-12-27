@@ -1,4 +1,5 @@
 //! Synthetic JSON-RPC host used by native adapter integration tests.
+pub mod portable;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},

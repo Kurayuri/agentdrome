@@ -26,8 +26,9 @@ if "--bin" in sys.argv:
     if (directory / "web").is_dir():
         APP = directory / "apps/desktop"
 sys.path.insert(0, str(APP))
-from desktop_api import endpoint
-from desktop_connect import Source, local_source, remote_source
+from desktop_api import View, endpoint
+from desktop_connect import Source, local_source, remote_source, settings
+from desktop_dashboard import Dashboard
 from desktop_model import Jobs, Peers, Report, Usage
 from desktop_remote import ROUTE, SCHEME, address, read, valid_code
 from desktop_share import Bridge
@@ -47,6 +48,53 @@ def wait(reader):
             return result
         time.sleep(.02)
     raise AssertionError("summary reader did not exit")
+
+
+class TaskbarActions(unittest.TestCase):
+    def test_tray_options_are_explicit_and_exclude_batch_reads(self):
+        import contextlib
+        import io
+        with patch.object(sys, "platform", "win32"), contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(settings([])[1].tray)
+            self.assertFalse(settings(["--tray"])[1].notify)
+            self.assertTrue(settings(["--tray", "--notify"])[1].notify)
+            for argv in (["--notify"], ["--tray", "--once"]):
+                with self.assertRaises(SystemExit):
+                    settings(argv)
+
+    def test_dashboard_revalidates_before_opening_only_a_local_address(self):
+        with (patch("desktop_dashboard.refresh", return_value=View(sample(), 43210)) as read_local,
+              patch("desktop_dashboard.launch") as launch):
+            Dashboard(None).open()
+            read_local.assert_not_called()
+            local = Dashboard(("program", "state"))
+            local.open()
+            local.task.join(3)
+            read_local.assert_called_once_with("program", "state")
+            launch.assert_called_once_with("http://127.0.0.1:43210/#usage")
+            launch.reset_mock()
+            read_local.return_value = View(Report("offline", 0), 43210)
+            local.open()
+            local.task.join(3)
+            self.assertTrue(local.failed.is_set())
+            launch.assert_not_called()
+
+    def test_switching_connections_ignores_late_dashboard_responses(self):
+        wait = threading.Event()
+        def blocked(*_):
+            wait.wait(3)
+            return View(sample(), 43210)
+        with (patch("desktop_dashboard.refresh", side_effect=blocked) as query,
+              patch("desktop_dashboard.launch") as launch):
+            local = Dashboard(("program", None))
+            local.open()
+            local.open()
+            local.close()
+            wait.set()
+            local.task.join(3)
+            self.assertFalse(local.task.is_alive())
+            query.assert_called_once()
+            launch.assert_not_called()
 
 
 class ReadOnlySummary(unittest.TestCase):
@@ -229,6 +277,8 @@ class ReadOnlySummary(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((client / name).read_bytes()).hexdigest(), checksum)
             self.assertTrue((client / "Agentdrome.command").is_file())
             self.assertTrue((client / "Agentdrome.pyw").is_file())
+            for name in ("desktop_dashboard", "desktop_appkit", "desktop_macos", "desktop_win32", "desktop_windows"):
+                self.assertTrue((client / (name + ".py")).is_file())
             self.assertFalse((client / "desktop_share.py").exists())
             result = subprocess.run([
                 sys.executable, "-I", "-B", client / "agentdrome_taskbar.py", "--once",

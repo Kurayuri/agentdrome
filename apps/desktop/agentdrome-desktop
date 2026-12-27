@@ -14,6 +14,10 @@ from desktop_wire import MAX_GRANT, encode
 
 
 def main():
+    if sys.platform in ("win32", "darwin") and not any(
+            arg == "--share" or arg.startswith("--share=") for arg in sys.argv[1:]):
+        from agentdrome_taskbar import main as taskbar
+        return taskbar()
     parser = argparse.ArgumentParser(description="本机 Agentdrome 轻量视图（Linux）")
     parser.add_argument("--bin", type=Path, default=default_binary(), help="可信的 agentdrome 程序路径")
     parser.add_argument("--home", type=Path, help="已运行宿主的数据目录")

@@ -17,6 +17,10 @@ function Assert-AgentdromePermissions($Item, [string] $Sid, [string] $Role) {
     if ($Role -eq 'Home' -and ($owner -ne $Sid -or !$acl.AreAccessRulesProtected)) {
         throw 'Expected a per-user protected node directory created by Agentdrome.'
     }
+    if ($Role -eq 'Private' -and $owner -eq 'S-1-5-18') { throw 'Expected user-owned node state.' }
+    $private = $Role -in 'Home','Private'
+    $inherit = if ($Item.PSIsContainer) { 3 } else { 0 } # ObjectInherit + ContainerInherit, or a file.
+    $userAccess = $false
     # No untrusted change of ACL/owner/attributes or replacement of an ancestor.
     # Package contents must also be protected from writes and new entries.
     $unsafe = [int][Security.AccessControl.FileSystemRights]'Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership,WriteAttributes,WriteExtendedAttributes'
@@ -27,12 +31,17 @@ function Assert-AgentdromePermissions($Item, [string] $Sid, [string] $Role) {
         if ($rule.AccessControlType -ne 'Allow') { throw 'Unsupported directory access rule.' }
         if ($Role -eq 'Ancestor' -and ($rule.PropagationFlags -band 2)) { continue }
         $who = $rule.IdentityReference.Value
-        if ($Role -in 'Home','Private') {
+        if ($private) {
+            # Keep service preflight aligned with windows_state::permissions::verify.
             if ($who -notin $Sid, 'S-1-5-18') { throw 'Shared node state.' }
+            if ($rule.FileSystemRights -ne 'FullControl' -or [int]$rule.InheritanceFlags -ne $inherit -or
+                [int]$rule.PropagationFlags -ne 0) { throw 'Unexpected private node access rule.' }
+            if ($who -eq $Sid) { $userAccess = $true }
         } elseif ($who -notin $trusted -and ([int]$rule.FileSystemRights -band $unsafe)) {
             throw 'The installation or an ancestor can be changed by another user.'
         }
     }
+    if ($private -and !$userAccess) { throw 'Missing private node user access.' }
 }
 
 function Get-AgentdromeEntry([string] $Path, [string] $Sid, [string] $Role) {
@@ -47,7 +56,9 @@ function Get-AgentdromeEntry([string] $Path, [string] $Sid, [string] $Role) {
 
 function Resolve-AgentdromeDirectory([string] $Path, [string] $Sid, [string] $Role) {
     if ($Path -cnotmatch '^[a-zA-Z]:\\[^\\]' -or $Path.Substring(3) -match '[:%/*?"<>|\x00-\x1F]' -or
-        $Path -match '[ .](\\|$)|\\\\' -or [IO.Path]::GetFullPath($Path) -cne $Path) {
+        $Path.EndsWith('\') -or $Path -match '[ .](\\|$)|\\\\' -or
+        $Path -match '\\(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9\u00b9\u00b2\u00b3])\s*(\.|\\|$)' -or
+        [IO.Path]::GetFullPath($Path) -cne $Path) {
         throw 'Use a canonical absolute local path, without a trailing backslash or environment variables.'
     }
     $root = [IO.Path]::GetPathRoot($Path)

@@ -1,16 +1,16 @@
-//! Contracts shared by native agent plugins. Only Linux has a native runtime
-//! backend. Other builds publish a diagnostic without control capabilities.
+//! Contracts shared by native agent plugins. Full runtime control requires
+//! Linux. Windows and macOS expose only explicitly configured CLI queries.
 #[cfg(target_os = "linux")]
 pub mod instances;
-#[cfg(target_os = "linux")]
 pub mod login;
 #[cfg(target_os = "linux")]
 pub mod managed;
+#[cfg(any(windows, target_os = "macos", feature = "test-support"))]
+pub mod portable;
 #[cfg(target_os = "linux")]
 pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod provider;
-#[cfg(target_os = "linux")]
 pub mod quota;
 #[cfg(target_os = "linux")]
 pub mod runtime;
@@ -26,7 +26,6 @@ use agentdrome_plugin_sdk::{Capability, Effect};
 use agentdrome_plugin_sdk::{Manifest, Visibility};
 use serde_json::{Value, json};
 
-#[cfg(target_os = "linux")]
 fn spec(app: &str) -> anyhow::Result<&'static agentdrome_native_spec::Adapter> {
     agentdrome_native_spec::lookup(app).ok_or_else(|| anyhow::anyhow!("不支持此受管应用"))
 }
@@ -158,7 +157,6 @@ pub fn manifest(id: &str, app: &str, name: &str, scope: &str) -> Manifest {
     manifest
 }
 
-#[cfg(target_os = "linux")]
 pub fn account(
     app: &str,
     instance: &str,

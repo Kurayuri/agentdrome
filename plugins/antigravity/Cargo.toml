@@ -9,15 +9,15 @@ rust-version.workspace = true
 agentdrome-native-spec.workspace = true
 agentdrome-agent-adapter.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+agentdrome-plugin-sdk.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-agentdrome-plugin-sdk.workspace = true
 agentdrome-platform.workspace = true
 base64.workspace = true
-chrono.workspace = true
 crc = "3.4"
 serde.workspace = true
-serde_json.workspace = true
 sha2.workspace = true
 semver = "1"
 uuid.workspace = true
@@ -25,5 +25,10 @@ reqwest = { workspace = true, features = ["blocking"] }
 rustix = { version = "1.1", features = ["param", "process", "fs"] }
 tempfile.workspace = true
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[dev-dependencies]
 agentdrome-agent-adapter = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[[test]]
+name = "portable"
+harness = false

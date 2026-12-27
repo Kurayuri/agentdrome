@@ -7,8 +7,9 @@ import tempfile
 from zipfile import ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
-FILES = ("agentdrome_taskbar.py", "desktop_api.py", "desktop_connect.py", "desktop_labels.py", "desktop_look.py",
-         "desktop_model.py", "desktop_remote.py", "desktop_wire.py", "desktop_wsl.py")
+FILES = ("agentdrome_taskbar.py", "desktop_api.py", "desktop_connect.py", "desktop_dashboard.py",
+         "desktop_labels.py", "desktop_look.py", "desktop_model.py", "desktop_remote.py", "desktop_wire.py",
+         "desktop_wsl.py", "desktop_windows.py", "desktop_win32.py", "desktop_macos.py", "desktop_appkit.py")
 GUIDE = """# Agentdrome 桌面摘要
 
 适用于 Windows、macOS 和 Linux，需安装带 Tcl/Tk 的 Python 3.10 或更高版本。
@@ -38,6 +39,10 @@ python3 -I ./agentdrome_taskbar.py
 不要输入控制台、CLI 或第三方访问令牌。摘要码在过期前可反复读取计量、费用、
 任务和配对节点在线数，请勿公开。按 Ctrl+C 结束分享。刷新只读取已记录的数据。
 
+Windows 和 macOS 可在命令行添加 `--tray`，关闭窗口后从系统托盘或菜单栏恢复、刷新或退出。
+再加 `--notify` 即可启用本次运行的断线提示。只有「本机节点」可从菜单打开本机看板，
+地址不含登录凭据。共享摘要和 WSL 连接不提供此入口。托盘不可用时继续显示普通小窗。
+
 可选「本机节点」只适用于已在本机运行、具备完整节点服务的 Agentdrome。
 请选可信可执行文件的绝对路径。仅诊断版本不提供服务。
 小窗不会启动或停止宿主。F5 或 Ctrl+R 刷新，Ctrl+Q 退出。
@@ -56,7 +61,7 @@ def build(output):
     name = "agentdrome-desktop-" + version
     payload = {f: (HERE / f).read_text(encoding="utf-8").encode("utf-8") for f in FILES}
     payload["Agentdrome.pyw"] = payload["agentdrome_taskbar.py"]
-    payload["Agentdrome.command"] = b'#!/bin/sh\nexec python3 -I -B "$(/usr/bin/dirname "$0")/agentdrome_taskbar.py"\n'
+    payload["Agentdrome.command"] = b'#!/bin/sh\nexec python3 -I -B "$(/usr/bin/dirname "$0")/agentdrome_taskbar.py" "$@"\n'
     payload["README.zh-CN.md"] = GUIDE.encode("utf-8")
     payload["SHA256SUMS"] = "".join(f"{sha(data)}  {f}\n" for f, data in sorted(payload.items())).encode()
     output.mkdir(parents=True, exist_ok=True)

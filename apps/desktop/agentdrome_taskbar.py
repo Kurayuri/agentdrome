@@ -11,6 +11,7 @@ from desktop_labels import group_note, lines
 from desktop_look import icon, palette
 from desktop_model import Report
 from desktop_connect import Source, choose, local_source, once, settings
+from desktop_dashboard import Dashboard
 from desktop_wire import SharedReport, fresh
 
 
@@ -47,6 +48,8 @@ class Taskbar:
         self.root, self.start, self.interval = root, start, interval
         self.label, self.reconnect = label, False
         self.shared = isinstance(start, Source) and start.shared
+        self.tray = None
+        self.dashboard = Dashboard(start.native if isinstance(start, Source) else None)
         self.expires = None
         self.probe = None
         self.next_read = 0
@@ -94,6 +97,22 @@ class Taskbar:
             root.bind(key, lambda _: self.refresh())
         self.show(Report("checking", 0))
         self.tick()
+
+    def attach_tray(self, notify):
+        if sys.platform == "win32":
+            from desktop_windows import attach
+        elif sys.platform == "darwin":
+            from desktop_macos import attach
+        else:
+            return
+        self.tray = attach(self, native=self.dashboard.native, notify=notify)
+
+    def reveal(self):
+        self.root.deiconify()
+        self.root.lift()
+
+    def open_dashboard(self):
+        self.dashboard.open()
 
     def show(self, report):
         try:
@@ -157,6 +176,8 @@ class Taskbar:
                 self.probe.close()
                 self.probe = None
             self.button.configure(state="disabled", text="刷新")
+        if self.tray is not None:
+            self.tray.update(self.report)
 
     def refresh(self):
         if self.probe is not None or self.start is None:
@@ -183,6 +204,10 @@ class Taskbar:
             self.button.configure(state="normal", text="刷新")
             self.next_read = time.monotonic() + self.interval
             self.show(result)
+        if self.dashboard.failed.is_set():
+            self.dashboard.failed.clear()
+            self.reveal()
+            self.note.configure(text="未能打开本机看板，请检查节点和浏览器。")
         self.timer = self.root.after(200 if self.probe else 1000, self.tick)
 
     def change(self):
@@ -191,6 +216,10 @@ class Taskbar:
 
     def close(self):
         self.start = None
+        self.dashboard.close()
+        if self.tray is not None:
+            self.tray.close()
+            self.tray = None
         self.root.after_cancel(self.timer)
         if self.probe is not None:
             self.probe.close()
@@ -231,6 +260,8 @@ def main():
             root.destroy()
             return 0
         window = Taskbar(root, source, args.interval, source.label)
+        if args.tray:
+            window.attach_tray(args.notify)
         source = None
         root.deiconify()
         root.mainloop()

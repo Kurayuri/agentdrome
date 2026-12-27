@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, LogOut, SlidersHorizontal } from 'lucide-react'
 import { roleName } from '../contracts'
 import { useDashboard } from '../dashboard'
@@ -53,12 +53,17 @@ export function useNavigation() {
 
 function Link({ page, active, close }: { page: Page; active: boolean; close: () => void }) {
   const source = page.contribution?.plugin
+  const link = useRef<HTMLAnchorElement>(null)
+  useEffect(() => {
+    if (active) link.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [active])
   return (
-    <a href={'#' + page.id} aria-current={active ? 'page' : undefined} onClick={close}
+    <a ref={link} href={'#' + page.id} aria-current={active ? 'page' : undefined} onClick={close}
+      aria-label={page.label} aria-description={source ? '来自插件 ' + source : undefined}
       title={source ? page.label + ' · ' + source : page.title}>
       <Icon name={page.icon} />
       <span>{page.label}</span>
-      {source && !page.contribution?.native && <small aria-label={'来自插件 ' + source}>插件</small>}
+      {source && !page.contribution?.native && <small aria-hidden>插件</small>}
     </a>
   )
 }

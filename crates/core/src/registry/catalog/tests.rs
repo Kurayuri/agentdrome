@@ -90,6 +90,49 @@ async fn review_checks_restricted_and_incomplete_capabilities_and_schema_refs() 
 }
 
 #[tokio::test]
+async fn interactive_sources_can_be_selected_but_are_never_scheduled() {
+    let temp = tempfile::tempdir().unwrap();
+    let grants = Grants::default().interactive_only("manual", "example.refresh");
+    let host = core(&temp.path().join("state"), grants).await;
+    let mut registry = host.registry.write().await;
+    for id in ["manual", "automatic"] {
+        registry.plugins.insert(
+            id.into(),
+            crate::registry::Plugin {
+                info: PluginInfo {
+                    manifest: Manifest::new(id, "Example", "").app("one").capability(
+                        Capability::new("example.refresh", "Sample", Effect::Refresh),
+                    ),
+                    builtin: true,
+                    enabled: true,
+                    status: "ready".into(),
+                    error: None,
+                    grants: vec![],
+                    missing_grants: vec![],
+                },
+                exe: Default::default(),
+            },
+        );
+    }
+    let req = Invoke::new("example.refresh", json!({})).app("one");
+    registry.config.bindings.push(Binding {
+        capability: req.capability.clone(),
+        plugin: "manual".into(),
+        app: req.app.clone(),
+        instance: req.instance.clone(),
+    });
+    assert_eq!(registry.select(&req).unwrap().id(), "manual");
+    drop(registry);
+    assert!(host.applications(&req.capability).await.is_empty());
+    assert_eq!(
+        host.scheduled(&req, "manual").await.unwrap_err().code,
+        "forbidden"
+    );
+    host.registry.write().await.config.bindings[0].plugin = "automatic".into();
+    assert!(host.applications(&req.capability).await.contains("one"));
+}
+
+#[tokio::test]
 async fn legacy_sibling_binding_pins_the_implementation_of_a_dependency() {
     let temp = tempfile::tempdir().unwrap();
     let grants = Grants::default().global_group(&["pair.query", "pair.write"]);

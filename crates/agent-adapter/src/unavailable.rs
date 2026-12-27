@@ -4,7 +4,7 @@ use agentdrome_plugin_sdk::Manifest;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-const MESSAGE: &str = "此原生适配器当前仅支持 Linux。";
+const MESSAGE: &str = "当前系统未提供此受管实例后端。";
 
 fn manifest(id: &str, app: &str, name: &str) -> Manifest {
     Manifest::new(id, name, MESSAGE)
