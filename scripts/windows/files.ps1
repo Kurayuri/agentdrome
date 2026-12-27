@@ -113,6 +113,7 @@ function Assert-AgentdromePackage([string] $Root, [string] $Sid, [string] $Expec
     }
     $guide = $files['README.zh-CN.md']
     [void]$files.Remove('SHA256SUMS')
+    $plugins = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     # PowerShell can abandon a lazy ReadLines iterator when a check throws
     # or a pipeline stops early. Always release the handle before returning.
     $reader = [IO.StreamReader]::new($manifest, [Text.Encoding]::UTF8)
@@ -129,6 +130,8 @@ function Assert-AgentdromePackage([string] $Root, [string] $Sid, [string] $Expec
                 (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $digest) {
                 throw 'Release file and manifest disagree.'
             }
+            # The host resolves its bundled programs beside agentdrome.exe.
+            if ($relative -match '^agentdrome-[^/]+\.exe$') { [void]$plugins.Add($relative) }
             [void]$files.Remove($relative)
         }
     } finally { $reader.Dispose() }
@@ -140,7 +143,7 @@ function Assert-AgentdromePackage([string] $Root, [string] $Sid, [string] $Expec
     if ($title -cnotmatch '^# Agentdrome ([0-9]+\.[0-9]+\.[0-9]+) \u00b7 x86_64-pc-windows-(gnu|msvc)$') {
         throw 'Expected a versioned Agentdrome Windows x64 node package.'
     }
-    return [version]$Matches[1]
+    return [pscustomobject]@{ Version = [version]$Matches[1]; Plugins = $plugins }
 }
 
 function Get-AgentdromeColdDigest([string] $Directory, [string] $Sid) {
