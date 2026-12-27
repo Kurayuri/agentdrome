@@ -5,6 +5,7 @@ mod routes;
 mod space;
 
 use super::*;
+use crate::management::handoff::Handoff;
 use routes::{ROUTES, Route};
 use space::Spaces;
 
@@ -62,6 +63,19 @@ impl Request {
         Ok(data)
     }
 
+    async fn review(&self, ctx: &Context<'_>, generation: u64, draft: &Value) -> Outcome<Value> {
+        let mut review = self.project(draft.clone())?;
+        if self.route.method == "projects.save"
+            && let Some(item) = changed_instance(&review)?
+        {
+            let workspace = review["workspace"].as_str().ok_or_else(invalid)?;
+            let definition = Handoff::project_definition(ctx, generation, workspace, item).await?;
+            review["instance"] = definition;
+        }
+        review["impact"] = json!(impact(self.route));
+        Ok(review)
+    }
+
     async fn dependencies(&self, ctx: &Context<'_>, generation: u64) -> Outcome<()> {
         // Project writes call another adapter internally. Pin those child
         // implementations before even constructing the top-level preview.
@@ -86,19 +100,28 @@ impl Request {
             ("resources", "resources.set", Effect::Write),
             ("resources", "resources.rollback", Effect::Write),
         ] {
-            let req = Invoke::new(op, json!({})).app(&ctx.scope.app);
-            let (owner, builtin) = ctx
-                .app
-                .core
-                .managed_resolution(&req, generation, effect)
-                .await
-                .map_err(|_| unavailable())?;
-            if !builtin || owner != plugin {
-                return Err(unavailable());
-            }
+            target::require(ctx, generation, plugin, op, effect).await?;
         }
         Ok(())
     }
+}
+
+// The adapter validates the single-instance slot. Only a newly selected ID
+// or revision needs a second grant. Removing or preserving an old reference
+// must remain possible even after the definition or its grant disappears.
+fn changed_instance(draft: &Value) -> Outcome<Option<&Value>> {
+    let items = rows(&draft["after"], "items")?;
+    let mut instances = items.iter().filter(|item| item["kind"] == "instance");
+    let Some(item) = instances.next() else {
+        return Ok(None);
+    };
+    if instances.next().is_some() {
+        return Err(invalid());
+    }
+    let unchanged = draft["before"]["items"]
+        .as_array()
+        .is_some_and(|old| old.contains(item));
+    Ok((!unchanged).then_some(item))
 }
 
 pub(super) async fn query(ctx: &Context<'_>, input: Value, generation: u64) -> Outcome<Value> {
@@ -148,8 +171,7 @@ pub(super) async fn preview(ctx: &Context<'_>, input: Value, generation: u64) ->
     if draft["safe"] == false || draft["app"].is_string() && draft["app"] != ctx.scope.app {
         return Err(changed());
     }
-    let mut review = req.project(draft.clone())?;
-    review["impact"] = json!(impact(req.route));
+    let review = req.review(ctx, generation, &draft).await?;
     Ok(Plan::new(
         review,
         json!({"generation":generation,"draft":draft}),
@@ -189,7 +211,9 @@ pub(super) async fn apply(
     let req = Request::resolve(ctx, input)?;
     req.dependencies(ctx, generation).await?;
     let draft = &plan.guard["draft"];
-    req.project(draft.clone())?;
+    if req.review(ctx, generation, draft).await? != plan.review {
+        return Err(changed());
+    }
     let saved = req.write(ctx, generation).apply(ctx, draft).await?;
     if !acknowledged(req.route.method, &saved, draft) {
         return Err(uncertain());
@@ -213,6 +237,22 @@ pub(super) async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn instance_grant_is_required_for_new_or_changed_definition_only() {
+        let original = json!({"kind":"instance","id":Uuid::new_v4(),"revision":2});
+        let mut draft = json!({"before":null,"after":{"items":[original]}});
+        assert_eq!(changed_instance(&draft).unwrap(), Some(&original));
+        draft["before"] = draft["after"].clone();
+        draft["after"]["items"] = json!([{"kind":"prompt","id":"intro"},original]);
+        assert!(changed_instance(&draft).unwrap().is_none());
+        draft["after"]["items"][1]["revision"] = json!(3);
+        assert!(changed_instance(&draft).unwrap().is_some());
+        draft["after"]["items"] = json!([original, original]);
+        assert!(changed_instance(&draft).is_err());
+        draft["after"]["items"] = json!([]);
+        assert!(changed_instance(&draft).unwrap().is_none());
+    }
+
     #[test]
     fn project_routes_have_fixed_owners_and_no_caller_selected_paths() {
         let mut ids = std::collections::BTreeSet::new();
