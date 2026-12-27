@@ -1,5 +1,6 @@
 //! Readiness hints for a resident host consumer. A broadcast is only a
 //! wake-up. Never deliver an old provider, a stale generation or event data.
+mod guard;
 use super::{
     ServiceKey,
     graph::{Address, Change, Graph},
@@ -11,6 +12,8 @@ use crate::{
     registry::{Lease, Registry},
 };
 use agentdrome_contracts::{Effect, Fault, Invoke, Outcome};
+use guard::Provider;
+pub use guard::ServiceEventGuard;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast;
 
@@ -50,7 +53,7 @@ pub struct ServiceEvents {
     lease: Lease,
     changes: broadcast::Receiver<Change>,
     invalidations: Option<Listener>,
-    current: Option<(ServiceKey, u64)>,
+    current: Option<Provider>,
 }
 
 impl Drop for ServiceEvents {
@@ -65,7 +68,7 @@ fn visible(
     graph: &Graph,
     caller: &ServiceKey,
     target: &Address,
-) -> Option<(ServiceKey, u64)> {
+) -> Option<Provider> {
     let plugin = registry.plugin(&caller.plugin).ok()?;
     let req = target.request();
     let service = registry.resolve(&req, target.version).ok()?;
@@ -74,7 +77,11 @@ fn visible(
     }
     let key = ServiceKey::for_request(&target.node, &req, service.provider.id(), target.version);
     let generation = graph.generation(&key, registry.generation)?;
-    graph.ready(&key, generation).then_some((key, generation))
+    Some(Provider {
+        activation: graph.watched_activation(&key, generation)?,
+        generation,
+        lease: registry.lease(service.provider.id()),
+    })
 }
 
 impl Core {
@@ -164,7 +171,7 @@ impl Core {
 
 impl ServiceEvents {
     pub fn active(&self) -> bool {
-        self.token.active() && self.lease.check().is_ok()
+        self.host.strong_count() > 0 && self.token.active() && self.lease.check().is_ok()
     }
 
     /// No initial or duplicate event. A lagged receiver consults the current
@@ -206,7 +213,10 @@ impl ServiceEvents {
                 });
             }
             if let Some(generation) = self.invalidations.as_mut().and_then(Listener::take)
-                && self.current.as_ref().is_some_and(|(_, g)| *g == generation)
+                && self
+                    .current
+                    .as_ref()
+                    .is_some_and(|provider| provider.generation == generation)
             {
                 return Ok(ServiceEvent::Invalidated);
             }

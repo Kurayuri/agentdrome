@@ -3,7 +3,10 @@
 use super::ServiceKey;
 use agentdrome_contracts::Invoke;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Weak},
+};
 
 #[cfg(test)]
 mod tests;
@@ -78,6 +81,14 @@ pub(crate) struct Change {
 }
 
 #[derive(Default)]
+struct Watches {
+    count: usize,
+    // No guard owns the marker. Replacing it immediately invalidates even
+    // notifications already queued for the old activation.
+    marker: Arc<()>,
+}
+
+#[derive(Default)]
 pub(super) struct Graph {
     roots: VecDeque<Address>,
     // A read-only diagnostic may rotate the observation cache but must
@@ -85,7 +96,7 @@ pub(super) struct Graph {
     resident: BTreeSet<Address>,
     // Optional dependencies are not hard edges. Hold a bounded watch on
     // each subscribed address even while no implementation is available.
-    watches: BTreeMap<Address, usize>,
+    watches: BTreeMap<Address, Watches>,
     vertices: Vertices,
     parents: Links,
     epoch: u64,
@@ -99,16 +110,25 @@ impl Graph {
         if self.epoch != epoch || !self.vertices.contains_key(address) {
             return false;
         }
-        *self.watches.entry(address.clone()).or_default() += 1;
+        self.watches.entry(address.clone()).or_default().count += 1;
         true
     }
 
     pub fn unwatch(&mut self, address: &Address) {
-        let count = self.watches.get_mut(address).expect("live watch");
-        *count -= 1;
-        if *count == 0 {
+        let watches = self.watches.get_mut(address).expect("live watch");
+        watches.count -= 1;
+        if watches.count == 0 {
             self.watches.remove(address);
         }
+    }
+
+    pub fn watched_activation(&self, key: &ServiceKey, generation: u64) -> Option<Weak<()>> {
+        if !self.ready(key, generation) {
+            return None;
+        }
+        self.watches
+            .get(&key.address())
+            .map(|w| Arc::downgrade(&w.marker))
     }
 
     pub fn retain(&mut self, key: &ServiceKey) {
@@ -295,6 +315,9 @@ impl Graph {
                     .get(addr)
                     .is_none_or(|v| !v.ready || changed.contains(addr))
             {
+                if let Some(watches) = self.watches.get_mut(addr) {
+                    watches.marker = Arc::new(());
+                }
                 changes.push(old.change(false));
                 self.resident.remove(addr);
             }

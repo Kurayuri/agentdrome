@@ -174,21 +174,117 @@ async fn a_pending_hint_dies_with_its_private_grant() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let core = host(&tmp.path().join("state"), true).await?;
     let mut old = listen(&core, "reader.show", "demo", "default").await?;
+    let ready = old.readiness_guard();
+    let dirty = old.invalidation_guard()?;
     core.service(&write(json!({})), "peer", None).await?;
     let grant =
         |allow: Value| Invoke::new("plugin.authorize", json!({"id":"reader","allow":allow}));
     apply(&core, grant(json!([]))).await?;
+    assert!(ready.check().is_err());
+    assert!(dirty.check().is_err());
     assert!(
         listen(&core, "reader.show", "demo", "default")
             .await
             .is_err()
     );
     apply(&core, grant(json!([READ]))).await?;
+    assert!(ready.check().is_err());
+    assert!(dirty.check().is_err());
     assert_eq!(old.changed().await.unwrap_err().code, "forbidden");
     let mut fresh = listen(&core, "reader.show", "demo", "default").await?;
     silent(&mut fresh).await;
     drop(old);
     core.service(&write(json!({})), "peer", None).await?;
     event(&mut fresh, ServiceEvent::Invalidated).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_transport_guards_pin_the_exact_optional_provider() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let core = host(&tmp.path().join("state"), false).await?;
+    let mut events = listen(&core, "reader.show", "demo", "default").await?;
+    let readiness = events.readiness_guard();
+    let first = events.invalidation_guard()?;
+    let guard = first.clone();
+    let check: Arc<dyn Fn() -> Outcome<()> + Send + Sync> = Arc::new(move || guard.check());
+    // An unrelated publication and the registry writer lock do not
+    // invalidate this provider or block a synchronous bridge check.
+    for operation in ["plugin.disable", "plugin.enable"] {
+        apply(&core, Invoke::new(operation, json!({"id":"alternate"}))).await?;
+        let _writer = core.registry.write().await;
+        check()?;
+    }
+    let bind = |id| {
+        Invoke::new(
+            "plugin.bind",
+            json!({
+                "capability": READ, "app":"", "instance":"", "plugin":id
+            }),
+        )
+    };
+    core.service(&write(json!({})), "peer", None).await?;
+    apply(&core, bind("alternate")).await?;
+    // Check even before the receiver has processed its queued hint.
+    assert!(check().is_err());
+    assert!(first.check().is_err());
+    assert!(events.invalidation_guard().is_err());
+    readiness.check()?;
+    event(&mut events, ServiceEvent::Ready).await;
+    let second = events.invalidation_guard()?;
+    apply(&core, bind("primary")).await?;
+    event(&mut events, ServiceEvent::Ready).await;
+    events.invalidation_guard()?.check()?;
+    assert!(check().is_err());
+    assert!(second.check().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_readiness_survives_absence_and_neither_guard_owns_the_host() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let core = host(&tmp.path().join("state"), false).await?;
+    let weak = Arc::downgrade(&core);
+    let mut events = listen(&core, "reader.show", "demo", "default").await?;
+    let old = events.invalidation_guard()?;
+    let toggle = |operation| Invoke::new(operation, json!({"id":"primary"}));
+    apply(&core, toggle("plugin.disable")).await?;
+    assert!(old.check().is_err());
+    event(&mut events, ServiceEvent::Lost).await;
+    let readiness = events.readiness_guard();
+    readiness.check()?;
+    assert!(events.invalidation_guard().is_err());
+    apply(&core, toggle("plugin.enable")).await?;
+    event(&mut events, ServiceEvent::Ready).await;
+    let restored = events.invalidation_guard()?;
+    assert!(old.check().is_err());
+    drop(events);
+    let renewed = listen(&core, "reader.show", "demo", "default").await?;
+    assert!(readiness.check().is_err());
+    assert!(restored.check().is_err());
+    let current = renewed.invalidation_guard()?;
+    current.check()?;
+    // An adapter may still own bookkeeping state while the host exits.
+    let _retained = core.lifecycle.clone();
+    drop(core);
+    assert!(weak.upgrade().is_none());
+    assert!(current.check().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ordinary_readiness_watch_cannot_issue_a_data_change_guard() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let core = super::open(&tmp.path().join("state")).await?;
+    let req = Invoke::new("brief.help", json!({})).app("demo");
+    let key = ServiceKey::for_request(&core.node.id, &req, "brief", 1);
+    let activation = core
+        .lifecycle
+        .observe(&*core.registry.pin().await, &core.grants, &key);
+    let events = core
+        .watch_service(&req, "brief", activation, "data.query")
+        .await?;
+    events.readiness_guard().check()?;
+    assert!(events.invalidation_guard().is_err());
     Ok(())
 }

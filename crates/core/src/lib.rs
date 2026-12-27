@@ -29,7 +29,7 @@ pub use cordis::{
 };
 use execute::Executor;
 pub use execute::{Stream, StreamGuard};
-pub use lifecycle::events::{ServiceEvent, ServiceEvents};
+pub use lifecycle::events::{ServiceEvent, ServiceEventGuard, ServiceEvents};
 pub use lifecycle::resources::{
     Cleanup as ServiceCleanup, Registration as ServiceResources, Token as ServiceToken,
 };
