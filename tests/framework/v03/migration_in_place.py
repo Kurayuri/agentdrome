@@ -29,6 +29,43 @@ def state(host):
                 revisions=[json.loads(body)["metric"]["usage"]["revision"] for body, in ledger])
 
 
+def verify_gateway_upgrade(host, original, *, case=None):
+    """Check old consent before any change, then explicitly approve the new adapter."""
+    before = host.invoke("proxy.status", app="codex")
+    assert before["enabled"] and before["route"] == original
+    inventory = host.json("capabilities")
+    gateway = plugin(inventory, "gateway")
+    assert gateway["source"] == "distribution" and gateway["status"] == "ready"
+    version = gateway["manifest"]["version"]
+    assert version == inventory["host_version"]
+    old = original["adapter"]
+    assert old == {"id": "gateway", "version": "0.2.1", "digest": None}
+    changed = version != old["version"]
+    assert before["ready"] == (not changed)
+    if changed:
+        if case is not None:
+            case.lease(fail=True)
+            assert len(case.server.calls) == 1
+        args = ["proxy", "enable", "codex", "--provider", original["provider_id"]]
+        for pin in original["filters"]:
+            args.extend(["--filter", f"{pin['stage']}={pin['id']}"])
+        # Neither the installed filters nor the account, endpoint or model
+        # may change in this preview. It must not activate the new gateway.
+        expected = {**original, "adapter": {**old, "version": version}}
+        generation = expected.pop("generation")
+        assert host.json(*args)["result"]["after"] == expected
+        assert host.invoke("proxy.status", app="codex") == before
+        approved = host.json(*args, "--apply")["result"]["after"]
+        assert approved["generation"] != generation
+        assert approved == {**expected, "generation": approved["generation"]}
+        active = host.invoke("proxy.status", app="codex")
+        assert active["ready"] and active["route"] == approved
+        if case is not None:
+            assert len(case.server.calls) == 1
+    return {"adapter_before": old["version"], "adapter_after": version,
+            "confirmation_required": changed, "filter_pins_preserved": True}
+
+
 def inspect(host, reference, *, upgraded=False):
     caps = host.json("capabilities")
     assert state(host) == reference
@@ -66,6 +103,7 @@ def upgrade(m):
     original = state(host)
     assert original["batch_sizes"] == [2, 3] and sorted(original["revisions"]) == [1, 2, 2]
     inspect(host, original)
+    route = host.invoke("proxy.status", app="codex")["route"]
     # Include synthetic native client inputs as well as the stopped host's
     # identity, private files and all SQLite sidecars. No live service copies.
     backup, latest = m.root / "sealed", m.root / "increment"
@@ -74,9 +112,11 @@ def upgrade(m):
              **{k: v for k, v in options.items() if k != "route"})
 
     switch(host, m.candidate)
+    assert state(host) == original
+    gateway = verify_gateway_upgrade(host, route)
     inspect(host, original, upgraded=True)
     m.record("M01.2-upgrade", **original, linked=LINKED, codex="ordered", agy="fixed",
-             old_installed_programs=registry(host)["installed"])
+             old_installed_programs=registry(host)["installed"], gateway=gateway)
 
     # A fresh measurement is retained with the upgraded copy, never fed to
     # an older reader or silently lost by restoring just a stale binding.
@@ -137,9 +177,14 @@ def filters(m):
             assert case.newest()["filters"] == pins
 
         request(confirmed)
+        original = host.invoke("proxy.status", app="codex")["route"]
+        previous_session = case.lease()
         host.stop()
         switch(host, m.candidate)
         host.start()
+        assert case.request(previous_session, body=PAYLOAD)[0] == 401
+        assert len(case.server.calls) == 1
+        gateway = verify_gateway_upgrade(host, original, case=case)
         request(confirmed)
         expired = case.lease()
         replacement = m.candidate.with_name("agentdrome-filter-store")
@@ -168,7 +213,8 @@ def filters(m):
         assert b"invalid" not in error.exception.partial
         until(lambda: case.newest().get("filter_failure") == "event", "stream denial audit")
         assert len(case.server.calls) == 4
-        m.record("M01.6-filter-consent", original=confirmed, reconfirmed=renewed,
+        m.record("M01.6-filter-consent", original=confirmed, reconfirmed=renewed, gateway=gateway,
+                 prior_session_status=401,
                  previous_lease_status=403, approved_streams=3, blocked_calls_sent=0,
                  malformed_stream="rejected", upstream_calls=4)
     finally:
