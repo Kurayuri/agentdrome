@@ -1,14 +1,12 @@
 import { useState } from 'react'
-import type { Fields } from '../../contracts'
 import { Notice, number, time } from '../../ui'
 import { SnapshotUpload } from '../SnapshotUpload'
 import { useAccess, useReport, type App } from './shared'
 
 type Staged = { id: string; size: number; offset: number; complete: boolean; sha256: string; expires_at: number }
-export function Snapshots({ app }: { app: App }) {
+export function Snapshots({ app, report }: { app: App; report(message: string): void }) {
   const { allowed, preview, node } = useAccess(app)
   const [source, choose] = useState('auth-hub')
-  const [receipt, setReceipt] = useState<Fields>()
   const files = useReport<{ files: Staged[] }>(app, 'catalog.uploads')
   if (!allowed('catalog.upload')) return <Notice>目标未授予目录快照导入权限。</Notice>
   return <section className="panel grid gap-3 p-4" aria-label="快照迁入">
@@ -30,11 +28,11 @@ export function Snapshots({ app }: { app: App }) {
       <small className="mono">{file.sha256}</small><small>有效至 {time(file.expires_at)}</small>
       <div className="flex flex-wrap gap-2">
         <button className="btn" disabled={!file.complete || !allowed('catalog.import')}
-          onClick={() => { setReceipt(undefined); void preview('catalog.import',
-            { app, id: file.id, sha256: file.sha256, source }, setReceipt) }}>预演快照导入</button>
+          onClick={() => { report(''); void preview('catalog.import',
+            { app, id: file.id, sha256: file.sha256, source }, receipt =>
+              report(`新增 ${receipt.inserted} 项 · 重复 ${receipt.duplicates} 项 · 跳过 ${receipt.skipped} 项 · 已核实 ${receipt.verified} 项`)) }}>预演快照导入</button>
         <button className="btn" onClick={() => void preview('catalog.discard', { app, id: file.id })}>删除暂存</button>
       </div>
     </article>)}
-    {receipt && <div role="status">新增 {String(receipt.inserted)} 项 · 重复 {String(receipt.duplicates)} 项 · 跳过 {String(receipt.skipped)} 项 · 已核实 {String(receipt.verified)} 项</div>}
   </section>
 }

@@ -22,6 +22,19 @@ export function Gate({ children }: { children: ReactNode }) {
   </div>
 }
 
+// A verification timeout unmounts the sensitive form while its reviewed
+// operation may still be awaiting confirmation. Keep only the new aggregate
+// message on this tab. Never retain a file, filter, price detail or cursor.
+export function ReceiptGate({ children }: { children(report: (message: string) => void): ReactNode }) {
+  const { verified } = useIdentity()
+  const [message, report] = useState('')
+  useEffect(() => { if (!verified) report('') }, [verified])
+  return <Gate>
+    {children(report)}
+    {message && <p role="status">{message}</p>}
+  </Gate>
+}
+
 export function Target({ app, choose }: { app: App; choose(value: App): void }) {
   return <label className="field">目标应用
     <select value={app} onChange={event => choose(event.target.value as App)}>

@@ -1,7 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { useIdentity } from '../../identity/Identity'
+import { useState } from 'react'
 import { Notice, Pending } from '../../ui'
-import { Gate } from '../catalog/shared'
+import { ReceiptGate } from '../catalog/shared'
 import { useControl } from '../control'
 import { managementError } from '../review'
 import { Compare } from './Compare'
@@ -16,19 +15,6 @@ const tabs = [
   ['手工费率', 'pricing.rates'], ['试算与比较', 'pricing.quote'], ['目录与规则', 'pricing.catalog'],
   ['导入旧账本', 'pricing.upload'], ['历史重计价', 'pricing.reprice'],
 ] as const
-
-// A verification timeout unmounts the sensitive form while its reviewed
-// operation may still be awaiting confirmation. Keep only the new aggregate
-// message on this tab. Never retain a file, filter, price detail or cursor.
-function ReceiptGate({ children }: { children(report: (message: string) => void): ReactNode }) {
-  const { verified } = useIdentity()
-  const [message, report] = useState('')
-  useEffect(() => { if (!verified) report('') }, [verified])
-  return <Gate>
-    {children(report)}
-    {message && <p role="status">{message}</p>}
-  </Gate>
-}
 
 export function Pricing() {
   const { allowed } = useControl()

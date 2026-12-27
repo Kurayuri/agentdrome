@@ -3,7 +3,7 @@ import { Notice, Pending, translate } from '../../ui'
 import { Assignments } from './Assignments'
 import { Demo, demoApp } from './Demo'
 import { Snapshots } from './Snapshots'
-import { Gate, Target, toggle, useAccess, useReport, type App } from './shared'
+import { ReceiptGate, Target, toggle, useAccess, useReport, type App } from './shared'
 
 type Account = {
   id: string
@@ -118,12 +118,20 @@ function Directory({ app, accounts }: { app: App; accounts: Account[] }) {
   </div>
 }
 
-function Workspace({ app }: { app: App }) {
-  const { allowed, node, local } = useAccess(app)
-  const [tab, open] = useState('directory')
-  const report = useReport<{ accounts: Account[] }>(app, 'accounts.list', {}, tab === 'directory')
+function DirectoryView({ app }: { app: App }) {
+  const { allowed } = useAccess(app)
+  const report = useReport<{ accounts: Account[] }>(app, 'accounts.list')
   const accounts = report?.data?.accounts
-  return <>
+  if (!allowed('accounts.list')) return <Notice>目标未委托账号目录读取。</Notice>
+  if (report?.failed) return <Notice>无法读取目标账号目录。</Notice>
+  if (!accounts) return <Pending />
+  return <Directory app={app} accounts={accounts} key={JSON.stringify(accounts.map(a => [a.id, a.revision]))} />
+}
+
+function Workspace({ app }: { app: App }) {
+  const { node, local } = useAccess(app)
+  const [tab, open] = useState('directory')
+  return <ReceiptGate key={tab}>{report => <>
     <div className="tabs flex-wrap">
       <button aria-pressed={tab === 'directory'} onClick={() => open('directory')}>账号目录</button>
       {node.id === local.id && node.role === 'hub' && (
@@ -131,11 +139,9 @@ function Workspace({ app }: { app: App }) {
       )}
       <button aria-pressed={tab === 'import'} onClick={() => open('import')}>迁入目录</button>
     </div>
-    {tab === 'assignments' ? <Assignments app={app} /> : tab === 'import' ? <Snapshots app={app} /> :
-      !allowed('accounts.list') ? <Notice>目标未委托账号目录读取。</Notice> : report?.failed ?
-        <Notice>无法读取目标账号目录。</Notice> : !accounts ? <Pending /> :
-          <Directory app={app} accounts={accounts} key={JSON.stringify(accounts.map(a => [a.id, a.revision]))} />}
-  </>
+    {tab === 'assignments' ? <Assignments app={app} /> :
+      tab === 'import' ? <Snapshots app={app} report={report} /> : <DirectoryView app={app} />}
+  </>}</ReceiptGate>
 }
 
 export function Accounts() {
@@ -153,6 +159,6 @@ export function Accounts() {
       </button>}
     </div>
     {active ? <Demo key={node.id} /> : unavailable ? <Notice>目标未委托此应用的账号目录读取或迁入权限。</Notice>
-      : <Gate><Workspace app={app} key={node.id + ':' + app} /></Gate>}
+      : <Workspace app={app} key={node.id + ':' + app} />}
   </section>
 }
