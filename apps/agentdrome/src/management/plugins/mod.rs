@@ -57,6 +57,8 @@ static ACTIONS: &[Action] = &[
     .application(),
     privileged("plugins.upload", "暂存单文件插件", "plugins.upload"),
     #[cfg(target_os = "linux")]
+    privileged("plugins.retry", "重试暂停的脚本组件", "plugins.retry"),
+    #[cfg(target_os = "linux")]
     Action::new(
         "plugins.packages",
         "目录包与目标暂存目录",
@@ -282,6 +284,24 @@ async fn transaction(ctx: &Context<'_>, input: Value, approved: Option<&Value>) 
         }
     };
     match ctx.action.id {
+        #[cfg(target_os = "linux")]
+        "plugins.retry" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Retry {
+                id: String,
+                generation: u64,
+            }
+            let Retry { id, generation } = decode(input)?;
+            let plan = crate::host::retry::plan(core, &id, Some(generation))?;
+            match approved {
+                None => Ok(plan),
+                Some(guard) if guard == &plan => {
+                    crate::host::retry::apply(core, guard, admit).await
+                }
+                Some(_) => Err(changed()),
+            }
+        }
         "plugins.rollback" => {
             core.web_rollback(&decode::<PluginId>(input)?.id, approved, admit)
                 .await
@@ -416,6 +436,11 @@ impl Module for Plugins {
         let guard = transaction(ctx, input, None).await?;
         let mut review = guard.clone();
         let warning = match ctx.action.id {
+            #[cfg(target_os = "linux")]
+            "plugins.retry" => {
+                review = crate::host::retry::review(review);
+                "仅重新加载此组件仍获授权的服务。不会重放中断的调用、写入或计费请求。"
+            }
             "plugins.content" if guard["allow"] == false => {
                 "撤回该阶段的正文访问并使旧会话失效。其他阶段和供应商设置保留。"
             }
@@ -463,7 +488,10 @@ impl Module for Plugins {
             return programs::apply(ctx, input, plan).await;
         }
         ctx.check()?;
-        transaction(ctx, input, Some(&plan.guard)).await?;
+        let result = transaction(ctx, input, Some(&plan.guard)).await?;
+        if ctx.action.id == "plugins.retry" {
+            return Ok(result);
+        }
         Ok(plan.review)
     }
 }

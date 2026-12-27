@@ -270,6 +270,14 @@ enum PluginCommand {
     Runtime,
     /// Diagnose local implementations, conflicts, dependencies and pinned files
     Doctor,
+    /// Retry a paused Cordis component on the running local service
+    #[cfg(target_os = "linux")]
+    Retry {
+        id: String,
+        /// Attempt one recovery. Without this flag, only show the current suspension.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Explain the local binding, candidates, required providers, consumers and failures
     Resolve {
         capability: String,
@@ -543,7 +551,7 @@ impl Cli {
                 let startup = match &cmd {
                     #[cfg(target_os = "linux")]
                     Command::Plugin {
-                        command: PluginCommand::Package { .. },
+                        command: PluginCommand::Package { .. } | PluginCommand::Retry { .. },
                     } => Startup::Inventory,
                     Command::Plugin {
                         command:
@@ -606,6 +614,8 @@ impl Cli {
                             client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
                         }
                         PluginCommand::Doctor => client.rpc("doctor", json!({})).await?,
+                        #[cfg(target_os = "linux")]
+                        PluginCommand::Retry {id, apply} => client.rpc("retry", json!({"id":id,"apply":apply})).await?,
                         PluginCommand::Resolve { capability, app, instance, version } => {
                             client.rpc("resolve", json!({
                                 "capability":capability, "app":app, "instance":instance, "version":version

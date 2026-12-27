@@ -33,7 +33,7 @@ pub(in crate::scripts) fn targets(
     targets
 }
 
-type Admission<'a> = &'a (dyn Fn() -> Outcome<()> + Send + Sync);
+type Admission<'a> = &'a (dyn Fn(uuid::Uuid) -> Outcome<()> + Send + Sync);
 
 pub(super) async fn one(
     core: &Core,
@@ -78,7 +78,7 @@ pub(super) async fn one(
         if worker.recovery.generation != epoch || !worker.recovery.retryable() {
             return Err(stale());
         }
-        check()?;
+        check(worker.recovery.ticket)?;
     }
     let script = match registry.verified(plugin) {
         Ok(Verified::Cordis(script)) if plugin.info.status == "ready" => script,
@@ -115,7 +115,7 @@ pub(super) async fn one(
         return Ok(worker.recovery.status(id, 0, Instant::now()));
     }
     if let Some(check) = admit {
-        check()?;
+        check(worker.recovery.ticket)?;
     }
     if !worker.recovery.begin(epoch, admit.is_some(), now) {
         return Ok(worker.recovery.status(id, worker.len(), now));

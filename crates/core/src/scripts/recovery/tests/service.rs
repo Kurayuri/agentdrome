@@ -47,13 +47,13 @@ async fn three_failed_restarts_pause_until_authorized_manual_retry() -> anyhow::
     assert!(!failed.to_string().contains("private-test"));
     let epoch = failed["generation"].as_u64().unwrap();
     assert!(
-        core.retry_script("sample", epoch - 1, || Ok(()))
+        core.retry_script("sample", epoch - 1, |_| Ok(()))
             .await
             .is_err()
     );
-    assert!(core.retry_script("other", epoch, || Ok(())).await.is_err());
+    assert!(core.retry_script("other", epoch, |_| Ok(())).await.is_err());
     assert!(
-        core.retry_script("sample", epoch, || Err(Fault::new("forbidden", "denied")))
+        core.retry_script("sample", epoch, |_| Err(Fault::new("forbidden", "denied")))
             .await
             .is_err()
     );
@@ -75,12 +75,16 @@ async fn three_failed_restarts_pause_until_authorized_manual_retry() -> anyhow::
     assert_eq!(restarts(&core, "sample"), 0);
     manage(&core, "plugin.disable", "other").await?;
     let paused = wait(&core, "sample", "paused").await;
-    assert!(core.retry_script("sample", epoch, || Ok(())).await.is_err());
+    assert!(
+        core.retry_script("sample", epoch, |_| Ok(()))
+            .await
+            .is_err()
+    );
     assert_eq!(fs::read_to_string(dir.join("mounts"))?.lines().count(), 5);
     let generation = paused["generation"].as_u64().unwrap();
     let checks = AtomicU8::new(0);
     let denied = core
-        .retry_script("sample", generation, || {
+        .retry_script("sample", generation, |_| {
             if checks.fetch_add(1, Ordering::Relaxed) == 0 {
                 Ok(())
             } else {
@@ -91,13 +95,13 @@ async fn three_failed_restarts_pause_until_authorized_manual_retry() -> anyhow::
         .unwrap_err();
     assert_eq!(denied.code, "forbidden");
     assert_eq!(fs::read_to_string(dir.join("mounts"))?.lines().count(), 5);
-    let recovered = core.retry_script("sample", generation, || Ok(())).await?;
+    let recovered = core.retry_script("sample", generation, |_| Ok(())).await?;
     assert_eq!(recovered["state"], "ready");
     assert_eq!(recovered["attempts"], 0);
     assert_eq!(restarts(&core, "sample"), 1);
     assert_eq!(fs::read_to_string(dir.join("mounts"))?.lines().count(), 6);
     assert!(
-        core.retry_script("sample", generation, || Ok(()))
+        core.retry_script("sample", generation, |_| Ok(()))
             .await
             .is_err()
     );

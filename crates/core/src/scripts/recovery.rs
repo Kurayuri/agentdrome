@@ -25,6 +25,9 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct Recovery {
     pub generation: u64,
+    // A second failure may leave every visible counter and the registry
+    // unchanged. Only the exact suspension that was reviewed may be retried.
+    pub ticket: uuid::Uuid,
     phase: Phase,
     attempts: u8,
     error: Option<&'static str>,
@@ -107,6 +110,7 @@ impl Recovery {
 
     pub fn fail(&mut self, generation: u64, code: &str, now: Instant) {
         self.generation = generation;
+        self.ticket = uuid::Uuid::new_v4();
         self.restarting = false;
         self.error = Some(category(code));
         if matches!(
@@ -166,6 +170,7 @@ impl Recovery {
         };
         json!({"plugin":id,"generation":self.generation,"state":state,
             "attempts":self.attempts,"retry_in_ms":retry,"last_error":self.error,
-            "retryable":self.retryable(),"scopes":scopes})
+            "retryable":self.retryable(),"scopes":scopes,
+            "retry_id": self.retryable().then_some(self.ticket)})
     }
 }

@@ -105,6 +105,50 @@ class Release(unittest.TestCase):
             reply = self.host.invoke(f"{name}.show")
             self.assertEqual((reply["version"], reply["mode"]), (version, "service"))
 
+    def test_retry_and_diagnostics_target_only_the_reviewed_worker(self):
+        node = cordis_assets.node24()
+        host = self.host
+        missing = host.root / "node-not-installed"
+        host.env["AGENTDROME_NODE_BIN"] = str(missing)
+        host.run("plugin", "retry", IDS[0], "--apply", fail=True)
+        host.start()
+        self.confirm("install", self.initial)
+        for name in IDS:
+            host.json("plugin", "enable", name, "--apply")
+
+        def waiting():
+            status = host.json("plugin", "doctor")["scripts"]
+            self.assertEqual(status["mode"], "service")
+            return {r["plugin"] for r in status["plugins"] if r["state"] == "waiting_runtime"
+                    and r["retryable"] and r["last_error"] == "cordis_node_missing"} == set(IDS)
+
+        until(waiting, "both scripts waiting for Node")
+        self.assertEqual(host.json("plugin", "retry", IDS[0])["status"], "preview")
+        self.assertEqual(host.json("plugin", "retry", IDS[0], "--apply")["state"],
+                         "waiting_runtime")
+        missing.symlink_to(node)
+        self.assertTrue(waiting())
+        self.assertFalse(list((host.home / "cordis").glob("*/audit.log")))
+        ready = host.json("plugin", "retry", IDS[0], "--apply")
+        self.assertEqual(ready["state"], "ready")
+        host.run("plugin", "retry", IDS[0], "--apply", fail=True)
+        self.assertEqual(host.invoke(IDS[0] + ".show")["mode"], "service")
+        report = host.json("plugin", "doctor")
+        workers = {r["plugin"]: r for r in report["scripts"]["plugins"]}
+        self.assertEqual(workers[IDS[1]]["state"], "waiting_runtime")
+        metrics = {r["plugin"]: r for r in report["metrics"]["plugins"]}
+        first = metrics[IDS[0]]
+        self.assertEqual((first["runtime"], first["calls"], first["succeeded"],
+                          first["active"], first["restarts"]), ("cordis", 1, 1, 0, 1))
+        self.assertFalse((host.home / "cordis" / IDS[1] / "audit.log").exists())
+        host.json("plugin", "disable", IDS[1], "--apply")
+        host.run("plugin", "retry", IDS[1], "--apply", fail=True)
+        host.stop()
+        host.start()
+        self.assertFalse(self.records()[IDS[1]]["enabled"])
+        self.assertEqual(host.invoke(IDS[0] + ".show")["mode"], "service")
+        self.assertFalse((host.home / "cordis" / IDS[1] / "audit.log").exists())
+
     def test_approval_pins_files_and_registry_and_grants_no_execution(self):
         self.host.env["AGENTDROME_NODE_BIN"] = "/missing/agentdrome-test-node"
         first = self.package("inspect", self.initial)

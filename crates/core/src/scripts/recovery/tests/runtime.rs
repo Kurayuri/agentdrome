@@ -45,16 +45,25 @@ async fn missing_node_can_be_repaired_and_retried_in_place() -> anyhow::Result<(
         "cordis_node_missing"
     );
     assert_eq!(
-        core.retry_script("sample", epoch, || Ok(())).await?["state"],
+        core.retry_script("sample", epoch, |_| Ok(())).await?["state"],
         "waiting_runtime"
     );
+    let approved: uuid::Uuid = serde_json::from_value(sample["retry_id"].clone())?;
+    let stale = core
+        .retry_script("sample", epoch, |current| {
+            assert_ne!(current, approved);
+            Err(Fault::new("conflict", "A newer suspension exists"))
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, "conflict");
     let target = PathBuf::from(std::env::var_os("AGENTDROME_NODE_BIN").unwrap());
     assert_eq!(target.file_name().unwrap(), "absent-node");
     symlink(real_node, &target)?;
     // Diagnosis never performs the manual retry or activates siblings.
     core.diagnose().await?;
     assert_eq!(status(&core, "sample")["state"], "waiting_runtime");
-    let recovered = core.retry_script("sample", epoch, || Ok(())).await?;
+    let recovered = core.retry_script("sample", epoch, |_| Ok(())).await?;
     assert_eq!(recovered["state"], "ready");
     assert_eq!(invoke(&core, "sample", json!({})).await?["mode"], "service");
     assert_eq!(status(&core, "other")["state"], "waiting_runtime");
@@ -79,7 +88,7 @@ async fn cli_does_not_schedule_recovery_or_accept_background_retry() -> anyhow::
             .is_err()
     );
     assert!(
-        core.retry_script("sample", core.generation().await, || Ok(()))
+        core.retry_script("sample", core.generation().await, |_| Ok(()))
             .await
             .is_err()
     );
@@ -107,7 +116,7 @@ async fn dropping_the_server_handle_retires_scopes_even_while_the_core_is_owned(
     assert_eq!(core.script_status()["mode"], "stopped");
     assert!(invoke(&core, "sample", json!({})).await.is_err());
     assert!(
-        core.retry_script("sample", core.generation().await, || Ok(()))
+        core.retry_script("sample", core.generation().await, |_| Ok(()))
             .await
             .is_err()
     );

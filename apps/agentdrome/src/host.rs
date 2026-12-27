@@ -1,6 +1,8 @@
 //! Composition root. Only the distribution chooses bundled plugins and
 //! privileged workflows. Neither the kernel nor the UI imports a plugin.
 mod ingest;
+#[cfg(target_os = "linux")]
+pub(crate) mod retry;
 use crate::{
     distribution::{grants, plugins, replace},
     relay::Relay,
@@ -205,6 +207,8 @@ impl App {
                 "catalog" => return crate::cli::catalog::handle(&self.core, req.params).await,
                 #[cfg(target_os = "linux")]
                 "package" => return crate::cli::packages::handle(&self.core, req.params).await,
+                #[cfg(target_os = "linux")]
+                "retry" => return retry::local(&self.core, req.params).await,
                 "resolve" => return self.core.explain_resolution(req.params).await,
                 "inspect" => {
                     let path = req.params["path"].as_str().ok_or_else(invalid)?;

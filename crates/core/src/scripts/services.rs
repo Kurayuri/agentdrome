@@ -74,7 +74,7 @@ impl Core {
         &self,
         id: &str,
         expected_generation: u64,
-        admit: impl Fn() -> Outcome<()> + Send + Sync,
+        admit: impl Fn(uuid::Uuid) -> Outcome<()> + Send + Sync,
     ) -> Outcome<Value> {
         let registry = self.registry.pin().await;
         if self.scripts.mode.load(Ordering::Acquire) != SERVER
@@ -82,7 +82,20 @@ impl Core {
         {
             return Err(stale());
         }
-        reconcile::one(self, &registry, id, Some(&admit)).await
+        let status = reconcile::one(self, &registry, id, Some(&admit)).await?;
+        self.log(
+            &agentdrome_contracts::Invoke::new("plugin.retry", Value::Null),
+            id,
+            "applied",
+            "",
+        )
+        .map_err(|_| {
+            Fault::new(
+                "outcome_unknown",
+                "Inspect worker status before another retry",
+            )
+        })?;
+        Ok(status)
     }
 }
 
