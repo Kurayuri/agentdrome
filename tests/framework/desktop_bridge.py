@@ -303,8 +303,10 @@ with patch("agentdrome_taskbar.time.time", return_value=now + 301):
 reader.close.assert_called_once()
 assert window.start is None and window.report.status == "expired"
 assert window.button.instate(["disabled"])
+root.after(100, lambda: next(c for c in root.winfo_children() if isinstance(c, tk.Toplevel)).cancel())
 window.change()
-assert window.reconnect
+assert window.start is None and not window.closed and window.reconnect is None
+window.close()
 
 for cancel in ("close", "change", "expired", "deadline"):
     root = tk.Tk()
@@ -318,8 +320,17 @@ for cancel in ("close", "change", "expired", "deadline"):
         window.show(summary)
         tick()
         assert window.retrying and window.next_read == 1002
-        if cancel in ("close", "change"):
-            getattr(window, cancel)()
+        if cancel == "change":
+            def renew():
+                dialog = next(c for c in root.winfo_children() if isinstance(c, tk.Toplevel))
+                assert not dialog.code.get()
+                dialog.code.insert(0, "ads1_" + "B" * 43)
+                dialog.ok()
+            root.after(100, renew)
+            window.change()
+            assert window.closed and window.reconnect.shared
+        elif cancel == "close":
+            window.close()
         elif cancel == "expired":
             window.show(Report("expired", 0))
         else:
