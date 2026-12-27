@@ -57,7 +57,10 @@ pub(super) fn verify(descriptor: &Descriptor, user: &UserToken, kind: Kind) -> R
     // SAFETY: both SIDs have been validated and are still live.
     let principal = unsafe { trustee(owner, user.sid()) };
     let owned = match kind {
-        Kind::Ancestor => principal != Trustee::Other,
+        Kind::Ancestor => matches!(
+            principal,
+            Trustee::User | Trustee::System | Trustee::Administrators
+        ),
         Kind::Home => principal == Trustee::User && descriptor.protected(),
         Kind::Directory | Kind::File => {
             matches!(principal, Trustee::User | Trustee::Administrators)
@@ -86,9 +89,18 @@ pub(super) fn verify(descriptor: &Descriptor, user: &UserToken, kind: Kind) -> R
                 | FILE_WRITE_EA
                 | GENERIC_WRITE
                 | GENERIC_ALL;
+            // OWNER RIGHTS (S-1-3-4) names the verified owner of this
+            // object. It is not a valid owner in its own right and cannot
+            // substitute for the user's SID inside the protected node.
             ensure!(
                 entry.flags & INHERIT_ONLY_ACE != 0
-                    || entry.trustee != Trustee::Other
+                    || matches!(
+                        entry.trustee,
+                        Trustee::User
+                            | Trustee::Administrators
+                            | Trustee::System
+                            | Trustee::OwnerRights
+                    )
                     || entry.mask & UNSAFE == 0,
                 "shared Windows node ancestor"
             );

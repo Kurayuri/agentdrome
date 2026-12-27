@@ -56,8 +56,8 @@ Assert-True ((New-AgentdromeArguments 'node dir' 7840 '') -ceq '--home "node dir
         FileSystemRights=[Security.AccessControl.FileSystemRights]::FullControl
         InheritanceFlags=3; PropagationFlags=0
     }
-    $fixture = [pscustomobject]@{ AreAccessRulesProtected=$true }
-    $fixture | Add-Member ScriptMethod GetOwner { return [pscustomobject]@{ Value=$sid } }
+    $fixture = [pscustomobject]@{ AreAccessRulesProtected=$true; OwnerSid=$sid }
+    $fixture | Add-Member ScriptMethod GetOwner { return [pscustomobject]@{ Value=$this.OwnerSid } }
     $fixture | Add-Member ScriptMethod GetAccessRules { return $rule }
     function Get-Acl($LiteralPath, $ErrorAction) { return $fixture }
     Assert-AgentdromePermissions $node $sid Home
@@ -69,6 +69,20 @@ Assert-True ((New-AgentdromeArguments 'node dir' 7840 '') -ceq '--home "node dir
     Assert-Rejected { Assert-AgentdromePermissions $node $sid Private } 'Missing private node user access'
     $rule.IdentityReference.Value = 'S-1-1-0'
     Assert-Rejected { Assert-AgentdromePermissions $node $sid Private } 'Shared node state'
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Release } 'changed by another user'
+    $node.PSIsContainer = $true
+    $rule.InheritanceFlags = 3
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Ancestor } 'changed by another user'
+    $rule.IdentityReference.Value = 'S-1-3-4'
+    Assert-AgentdromePermissions $node $sid Ancestor
+    Assert-AgentdromePermissions $node $sid Release
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Private } 'Shared node state'
+    Assert-Rejected { Assert-AgentdromePermissions $node $sid Home } 'Shared node state'
+    foreach ($other in 'S-1-1-0','S-1-3-4') {
+        $fixture.OwnerSid = $other
+        Assert-Rejected { Assert-AgentdromePermissions $node $sid Ancestor } 'Untrusted directory'
+        Assert-Rejected { Assert-AgentdromePermissions $node $sid Release } 'Untrusted directory'
+    }
     Write-Output 'PASS only private full-control grants on node directories and files'
 }
 

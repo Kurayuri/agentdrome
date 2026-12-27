@@ -2,6 +2,8 @@
 
 Windows x64 的原生节点包包含 `agentdrome.exe`、配套插件、`web` 和 `scripts/windows-service.ps1`。独立诊断 ZIP 不包含服务或插件。以下命令在普通用户的 Windows PowerShell 5.1 或 PowerShell 7 里执行，需要系统的 ScheduledTasks 模块。无需 WSL。组织策略不允许注册用户任务时，可以继续前台运行。
 
+上级目录和发行文件的属主必须是当前用户、SYSTEM 或本机管理员组。通过属主核对后，工具会识别 [Windows 的 OWNER RIGHTS](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers)（S-1-3-4）授权给该对象的属主。例如 [Python 3.13](https://github.com/python/cpython/blob/3.13/Modules/posixmodule.c#L5288-L5297) 在 Windows 以 0700 模式创建目录时会使用这条规则。节点自身仍要求显式的用户 SID，不能用 OWNER RIGHTS 代替。
+
 ## 验证并初始化
 
 1. 从可信渠道独立取得发行档摘要及包内 `SHA256SUMS` 文件自身的 SHA-256。核对发行档后，在当前用户独有的目录中解压，保留各版本独立的目录。包尚未签名，遵循系统脚本执行策略。先核验脚本再执行。

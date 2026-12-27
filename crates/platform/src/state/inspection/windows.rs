@@ -57,7 +57,9 @@ fn classify(
         Some(match entry.trustee {
             Trustee::User => Grant::Owner,
             Trustee::System => Grant::System,
-            Trustee::Administrators | Trustee::Other => Grant::Other,
+            // Inspection describes a potential private root, where only
+            // the actual user SID and SYSTEM are allowed.
+            Trustee::Administrators | Trustee::OwnerRights | Trustee::Other => Grant::Other,
         })
     });
     Some(dacl::classify(entries))
