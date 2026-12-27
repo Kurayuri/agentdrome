@@ -71,6 +71,14 @@ jobs:
         run: >-
           cargo test --locked --offline --target ${{ matrix.target }}
           --lib -p agentdrome-platform -p agentdrome-accounts -p agentdrome-agent-adapter
+      - name: Check macOS Keychain access on a disposable test keychain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo test --locked --offline --color never --target ${{ matrix.target }} \
+            -p agentdrome-accounts --lib isolated_keychain_roundtrip -- \
+            --ignored --test-threads=1 | tee "$RUNNER_TEMP/agentdrome-keychain.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/agentdrome-keychain.log"
       - name: Exercise the native CLI and plugin binaries with temporary data
         run: >-
           python -B scripts/check-platforms smoke
