@@ -12,7 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyProjects } from './projects-browser.mjs'
-import { verifyNavigation } from './navigation-browser.mjs'
+import { verifyNavigation, verifyNodeLayouts } from './navigation-browser.mjs'
 import { verifyCollectorBinding, verifyExtraUsage, verifySingleUsage } from './extra-usage-browser.mjs'
 import { verifyLocal } from './local-browser.mjs'
 import { verifyNodeLedger, verifyProxy } from './proxy-browser.mjs'
@@ -274,6 +274,8 @@ async function verify() {
   await nav('概览')
   checkpoint('Reorganize navigation, reload browser preferences and open independent plugin pages')
   await verifyNavigation({ page, nav, capture, modal, button })
+  checkpoint('Keep local and remote navigation preferences separate across switches and reloads')
+  await verifyNodeLayouts({ page, button, modal, capture, local: hub.name, remote: node.name })
   await fleetPeer.getByText('实时', { exact: true }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await verifyMobileTables()

@@ -41,6 +41,38 @@ fn quota() -> Value {
 }
 
 #[test]
+fn concurrent_usage_and_quota_writers_open_a_new_or_existing_ledger() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    // The scheduler starts independent lanes. Each plugin process opens its own
+    // connection, including on the first poll of a newly initialized node.
+    for outcome in ["inserted", "duplicates"] {
+        let ready = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for i in 0..6 {
+                let ready = &ready;
+                scope.spawn(move || {
+                    let mut ctx = Context::for_test(path);
+                    let batch = if i % 2 == 0 {
+                        json!({"records":[sample(&format!("usage-{i}"), 20+i)]})
+                    } else {
+                        let mut row = quota();
+                        row["id"] = json!(format!("quota-{i}"));
+                        json!({"observations":[row]})
+                    };
+                    ready.wait();
+                    assert_eq!(write(&mut ctx, "ingest", batch).unwrap()[outcome], 1);
+                });
+            }
+        });
+        let mut ctx = Context::for_test(path);
+        assert_eq!(read(&mut ctx, "summary", json!({}))["requests"], 3);
+        let result = read(&mut ctx, "quota", json!({}));
+        assert_eq!(result["observations"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
 fn retries_untrusted_node_rejected_batch_and_revisions() {
     let dir = tempdir().unwrap();
     let mut ctx = Context::for_test(dir.path());
