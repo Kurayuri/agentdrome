@@ -53,7 +53,9 @@ export function discoveries(host) {
 }
 
 export function registry(host) {
-  const db = new DatabaseSync(join(host.state, 'host.sqlite3'), { readOnly: true })
+  // The host can still hold the WAL lock while post-confirmation reads run.
+  // Wait on this read-only connection, never resubmit a management command.
+  const db = new DatabaseSync(join(host.state, 'host.sqlite3'), { readOnly: true, timeout: 3000 })
   try {
     const kv = db.prepare('SELECT v FROM kv WHERE k = ?')
     const events = db.prepare('SELECT entry FROM audit').all()

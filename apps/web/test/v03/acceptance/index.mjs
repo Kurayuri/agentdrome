@@ -5,7 +5,7 @@ import { chromium } from 'playwright'
 import { button } from '../identity-fixture.mjs'
 import { closeManagement, management, switchTarget } from '../pairing-fixture.mjs'
 import { consoleHost } from '../services-fixture.mjs'
-import { location, order, report } from './evidence.mjs'
+import { location, networkWatch, order, report } from './evidence.mjs'
 import { enroll } from './trust.mjs'
 
 const machines = {
@@ -23,6 +23,7 @@ if (['handoff', 'filters', 'sessions'].some(name => selected.has(name))) selecte
 if (selected.has('analysis')) selected.add('refresh')
 const selection = requested && ['trust', ...order].filter(name => selected.has(name))
 const log = report(selection)
+let recentNetwork
 
 async function deploy(ctx, steps) {
   const options = {}
@@ -53,6 +54,7 @@ async function deploy(ctx, steps) {
 
 async function run() {
   const pending = []
+  const network = networkWatch()
   const ctx = {
     cleanup(fn) { pending.unshift(fn) },
     evidence(id, expected, observed, machine = ctx.target) { log.evidence(id, expected, observed, machine) },
@@ -85,6 +87,10 @@ async function run() {
     })
     await deploy(ctx, steps)
     ctx.page = ctx.hub.page
+    ctx.page.on('requestfailed', request => {
+      if (request.resourceType() === 'fetch' && !request.serviceWorker() && request.frame() === ctx.page.mainFrame())
+        network.observe(request.failure()?.errorText)
+    })
     ctx.host = ctx.target.host
     for (const step of steps) await step.prepare?.(ctx)
     log.start('trust')
@@ -98,6 +104,8 @@ async function run() {
       for (const key of Object.keys(machines)) assert.equal(ctx[key].mock.errors.length, 0, 'Unexpected manager call')
     }
   } finally {
+    // Teardown intentionally disconnects all hosts. Exclude those failures.
+    recentNetwork = network.recent()
     for (const fn of pending) {
       try { await fn() } catch { errors.push('Fixture cleanup failed') }
     }
@@ -109,7 +117,8 @@ try {
   await run()
   log.finish()
 } catch (failure) {
-  log.finish(failure)
-  console.error(failure.name, location(failure), String(failure.message).split('\n')[0].slice(0, 100))
+  const blocked = log.finish(failure, recentNetwork)
+  console.error(failure.name, location(failure),
+    blocked ? 'locator.click timeout · ' + blocked : String(failure.message).split('\n')[0].slice(0, 100))
   process.exitCode = 1
 }

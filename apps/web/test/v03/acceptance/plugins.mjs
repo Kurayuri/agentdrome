@@ -178,12 +178,20 @@ export async function remove(ctx, item) {
   const id = item.manifest.id
   await switchPane(page, '已登记插件')
   await mutate(page, item, '停用插件')
+  // A closed review can also mean a failed or uncertain command. Check the
+  // target and its refreshed card before attributing a failure to the next click.
+  const disabled = registry(host)
+  assert(disabled.disabled.includes(id), 'Plugin did not stop on the target')
+  assert(disabled.bindings.some(binding => binding.plugin === id), 'Stopping removed a binding')
+  await button(card(page, item), '启用插件').waitFor()
   assert(await button(card(page, item), '卸载插件').isDisabled())
   await switchPane(page, '能力绑定')
   const row = management(page).locator('.pm-item').filter({ hasText: item.manifest.capabilities[0].id + ' → ' + id })
   await button(row, '解除绑定').click()
   await review(page, { expected: [id] })
+  assert(!registry(host).bindings.some(binding => binding.plugin === id), 'Target still has the plugin binding')
   await switchPane(page, '已登记插件')
+  await card(page, item).getByText('绑定 无', { exact: true }).waitFor()
   await mutate(page, item, '卸载插件')
   assert(!registry(host).installed[id])
   assert(!registry(host).bindings.some(binding => binding.plugin === id))

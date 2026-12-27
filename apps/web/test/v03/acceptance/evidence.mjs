@@ -70,6 +70,44 @@ export function location(error) {
   return frames.filter(frame => !frame.includes('evidence.mjs')).slice(0, 4)
 }
 
+// Playwright embeds locators, DOM fragments and sometimes input values in
+// its action log. Report only a fixed category for the last rejected attempt.
+export function clickWait(error) {
+  const cause = error?.name === 'TimeoutError' ? error : error?.cause
+  if (cause?.name !== 'TimeoutError' || !/^locator\.click: Timeout /.test(cause.message)) return
+  const log = cause.message.split('\n')
+  for (const line of log.reverse()) {
+    if (line.includes('intercepts pointer events')) return 'covered'
+    if (line.includes('element was detached')) return 'detached'
+    if (line.includes('element is not enabled')) return 'disabled'
+    if (line.includes('element is not visible')) return 'hidden'
+    if (line.includes('element is not stable')) return 'unstable'
+    if (line.includes('element is outside of the viewport')) return 'offscreen'
+    if (line.includes('waiting for scheduled navigations')) return 'navigation'
+  }
+  return cause.message.includes('waiting for ') && !cause.message.includes('locator resolved to ')
+    ? 'no-match' : 'unknown'
+}
+
+// A failed snapshot or read can remove a control before its next click.
+// Keep one category for the 15s action timeout plus a small lead-in. This
+// is context only: an unrelated request may have failed at the same time.
+export function networkWatch(now = () => performance.now()) {
+  let last
+  return {
+    observe(code) {
+      if (!code || code === 'net::ERR_ABORTED') return
+      const kind = code === 'net::ERR_NETWORK_CHANGED' ? 'network_changed'
+        : code === 'net::ERR_CONNECTION_RESET' ? 'reset'
+        : code === 'net::ERR_INTERNET_DISCONNECTED' ? 'disconnected' : 'other'
+      last = { kind, at: now() }
+    },
+    recent() {
+      return last && now() - last.at <= 20_000 ? last.kind : undefined
+    },
+  }
+}
+
 export function safe(text) {
   assert(typeof text === 'string' && text.trim().length > 0 && text.length < 1024)
   assert(!/(?:mock-key-|private-fixture|private-instance|TEST-1234|ad_admin_|admin\.[a-z0-9]{12,}|adp-[a-z0-9]{12,}|\/tmp\/|\/home\/|Bearer )/i.test(text), 'Unsafe evidence')
@@ -117,15 +155,19 @@ export function report(selection) {
       console.log('  ' + id + ' · ' + machine.name + ' · ' + observed)
       save()
     },
-    finish(error) {
+    finish(error, recentNetwork) {
       log.ended = new Date().toISOString()
-      if (error) log.failure = { step: log.steps.at(-1), type: error.name, source: location(error) }
+      const blocked = clickWait(error)
+      if (error) log.failure = {
+        step: log.steps.at(-1), type: error.name, source: location(error), clickWait: blocked, recentNetwork,
+      }
       if (!error && !selection && log.rows.some(row => !row.checks.length)) {
         save('incomplete')
         throw new Error('Missing W01 evidence for ' + log.missing.join(', '))
       }
       save(error ? 'failed' : selection ? 'partial' : 'complete')
       console.log('W16 · ' + log.result + ' · ' + (rows.size - log.missing.length) + '/56 · ' + log.path)
+      return blocked
     },
   }
 }

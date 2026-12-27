@@ -52,7 +52,9 @@ node apps/web/test/v03/acceptance/index.mjs --only=updates,services,disconnect
 
 ## 证据与边界
 
-每步将当前结果写到 `target/v03-w16/acceptance.json`。分段使用步骤名拼成的独立文件名。每行包含矩阵原始行号和一个或多个检查点，列明目标、预期、实测、脚本文件及行列。失败只记录步骤、异常类型和代码位置。检查运行结果时同时核对 `result`、`missing`、修订、主程序和 Web 入口摘要。完整运行时请避免同时启动第二个全量任务。
+每步将当前结果写到 `target/v03-w16/acceptance.json`。分段使用步骤名拼成的独立文件名。每行包含矩阵原始行号和一个或多个检查点，列明目标、预期、实测、脚本文件及行列。检查运行结果时同时核对 `result`、`missing`、修订、主程序和 Web 入口摘要。完整运行时请避免同时启动第二个全量任务。
+
+失败记录步骤、异常类型和代码位置。点击超时还会在 `failure.clickWait` 中标记最后观察到的等待原因，如 `no-match` 表示未匹配，`disabled` 表示按钮禁用，`covered` 表示其他元素遮挡。无法判断时记为 `unknown`。若中心主页面在失败前 20 秒内发生未被主动取消的 fetch 网络错误，`failure.recentNetwork` 记录最近一次的分类（`network_changed`、`reset`、`disconnected` 或 `other`）。这一线索只能说明时间相近。报告不保存地址、参数、页面内容和选择器。
 
 完整通过后，在保留 Git 历史的工作区运行 `node apps/web/test/v03/acceptance/publish.mjs`，写入 `docs/v0.3/acceptance.json`。检查模式 `--check` 不写文件。发布脚本会核对矩阵原始顺序、完整步骤、实际声明的每个检查点和源码位置，并用 `git show` 比较测试时、当前工作区及指定提交中的矩阵和检查脚本摘要。遇到运行中、缺行、漏测、失败、分段或未指定修订的结果会拒绝写入。核对脚本摘要不能代替在同一提交上重新构建主程序和 Web。
 
