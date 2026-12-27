@@ -1,5 +1,6 @@
 """Both native node formats round trip without a cross compiler or installed host."""
 from hashlib import sha256
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -79,29 +80,48 @@ class NodeArchive(unittest.TestCase):
                     self.assertNotEqual(binary.parent, folder)
                     self.assertEqual((binary.parent / "web/assets/test.js").read_bytes(), b"/* example */")
                     self.assertIn("README.zh-CN.md", files)
-                    self.check_desktop(binary, windows)
+                    self.check_guide(binary, windows)
                     if windows:
                         self.assertIn("agentdrome-usage.exe", files)
                         self.assertIn("scripts/windows/tasks.ps1", files)
                     else:
                         self.assertIn("agentdrome-usage", files)
                         self.assertIn("scripts/macos-service", files)
+                        if sys.platform != "win32":
+                            for directory in (binary.parent, binary.parent / "web" / "assets"):
+                                self.assertEqual(directory.stat().st_mode & 0o077, 0)
 
-                publish(folder, executable, self.output, verify)
+                previous = os.umask(0o002) if os.name == "posix" else None
+                try:
+                    publish(folder, executable, self.output, verify)
+                    if previous is not None:
+                        self.assertEqual(os.umask(previous), 0o002)
+                finally:
+                    if previous is not None:
+                        os.umask(previous)
                 for source, suffix, name in ((archive, ".sha256", archive.name),
                                               (manifest, ".manifest.sha256", folder.name + "/SHA256SUMS")):
                     checksum = self.output / (archive.name + suffix)
                     self.assertEqual(checksum.read_text(), f"{sha256(source.read_bytes()).hexdigest()}  {name}\n")
 
-    def check_desktop(self, binary, windows):
+    def check_guide(self, binary, windows):
         readme = (binary.parent / "README.zh-CN.md").read_text(encoding="utf-8")
         if windows:
             launcher = r"py -3 -I .\apps\desktop\agentdrome-desktop"
             home = r'"$env:LOCALAPPDATA\Agentdrome-Lab"'
+            preview = rf".\scripts\windows-service.ps1 -Action Install -DataDirectory {home}"
         else:
             launcher = "python3 -I ./apps/desktop/agentdrome-desktop"
             home = '"$HOME/Library/Application Support/Agentdrome-Lab"'
+            preview = f"./scripts/macos-service install --home {home}"
         self.assertIn(f"{binary.name} --home {home} serve", readme)
+        self.assertIn(preview, readme)
+        self.assertNotIn("-apply", readme.lower())
+        for app in ("CODEX", "AGY"):
+            for key in ("BIN", "HOME", "QUOTA"):
+                self.assertIn(f"AGENTDROME_{app}_{key}", readme)
+        for capability in ("account.verify", "quota.collect"):
+            self.assertIn(f"{binary.name} --home {home} invoke {capability} --app codex", readme)
         for action in ("--once", "--tray", "--share 8765 --minutes 60"):
             self.assertIn(f"{launcher} --home {home} {action}", readme)
         helper = binary.parent / "apps/desktop/agentdrome-desktop"
