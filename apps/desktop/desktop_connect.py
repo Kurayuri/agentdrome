@@ -16,11 +16,12 @@ from desktop_wire import Probe, encode
 class Source:
     """Start a bounded single-use reader. Never put a grant in argv or the environment."""
 
-    def __init__(self, label, args, code=None, *, native=None):
+    def __init__(self, label, args, code=None, *, native=None, server=None):
         self.label = label
         self.args = args
         self._code = code
         self.native = native if code is None else None
+        self.server = server if code is not None else None
 
     @property
     def shared(self):
@@ -61,7 +62,7 @@ def local_source(binary, home):
 def remote_source(server, code):
     address(server)
     require(valid_code(code))
-    return Source("共享摘要", reader_args() + ("--server", server, "--code-stdin"), code)
+    return Source("共享摘要", reader_args() + ("--server", server, "--code-stdin"), code, server=server)
 
 
 def settings(argv=None, *, sharing_options=None):
@@ -132,7 +133,31 @@ def once(parser, args):
     return 0 if report.connected else 1
 
 
-def choose(root, server=None):
+class ConnectionPicker:
+    """Keep only non-secret form defaults in memory across successful switches."""
+    def __init__(self, server=None):
+        self.server = server
+        self.native = None
+        self.local_first = self.open = False
+
+    def remember(self, source):
+        self.local_first = source.native is not None
+        if self.local_first:
+            self.native = source.native
+        if source.shared:
+            self.server = source.server
+
+    def pick(self, root, on_quit=None):
+        if self.open:
+            return None
+        self.open = True
+        try:
+            return choose(root, self.server, native=self.native, local_first=self.local_first, on_quit=on_quit)
+        finally:
+            self.open = False
+
+
+def choose(root, server=None, *, native=None, local_first=False, on_quit=None):
     """The address and grant are entered together. Neither is persisted."""
     import tkinter as tk
     from tkinter import ttk, filedialog, simpledialog
@@ -159,10 +184,10 @@ def choose(root, server=None):
                     self.code = self.field(frame, 2, "临时摘要码", "", show="●")
                     hint = "请确认地址可信，仅使用 ads1_ 开头的摘要码。\n关闭小窗后不会保存地址和摘要码。"
                 else:
-                    local = default_binary()
+                    local, home = native or (default_binary(), None)
                     self.binary = self.field(frame, 0, "可信的 agentdrome 可执行文件",
-                                             str(local) if local.is_file() else "")
-                    self.home = self.field(frame, 2, "宿主数据目录（留空使用默认目录）", "")
+                                             str(local) if native or local.is_file() else "")
+                    self.home = self.field(frame, 2, "宿主数据目录（留空使用默认目录）", str(home or ""))
                     for row, field, browse in ((1, self.binary, filedialog.askopenfilename),
                                                (3, self.home, filedialog.askdirectory)):
                         ttk.Button(frame, text="选择", width=6,
@@ -171,6 +196,9 @@ def choose(root, server=None):
                 ttk.Label(frame, text=hint, wraplength="275p", style="Key.Card.TLabel").grid(
                     row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
             self.error = ttk.Label(panel, style="Note.TLabel")
+            if local_first:
+                tabs.select(1)
+                return self.binary
             return self.code if server else self.url
 
         @staticmethod
@@ -193,6 +221,7 @@ def choose(root, server=None):
             ttk.Button(panel, text="取消", command=self.cancel).pack(side="right", padx=8)
             self.bind("<Return>", self.ok)
             self.bind("<Escape>", self.cancel)
+            self.bind("<Control-q>", lambda _: on_quit() if on_quit else self.cancel())
 
         def validate(self):
             remote = self.tabs.index("current") == 0
