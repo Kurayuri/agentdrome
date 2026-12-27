@@ -1,0 +1,106 @@
+//! Only the local operator may enumerate providers, including disabled or
+//! private ones. This read-only view is separate from the v1 request schema.
+use super::{Owner, Registry, eligible};
+use crate::{Core, internal_error, registry::bad};
+use agentdrome_contracts::{Invoke, Outcome, valid_id};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    capability: String,
+    app: String,
+    instance: String,
+    version: u16,
+}
+
+impl Core {
+    pub async fn explain_resolution(&self, params: Value) -> Outcome<Value> {
+        let query: Query =
+            serde_json::from_value(params).map_err(|_| bad("Invalid resolution query"))?;
+        let mut req = Invoke::new(query.capability, Value::Null).app(query.app);
+        if !query.instance.is_empty() {
+            req.instance = query.instance;
+        }
+        if !valid_id(&req.capability)
+            || !valid_id(&req.instance)
+            || (!req.app.is_empty() && !valid_id(&req.app))
+        {
+            return Err(bad("Invalid capability, application or instance"));
+        }
+        // A caller's node, an authenticated peer and the hub destination
+        // can all differ. Only this host owns the registry being examined.
+        let node = self.node.id.clone();
+        let snapshot = self.registry.read().await.clone();
+        tokio::task::spawn_blocking(move || snapshot.explain(&node, &req, query.version))
+            .await
+            .map_err(internal_error)
+    }
+}
+
+impl Registry {
+    fn explain(&self, node: &str, req: &Invoke, version: u16) -> Value {
+        let group = self.group(&req.capability);
+        let owner = self.effective_in(&self.config, req, group).ok().flatten();
+        let route = self.resolve(req, version);
+        let chosen = route.as_ref().ok().map(|s| s.provider.id());
+        let ambiguous = route.as_ref().is_err_and(|e| e.code == "ambiguous");
+        // Verify a selected file without running it. Failure leaves the
+        // binding and all other candidates in place, exactly as for invoke.
+        let result = route.and_then(|s| {
+            self.verify_executable(s.provider)?;
+            Ok(s.provider.id())
+        });
+        let (via, binding) = match owner {
+            Some(Owner::Binding(row)) => (Some("binding"), Some(row)),
+            Some(Owner::Target(_)) => (Some("target_owner"), None),
+            None if chosen.is_some() => (Some("unique"), None),
+            None => (None, None),
+        };
+        let fixed = owner.map(Owner::id);
+        let mut candidates = BTreeMap::new();
+        let mut omitted = 0;
+        for p in self.plugins.values() {
+            let cap = p.info.manifest.find(&req.capability);
+            let pinned = Some(p.id()) == fixed || Some(p.id()) == chosen;
+            if cap.is_none() && !pinned {
+                continue;
+            }
+            if candidates.len() >= 128 && !pinned {
+                omitted += 1;
+                continue;
+            }
+            let reason = match eligible(p, req, version, group) {
+                Err(reason) => reason,
+                Ok(_) if chosen == Some(p.id()) && result.is_err() => "unavailable",
+                Ok(_) if chosen == Some(p.id()) => "selected",
+                Ok(_) if fixed.is_some_and(|id| id != p.id()) => "bound_elsewhere",
+                Ok(_) if ambiguous => "eligible",
+                Ok(_) => "policy_blocked",
+            };
+            candidates.insert(
+                p.id(),
+                json!({
+                    "plugin":p.id(), "version":cap.map(|c| c.version), "reason":reason,
+                }),
+            );
+        }
+        if let Some(id) = fixed
+            && !self.plugins.contains_key(id)
+        {
+            candidates.insert(
+                id,
+                json!({"plugin":id,"version":null,"reason":"missing_plugin"}),
+            );
+        }
+        json!({
+            "node":node, "generation":self.generation, "app":req.app,
+            "instance":req.instance, "capability":req.capability, "version":version,
+            "binding":binding, "via":via, "owner":fixed,
+            "selected":result.as_ref().ok(), "error":result.as_ref().err(),
+            "candidates":candidates.into_values().collect::<Vec<_>>(), "omitted":omitted
+        })
+    }
+}

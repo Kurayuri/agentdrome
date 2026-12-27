@@ -259,6 +259,17 @@ enum PluginCommand {
     },
     /// Diagnose local implementations, conflicts, dependencies and pinned files
     Doctor,
+    /// Explain the local route, including binding, candidates and any failure
+    Resolve {
+        capability: String,
+        #[arg(long, default_value = "")]
+        app: String,
+        #[arg(long, default_value = "default")]
+        instance: String,
+        /// Requested capability contract version
+        #[arg(long, default_value_t = 1)]
+        version: u16,
+    },
     /// Run a trusted program's manifest probe without registering it
     Inspect {
         path: PathBuf,
@@ -509,7 +520,8 @@ impl Cli {
             cmd => {
                 let startup = match &cmd {
                     Command::Plugin {
-                        command: PluginCommand::List | PluginCommand::Doctor,
+                        command:
+                            PluginCommand::List | PluginCommand::Doctor | PluginCommand::Resolve { .. },
                     }
                     | Command::Capabilities
                     | Command::Nodes
@@ -566,6 +578,11 @@ impl Cli {
                             client.rpc("snapshot", json!({"node":node})).await?["plugins"].take()
                         }
                         PluginCommand::Doctor => client.rpc("doctor", json!({})).await?,
+                        PluginCommand::Resolve { capability, app, instance, version } => {
+                            client.rpc("resolve", json!({
+                                "capability":capability, "app":app, "instance":instance, "version":version
+                            })).await?
+                        }
                         PluginCommand::Inspect { path, trust } => {
                             ensure!(trust, "pass --trust only for an executable you trust");
                             client
@@ -689,6 +706,7 @@ mod tests {
             ("serve", false),
             ("plugin enable demo --apply", false),
             ("plugin list", true),
+            ("plugin resolve demo.read", false),
             ("invoke demo.read", true),
             ("status", true),
             ("fleet", false),

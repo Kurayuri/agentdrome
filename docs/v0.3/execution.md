@@ -15,6 +15,26 @@ python3 -B tests/framework/v03/source.py --bin target/debug/agentdrome -v
 
 直接用 `cargo build --workspace` 会覆盖配套宿主。缺少编译期清单的程序仍可运行不打开注册表的诊断，不能启动常规服务。遇到 `Missing built-in program inventory` 时，用上述命令重建整套程序。受管升级不允许用环境变量覆盖默认目录。其它启动方式下，`AGENTDROME_PLUGIN_DIR` 只能选择含相同程序的目录。
 
+## 查询目标机的服务选择
+
+在要检查的机器上执行下列命令。查询使用本机服务当前登记的清单和绑定。若服务未运行，只读清单，不启动待检查的程序。输出中的 `node` 是实际执行机器，`generation` 是当前注册表快照的代际。命令不接受 `--node`。
+
+```sh
+agentdrome --json plugin resolve instance.list --app codex --instance default
+agentdrome --json plugin resolve instance.list --app codex --version 2
+```
+
+`--version` 指能力契约版本，默认 1。第二条演示版本不兼容。v1 调用始终请求契约 1，程序自身的发布版本不参与排序。查询成功只说明拿到了报告。检查 `selected`、`error` 和 `candidates[].reason` 后再决定如何处理。
+
+- `via=binding` 表示命中显式绑定。依次优先匹配应用及实例、仅应用、仅实例、全局。整组共享同一实现，同级存在冲突时须重新绑定。旧记录可能只有同组另一能力的绑定。
+- `via=target_owner` 表示目标受保护且没有适用的显式绑定，沿用该应用的原始所有者。已指定的实现缺失、停用、文件变化、版本或目标不符时，都不会改选其他插件。
+- `via=unique` 表示未指定所有者，只有一个可选实现。多个候选均为 `eligible` 时，按应用或实例缩小范围或明确绑定。候选按插件 ID 排列，`omitted` 记录超出展示上限的数量。
+- 此命令只解释路由。命中不会授予私有能力的访问权限，也不会绕过调用阶段或确认。
+
+```sh
+python3 -B tests/framework/v03/scope.py --bin target/debug/agentdrome -v
+```
+
 ## 如何解释来源与故障
 
 - `plugin list` 中的 `source` 表示本机发行登记或用户安装，`execution` 表示执行方式。旧节点可能省略这两个字段。`builtin` 保留给旧版显示，失败的默认槽位也保留这个标志，不能用它判断是否可以调用。

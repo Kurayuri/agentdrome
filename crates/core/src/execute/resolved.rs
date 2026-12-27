@@ -26,12 +26,14 @@ impl Executor<'_> {
             }
             let mut req = Invoke::new(name, Value::Null).app(&call.app);
             req.instance.clone_from(&call.instance);
-            if let Ok(provider) = self.registry.select(&req)
-                && self.grants.can_automate(provider.id(), name)
-                && let Ok(dep) = provider.capability(name)
-                && ((dep.visibility == Visibility::Public && dep.effect == Effect::Read)
+            if let Ok(service) = self.registry.resolve(&req, 1)
+                && self.grants.can_automate(service.provider.id(), name)
+                && ((service.capability.visibility == Visibility::Public
+                    && service.capability.effect == Effect::Read)
                     || plugin.info.grants.contains(name))
             {
+                let provider = service.provider;
+                let dep = service.capability;
                 resolved[name] = json!({"id":provider.id(),"version":provider.info.manifest.version,
                         "cursor_version":dep.output_schema["x-cursor-version"].as_u64()});
                 // Trusted controllers need the effective dependency
@@ -52,7 +54,7 @@ impl Executor<'_> {
                 if let Some(hash) = self.registry.installed_digest(provider.id()) {
                     resolved[name]["digest"] = json!(hash);
                 }
-                if self.registry.has_binding(&req) {
+                if service.bound() {
                     resolved[name]["bound"] = json!(true);
                 }
                 let width = self.grants.parallelism(plugin.id(), name);
