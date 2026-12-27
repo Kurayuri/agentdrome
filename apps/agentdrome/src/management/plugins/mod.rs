@@ -1,5 +1,6 @@
 //! ProcessV1 installation, lifecycle, suites, grants and routing are independent
 //! management operations. An installation never carries a grant or a binding.
+mod binding;
 mod diagnostics;
 #[cfg(target_os = "linux")]
 mod packages;
@@ -13,7 +14,7 @@ pub(super) use uploads::Upload;
 pub use uploads::{Uploads, upload_chunk};
 
 use super::{contract::*, denied, invalid, storage};
-use agentdrome_contracts::{Binding, BindingScope, Effect, Invoke, Outcome, valid_id};
+use agentdrome_contracts::{Effect, Invoke, Outcome, valid_id};
 use agentdrome_core::WebChange;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -163,6 +164,12 @@ static ACTIONS: &[Action] = &[
         "plugins.bind",
     )
     .application(),
+    #[cfg(target_os = "linux")]
+    privileged(
+        "plugins.bind_default",
+        "绑定所有应用的默认实例",
+        "plugins.global",
+    ),
     privileged("plugins.global_bind", "变更全局绑定", "plugins.global"),
     privileged("plugins.global_unbind", "解除全局绑定", "plugins.global"),
     privileged(
@@ -265,40 +272,12 @@ fn change(ctx: &Context<'_>, input: Value) -> Outcome<WebChange> {
             }
         }
         "plugins.bind"
+        | "plugins.bind_default"
         | "plugins.unbind"
         | "plugins.bind_application"
         | "plugins.unbind_application"
         | "plugins.global_bind"
-        | "plugins.global_unbind" => {
-            let mut target: Binding = decode(input)?;
-            let scope = if ctx.action.app_scoped {
-                BindingScope::Application
-            } else if ctx.action.scoped {
-                BindingScope::Target
-            } else {
-                BindingScope::Global
-            };
-            if scope != BindingScope::Global && target.instance.is_empty() {
-                target.instance = default_instance();
-            }
-            let matches = if ctx.action.id == "plugins.global_unbind" {
-                // Only a global delegate may remove a historical wildcard.
-                target.app.is_empty() || target.instance.is_empty()
-            } else {
-                target.app == ctx.scope.app && target.instance == ctx.scope.instance
-            };
-            if !matches || !valid_id(&target.capability) || !valid_id(&target.plugin) {
-                return Err(denied());
-            }
-            WebChange::Binding {
-                target,
-                scope,
-                remove: matches!(
-                    ctx.action.id,
-                    "plugins.unbind" | "plugins.unbind_application" | "plugins.global_unbind"
-                ),
-            }
-        }
+        | "plugins.global_unbind" => binding::change(ctx.action, ctx.scope, input)?,
         _ => return Err(invalid()),
     })
 }
@@ -502,6 +481,9 @@ impl Module for Plugins {
                 "启用会允许后续操作执行该程序，无显式绑定的能力可能改为由它提供。不会新增授权。"
             }
             "plugins.disable" => "依赖此实现的目标可能暂停工作。绑定、数据和已有授权保留。",
+            "plugins.bind_default" => {
+                "影响所有应用的默认实例。具体应用的绑定仍优先，不迁移数据或授予权限。"
+            }
             "plugins.bind_application" | "plugins.unbind_application" => {
                 "影响所选应用的全部实例。成组能力一并调整，不迁移数据或授予权限。处理器变化后须重新核准正文访问。"
             }

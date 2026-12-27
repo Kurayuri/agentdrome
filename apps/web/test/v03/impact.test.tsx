@@ -90,3 +90,26 @@ it('applies an entire application only to application actions and leaves unrelat
   const details = { impact: 'existing account summary' }
   expect(extractImpact('accounts.remove', details, node.id, scope)).toEqual({ details })
 })
+
+it('checks the fixed default binding and retains the impact on consumers across applications', async () => {
+  const binding = { app: '', instance: 'default', plugin: 'usage-brief-ts', capability: 'brief.show' }
+  const impact = { ...report, summary: { ...summary, pause: 2 },
+    changes: [{ ...row, instance: 'default' }, { ...row, app: 'agy', instance: 'default' }] }
+  const warning = '影响所有应用的默认实例。具体应用的绑定仍优先。'
+  const review = { binding, bindings: [binding], warning, impact }
+  const request = modal('plugins.bind_default', review)
+  await screen.findByRole('region', { name: '能力影响预览' })
+  expect(screen.getAllByRole('article')).toHaveLength(2)
+  expect(screen.getByText(warning)).toBeTruthy()
+  expect(confirm().disabled).toBe(false)
+  expect(request).not.toHaveBeenCalled()
+  cleanup()
+  modal('plugins.bind_default', { binding, bindings: [binding], warning })
+  await screen.findByText(/影响报告与目标或操作范围不符/)
+  expect(confirm().disabled).toBe(true)
+  for (const bad of [
+    { warning: '' }, { bindings: [] }, { bindings: [binding, binding] },
+    { bindings: [{ ...binding, app: 'codex' }] }, { bindings: [{ ...binding, instance: '' }] },
+    { binding: { ...binding, plugin: 'other' } }, { impact: { ...impact, node: 'other' } },
+  ]) expect(extractImpact('plugins.bind_default', { ...review, ...bad }, node.id, scope).invalid).toBe(true)
+})

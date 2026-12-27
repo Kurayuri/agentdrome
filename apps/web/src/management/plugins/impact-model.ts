@@ -78,10 +78,20 @@ export function validImpact(v: unknown, node: string, scope?: Scope): v is Impac
 const direct = new Set([
   'plugins.enable', 'plugins.disable', 'plugins.authorize', 'plugins.suite', 'plugins.uninstall', 'plugins.rollback',
   'plugins.bind', 'plugins.unbind', 'plugins.bind_application', 'plugins.unbind_application',
-  'plugins.global_bind', 'plugins.global_unbind',
+  'plugins.global_bind', 'plugins.global_unbind', 'plugins.bind_default',
   'plugins.package_install', 'plugins.package_upgrade', 'plugins.package_rollback', 'plugins.package_uninstall',
   'handoff.accounts', 'handoff.providers', 'handoff.pricing', 'handoff.telemetry', 'handoff.sync', 'handoff.managed',
 ])
+
+function defaultReview(review: Fields) {
+  if (typeof review.warning !== 'string' || !review.warning.trim() ||
+      !Array.isArray(review.bindings) || review.bindings.length !== 1) return false
+  const [row] = review.bindings
+  if (!record(row) || row.app !== '' || row.instance !== 'default' || !id(row.capability) || !id(row.plugin)) return false
+  const { binding } = review
+  return binding === undefined || (record(binding) && binding.app === row.app && binding.instance === row.instance &&
+    binding.plugin === row.plugin && binding.capability === row.capability)
+}
 
 export function extractImpact(action: string, review: Fields, node: string, target: Required<Scope>) {
   const nested = action === 'plugins.install' || action === 'plugins.upgrade'
@@ -89,6 +99,10 @@ export function extractImpact(action: string, review: Fields, node: string, targ
   const source = nested && record(review.program) ? review.program : review
   const { impact, ...rest } = source
   const details = source === review ? rest : { ...review, program: rest }
+  // This action has no legacy version without an impact report. Check the
+  // fixed binding itself, then allow dependency changes on any application.
+  if (action === 'plugins.bind_default' && (!defaultReview(review) || !Object.hasOwn(source, 'impact')))
+    return { details, invalid: true }
   if (!Object.hasOwn(source, 'impact')) return { details, missing: true }
   const scope = action === 'plugins.bind' || action === 'plugins.unbind' ? target :
     action.endsWith('_application') || action === 'handoff.managed' ? { app: target.app } : undefined

@@ -3,7 +3,7 @@ import { Empty, Notice, Panel, Pending } from '../../ui'
 import { compatibleStage, parseFilters, sameFilter, stages, stageRisk, stageTitle, type Filter } from '../../proxy/filterPlan'
 import { useAccess } from '../useAccess'
 import { managementError } from '../review'
-import { usePluginData, type Binding, type Inventory } from './model'
+import { usePluginData, type Binding, type Capability, type Inventory, type Plugin } from './model'
 
 function BoundRow({ row, appWide }: { row: Binding; appWide: boolean }) {
   const { allowed, preview } = useAccess(row.app)
@@ -13,7 +13,8 @@ function BoundRow({ row, appWide }: { row: Binding; appWide: boolean }) {
     <div className="pm-item">
       <div className="pm-row">
         <span>{row.capability} → {row.plugin}</span>
-        <small>{row.app || '全局'} / {appWide ? '整应用' : row.instance || '全部实例'}</small>
+        <small>{!row.app && row.instance === 'default' ? '所有应用的默认实例' :
+          (row.app || '全局') + ' / ' + (appWide ? '整应用' : row.instance || '全部实例')}</small>
         {appWide && row.instance !== 'default' ?
           <small>旧绑定 {row.instance} 会在重新绑定整个应用时列入替换范围。</small> :
           <button className="btn small" disabled={!allowed(action, row.instance)}
@@ -23,47 +24,85 @@ function BoundRow({ row, appWide }: { row: Binding; appWide: boolean }) {
   )
 }
 
-export function Bindings({ data }: { data: Inventory }) {
-  const [app, setApp] = useState('codex')
-  const { allowed, preview } = useAccess(app)
-  const [instance, setInstance] = useState('default')
-  const [capability, setCapability] = useState('')
+type Target = Pick<Binding, 'app' | 'instance'>
+
+const defaultBinding = (c: Capability) =>
+  c.scope === 'target' && c.bindable && c.default_bindable === true
+
+function BindingChoice({ plugins, selected, offerDefault, target, edit }: {
+  plugins: Plugin[]
+  selected?: Capability
+  offerDefault: boolean
+  target: Target
+  edit: (target: Target) => void
+}) {
+  const { allowed, preview } = useAccess(target.app)
   const [plugin, setPlugin] = useState('')
+  const [allApps, setAllApps] = useState(false)
+  const capability = selected?.id ?? ''
+  const global = selected?.scope === 'global'
+  const application = selected?.scope === 'application'
+  const app = global || allApps ? '' : target.app
+  const instance = global ? '' : allApps || application ? 'default' : target.instance
+  const options = plugins.filter(p => p.enabled && p.status === 'ready' &&
+    p.capabilities.some(c => c.id === capability && c.bindable && (!allApps || defaultBinding(c))) &&
+    (!p.apps.length || p.apps.includes(app)) &&
+    (!p.instances.length || p.instances.includes(instance)))
+  const action = allApps ? 'plugins.bind_default' : global ? 'plugins.global_bind' :
+    application ? 'plugins.bind_application' : 'plugins.bind'
+  const permitted = allowed(action, instance)
+  const canPreview = permitted && !!selected && options.some(p => p.id === plugin)
+  function change(target: Target) {
+    edit(target)
+    setPlugin('')
+  }
+  return <>
+    {offerDefault && <label className="pm-check">
+      <input type="checkbox" checked={allApps}
+        onChange={e => { setAllApps(e.target.checked); setPlugin('') }} />所有应用的默认实例
+    </label>}
+    {allApps ? <Notice>这项绑定影响所有应用的 default 实例。已为具体应用设置的绑定仍然优先。</Notice> :
+      global ? <Notice>这项绑定会应用到所有应用和实例。</Notice> : <div className="pm-grid">
+        <label>应用标识<input value={app} onChange={e => change({ ...target, app: e.target.value })} /></label>
+        {application ? <small>整应用绑定会影响该应用的全部实例。</small> :
+          <label>实例标识<input value={instance}
+            onChange={e => change({ ...target, instance: e.target.value })} /></label>}
+      </div>}
+    <label>实现<select aria-label="实现" value={plugin} onChange={e => setPlugin(e.target.value)}>
+      <option value="">选择已启用的实现</option>
+      {options.map(item => <option value={item.id} key={item.id}>{item.id} · {item.version}</option>)}
+    </select></label>
+    {capability && !options.length && <small>此目标没有可用实现，请检查启用状态和声明的应用、实例。</small>}
+    {selected && !permitted && <Notice>目标未委托{global || allApps ? '全局' : application ? '整应用' : '实例'}绑定权限。</Notice>}
+    <button className="btn primary" disabled={!canPreview}
+      onClick={() => void preview(action, allApps ? { plugin, capability } : { app, instance, plugin, capability })}>预演绑定</button>
+  </>
+}
+
+export function Bindings({ data }: { data: Inventory }) {
+  const { actions, node } = useAccess('')
+  const [target, edit] = useState({ app: 'codex', instance: 'default' })
+  const [capability, setCapability] = useState('')
   const declared = data.plugins.flatMap(p => p.capabilities)
   const capabilities = declared.filter(c => c.bindable)
   const selected = capabilities.find(c => c.id === capability)
-  const global = selected?.scope === 'global'
-  const application = selected?.scope === 'application'
-  const target = { app: global ? '' : app, instance: global ? '' : application ? 'default' : instance }
-  const options = data.plugins.filter(p => p.status === 'ready' &&
-    p.capabilities.some(c => c.id === capability && c.bindable) &&
-    (!p.apps.length || p.apps.includes(target.app)) &&
-    (!p.instances.length || p.instances.includes(target.instance)))
+  const defaults = actions.filter(a => a.id === 'plugins.bind_default')
+  const offerDefault = selected?.scope === 'target' && defaults.length === 1 &&
+    defaults[0].version === 1 && defaults[0].permission === 'plugins.global' &&
+    defaults[0].risk === 'privileged' && !defaults[0].scoped && !defaults[0].app_scoped &&
+    capabilities.some(c => c.id === capability && defaultBinding(c))
   const existing = data.bindings.filter(b => !capability || b.capability === capability)
-  const action = global ? 'plugins.global_bind' : application ? 'plugins.bind_application' : 'plugins.bind'
-  const permitted = allowed(action, target.instance)
   return (
     <Panel title="选择能力实现" label="选择能力实现">
       <div className="pm-section">
         <p>按目标选择已启用的实现。成组能力一并调整，变更前会列出替换范围。涉及共享数据的服务需要单独交接。</p>
-        <label>能力<select aria-label="能力" value={capability} onChange={e => { setCapability(e.target.value); setPlugin('') }}>
+        <label>能力<select aria-label="能力" value={capability} onChange={e => setCapability(e.target.value)}>
           <option value="">选择能力</option>
           {[...new Set(capabilities.map(c => c.id))].sort().map(id => <option key={id}>{id}</option>)}
         </select></label>
-        {global ? <Notice>这项绑定会应用到所有应用和实例。</Notice> : <div className="pm-grid">
-          <label>应用标识<input value={app} onChange={e => { setApp(e.target.value); setPlugin('') }} /></label>
-          {application ? <small>整应用绑定会影响该应用的全部实例。</small> :
-            <label>实例标识<input value={target.instance}
-              onChange={e => { setInstance(e.target.value); setPlugin('') }} /></label>}
-        </div>}
-        <label>实现<select aria-label="实现" value={plugin} onChange={e => setPlugin(e.target.value)}>
-          <option value="">选择已启用的实现</option>
-          {options.map(item => <option value={item.id} key={item.id}>{item.id} · {item.version}</option>)}
-        </select></label>
-        {capability && !options.length && <small>此目标没有可用实现，请检查启用状态和声明的应用、实例。</small>}
-        {selected && !permitted && <Notice>目标未委托{global ? '全局' : application ? '整应用' : '实例'}绑定权限。</Notice>}
-        <button className="btn primary" disabled={!permitted || !selected || !options.some(p => p.id === plugin)}
-          onClick={() => void preview(action, { ...target, plugin, capability })}>预演绑定</button>
+        {/* Never carry a broad selection over to another capability or an older target. */}
+        <BindingChoice key={JSON.stringify([node.id, capability, selected?.scope, offerDefault])}
+          selected={selected} plugins={data.plugins} offerDefault={offerDefault} target={target} edit={edit} />
         <strong>显式绑定</strong>
         {existing.length ? existing.map(row => (
           <BoundRow key={[row.app, row.instance, row.capability, row.plugin].join(':')} row={row}

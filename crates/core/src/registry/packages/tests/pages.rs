@@ -219,3 +219,65 @@ async fn page_writes_reproduce_preview_and_reauthorize_at_dispatch() -> Outcome<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn default_page_target_requires_global_approval_and_a_public_package_capability() {
+    use crate::WebChange;
+    use agentdrome_contracts::{Binding, BindingScope as Scope};
+
+    let (_dir, core) = fixture().await;
+    let edit = |name: &str, scope, app: &str, instance: &str, remove| WebChange::Binding {
+        target: Binding {
+            capability: name.into(),
+            plugin: "demo".into(),
+            app: app.into(),
+            instance: instance.into(),
+        },
+        scope,
+        remove,
+    };
+    let plugin = &core.web_plugins().await["plugins"][0];
+    for cap in plugin["capabilities"].as_array().unwrap() {
+        assert_eq!(cap["default_bindable"], cap["visibility"] == "public");
+    }
+    for disallowed in [
+        edit("demo.read", Scope::Target, "", "default", false),
+        edit("demo.read", Scope::Application, "", "default", false),
+        edit("demo.read", Scope::Global, "", "", false),
+        edit("demo.read", Scope::Global, "", "other", false),
+        edit("demo.read", Scope::Global, "alpha", "default", false),
+        edit("demo.local", Scope::Global, "", "default", false),
+    ] {
+        assert!(core.web_change(disallowed, None, || Ok(())).await.is_err());
+    }
+    let change = |remove| edit("demo.read", Scope::Global, "", "default", remove);
+    let plan = core
+        .web_change(change(false), None, || Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(
+        plan["bindings"],
+        json!([{
+            "capability":"demo.read", "plugin":"demo", "app":"", "instance":"default"
+        }])
+    );
+    assert!(plan["impact"].is_object());
+    assert_eq!(core.web_plugins().await["bindings"], json!([]));
+    core.web_change(change(false), Some(&plan), || Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(core.web_plugins().await["bindings"], plan["bindings"]);
+    assert!(
+        core.web_change(change(false), Some(&plan), || Ok(()))
+            .await
+            .is_err()
+    );
+    let unbind = core
+        .web_change(change(true), None, || Ok(()))
+        .await
+        .unwrap();
+    core.web_change(change(true), Some(&unbind), || Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(core.web_plugins().await["bindings"], json!([]));
+}

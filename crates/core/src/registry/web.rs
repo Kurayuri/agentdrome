@@ -1,5 +1,6 @@
 //! Typed management transactions. Browser input cannot nominate a CLI path,
 //! invoke an arbitrary host operation, or supply a discovered manifest.
+mod bindings;
 mod programs;
 mod services;
 #[cfg(all(test, unix))]
@@ -8,7 +9,7 @@ pub use programs::WebCandidate;
 
 use super::{Registry, bad};
 use crate::{Core, policy::Scope};
-use agentdrome_contracts::{Binding, Fault, Invoke, Outcome, valid_id};
+use agentdrome_contracts::{Binding, Fault, Invoke, Outcome};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -84,30 +85,7 @@ impl Registry {
                 remove,
                 scope,
             } => {
-                if !*remove {
-                    let plugin = self.plugin(&target.plugin)?;
-                    if plugin.info.status != "ready" {
-                        return Err(bad("Enable the implementation separately before binding"));
-                    }
-                }
-                // An application group and the default instance of a target
-                // share the same wire address, but require different grants.
-                let declared = self
-                    .group(&target.capability)
-                    .map_or(Scope::Target, |g| g.scope);
-                let valid = *scope == declared
-                    && match declared {
-                        Scope::Global => target.app.is_empty() && target.instance.is_empty(),
-                        Scope::Application => valid_id(&target.app) && target.instance == "default",
-                        Scope::Target => valid_id(&target.app) && valid_id(&target.instance),
-                    };
-                let wildcard = *scope == Scope::Global
-                    && *remove
-                    && (target.app.is_empty() || target.instance.is_empty())
-                    && self.config.bindings.contains(target);
-                if !valid && !wildcard {
-                    return Err(bad("Choose the declared binding scope"));
-                }
+                self.check_web_binding(target, *scope, *remove)?;
                 Invoke::new(
                     if *remove {
                         "plugin.unbind"
@@ -193,18 +171,14 @@ impl Core {
             let m = &p.info.manifest;
             let capabilities = m.capabilities.iter().map(|c| {
                 let scope = registry.group(&c.id).map_or(Scope::Target, |g| g.scope);
-                let bindable = !registry.direct.contains(c.id.as_str())
-                    && !registry.migration_required(&c.id)
-                    && !registry.builtin_only.contains_key(c.id.as_str());
+                let bindable = registry.web_bindable(&c.id);
+                let default_bindable = registry.default_bindable(m, c);
                 json!({"id":c.id,"version":c.version,"visibility":c.visibility,"inject":c.inject,
-                    "effect":c.effect,"scope":scope,"bindable":bindable})
+                    "effect":c.effect,"scope":scope,"bindable":bindable,"default_bindable":default_bindable})
             }).collect::<Vec<_>>();
             let previous = registry.config.previous.get(p.id()).map(|v|
                 json!({"version":v.manifest.version,"sha256":v.hash}));
-            #[cfg(target_os = "linux")]
-            let package = registry.package_owner(p.id());
-            #[cfg(not(target_os = "linux"))]
-            let package = None::<&str>;
+            let package = registry.web_package(p.id());
             json!({"id":p.id(),"name":m.name,"version":m.version,"builtin":p.is_distribution(),
                 "package":package,"source":p.info.source,"execution":p.info.execution,
                 "enabled":p.info.enabled,"status":p.info.status,"sha256":registry.installed_digest(p.id()),

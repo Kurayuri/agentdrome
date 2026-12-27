@@ -9,6 +9,7 @@ export interface Capability {
   visibility: string
   scope: 'target' | 'application' | 'global'
   bindable: boolean
+  default_bindable?: boolean
   inject?: string[]
 }
 
