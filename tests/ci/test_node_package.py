@@ -1,0 +1,104 @@
+"""Both native node formats round trip without a cross compiler or installed host."""
+from hashlib import sha256
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+
+
+API = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/native_package.py"))
+stage = API["stage"]
+publish = API["publish"]
+
+
+class NodeArchive(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="native packaging ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.bin = self.root / "built-program"
+        self.bin.write_bytes(b"not executable")
+        self.binaries = {"agentdrome": self.bin, "agentdrome-usage": self.bin}
+        self.web = self.root / "web"
+        (self.web / "assets").mkdir(parents=True)
+        (self.web / "index.html").write_bytes(b"<html></html>")
+        (self.web / "assets/test.js").write_bytes(b"/* example */")
+        self.script = self.root / "macos-service"
+        self.windows = self.root / "windows-service.ps1"
+        self.notice = self.root / "NOTICE"
+        (self.root / "windows").mkdir()
+        self.helper = self.root / "windows/tasks.ps1"
+        (self.root / "windows/files.ps1").write_bytes(b"files")
+        for path in (self.script, self.windows, self.notice, self.helper):
+            path.write_bytes(b"example")
+        self.desktop = self.root / "desktop"
+        self.desktop.mkdir()
+        (self.desktop / "agentdrome-desktop").write_bytes(b"example")
+        (self.desktop / "desktop_api.py").write_bytes(b"example module")
+        (self.desktop / "package_desktop.py").write_bytes(b"not shipped")
+        self.output = self.root / "dist"
+        self.output.mkdir()
+
+    def folder(self, name):
+        directory = self.root / name
+        directory.mkdir()
+        return directory / "agentdrome-test"
+
+    def build(self, folder, windows):
+        target = "x86_64-pc-windows-msvc" if windows else "aarch64-apple-darwin"
+        script = self.windows if windows else self.script
+        return stage(folder, target, "1.0.0", self.binaries, self.web, script, self.notice, self.desktop)
+
+    def test_recheck_node_scripts_web_and_digests(self):
+        for windows in (True, False):
+            with self.subTest(windows=windows):
+                folder = self.folder(str(windows))
+                executable = self.build(folder, windows)
+                archive = self.output / (folder.name + (".zip" if windows else ".tar.gz"))
+                manifest = folder / "SHA256SUMS"
+                files = [row[66:] for row in manifest.read_text().splitlines()]
+                self.assertEqual(files, sorted(files))
+                self.assertEqual(len(files), 11 if windows else 9)
+                self.assertIn("apps/desktop/agentdrome-desktop", files)
+                self.assertIn("apps/desktop/desktop_api.py", files)
+                self.assertNotIn("apps/desktop/package_desktop.py", files)
+
+                def verify(binary):
+                    self.assertFalse(archive.exists())
+                    self.assertEqual(binary.read_bytes(), b"not executable")
+                    self.assertNotEqual(binary.parent, folder)
+                    self.assertEqual((binary.parent / "web/assets/test.js").read_bytes(), b"/* example */")
+                    self.assertIn("README.zh-CN.md", files)
+                    if windows:
+                        self.assertIn("agentdrome-usage.exe", files)
+                        self.assertIn("scripts/windows/tasks.ps1", files)
+                    else:
+                        self.assertIn("agentdrome-usage", files)
+                        self.assertIn("scripts/macos-service", files)
+
+                publish(folder, executable, self.output, verify)
+                for source, suffix, name in ((archive, ".sha256", archive.name),
+                                              (manifest, ".manifest.sha256", folder.name + "/SHA256SUMS")):
+                    checksum = self.output / (archive.name + suffix)
+                    self.assertEqual(checksum.read_text(), f"{sha256(source.read_bytes()).hexdigest()}  {name}\n")
+
+    def test_refuse_unexpected_web_or_missing_service_files(self):
+        stray = self.web / ".env"
+        stray.write_text("unwanted")
+        with self.assertRaisesRegex(SystemExit, "Unexpected web asset"):
+            self.build(self.folder("extras"), False)
+        self.helper.unlink()
+        stray.unlink()
+        with self.assertRaisesRegex(SystemExit, "Missing Windows"):
+            self.build(self.folder("missing"), True)
+
+    def test_mutations_in_the_extracted_tree_prevent_publication(self):
+        folder = self.folder("mutation")
+        executable = self.build(folder, False)
+        with self.assertRaisesRegex(SystemExit, "manifest"):
+            publish(folder, executable, self.output, lambda p: (p.parent / "temp").write_bytes(b"unexpected"))
+        self.assertEqual(list(self.output.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

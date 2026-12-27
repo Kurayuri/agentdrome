@@ -37,11 +37,11 @@ class NativePackage(unittest.TestCase):
                 archive = output / f"agentdrome-diagnostics-1.2.3-{target}{suffix}"
                 checksum = archive.with_name(archive.name + ".sha256")
 
-                def check(program, *tests):
+                def check(program, *, diagnostics_only):
                     self.assertNotEqual(program, binary)
                     self.assertEqual(program.name, executable)
                     self.assertEqual(program.read_bytes(), body)
-                    self.assertTrue(tests)
+                    self.assertTrue(diagnostics_only)
                     self.assertFalse(archive.exists())
                     self.assertFalse(checksum.exists())
 

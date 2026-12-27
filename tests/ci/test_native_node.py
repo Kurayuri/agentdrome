@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ def collect(host, app):
     return host.invoke("telemetry.sync", {"quota": False}, app=app, apply=True)["usage"]["records"]
 
 
+@unittest.skipUnless(__name__ == "__main__", "Run with --bin pointing at the extracted node")
 class NativeNode(unittest.TestCase):
     def setUp(self):
         require_native(BIN)
@@ -51,6 +53,13 @@ class NativeNode(unittest.TestCase):
         status, _, body = http(host.base, route, host.endpoint["web"])
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["node"]["id"], host.id)
+        helper = BIN.parent / "apps/desktop/agentdrome-desktop"
+        summary = subprocess.run([sys.executable, "-I", "-B", helper, "--once"],
+                                 env=host.env, cwd=host.root, timeout=25, capture_output=True)
+        self.assertEqual(summary.returncode, 0, summary.stderr[:160])
+        self.assertEqual(json.loads(summary.stdout)["status"], "online")
+        for field in ("cli", "web"):
+            self.assertFalse(host.endpoint[field].encode("ascii") in summary.stdout, "Private marker in desktop output")
 
         for app, directory in (("codex", ".codex"), ("agy", ".gemini")):
             transcript(app, host.root / directory, "synthetic")
