@@ -1,11 +1,11 @@
 {
   "platform": "linux-x64",
-  "revision": "068a703c5e575b6fcff8dfa01e76172c2ab6f707",
+  "revision": "faa3d8b995e73773abc0d7eb5082cedd9bf5e86f",
   "command": "node apps/web/test/v03/acceptance/index.mjs",
   "matrix_sha256": "1a8e9619a29064a078f45c0dee9a1e15e11890f5d83c53878aeb897929195c21",
-  "checks_sha256": "bb4150870846d499c6849e272174a2ef55f6e2e5a82488434c5db1d28dd81bb1",
+  "checks_sha256": "39983149405634c0aa9b7bb0fa12e2b6471e06a5e858e85c9d28d5d8360274af",
   "input": "Disposable hub, two fresh nodes and one standalone control. Synthetic clients and loopback upstream.",
-  "started": "2026-12-27T09:01:26.571Z",
+  "started": "2026-12-27T13:56:41.072Z",
   "path": "target/v03-w16/acceptance.json",
   "steps": [
     "installation",
@@ -19,6 +19,7 @@
     "accounts",
     "operations",
     "refresh",
+    "packages",
     "ledger",
     "pricing",
     "analysis",
@@ -136,7 +137,7 @@
           "target": "W16 Control",
           "expected": "乙只委托特定 Codex 实例，不能代行全应用绑定",
           "observed": "按应用的采集器预演禁用，绑定原样保留，乙也未获得甲的上传目录",
-          "source": "apps/web/test/v03/acceptance/plugins.mjs:209:3"
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:217:3"
         },
         {
           "step": "operations",
@@ -158,6 +159,13 @@
           "expected": "重启后未确认的预演失效",
           "observed": "甲重启后原预演失效，未提交确认，另外两台主机仍无采集计划",
           "source": "apps/web/test/v03/acceptance/operations.mjs:197:3"
+        },
+        {
+          "step": "packages",
+          "target": "W16 Control",
+          "expected": "切到乙和中心时仅列出各自的目录包，乙未获上传权",
+          "observed": "甲的混合包和升级目录没有出现在乙或中心。乙不提供上传，返回甲重新核对原摘要",
+          "source": "apps/web/test/v03/acceptance/packages.mjs:127:3"
         }
       ]
     },
@@ -529,6 +537,13 @@
           "expected": "上传与未批准预览不执行，核对摘要后才执行声明查询",
           "observed": "分块上传、取消与发布均未执行程序，核准后仅发生一次声明查询，新登记默认停用",
           "source": "apps/web/test/v03/acceptance/plugins.mjs:47:3"
+        },
+        {
+          "step": "packages",
+          "target": "W16 Target",
+          "expected": "从同一中心向甲上传三种目录包，核对整包与组件摘要、独立启用并查询",
+          "observed": "纯 Rust 试算剩余 8，申请 9 被拒。纯 Cordis 和混合包均读取到甲的 4 次已保存请求",
+          "source": "apps/web/test/v03/acceptance/packages.mjs:233:3"
         }
       ]
     },
@@ -542,7 +557,7 @@
           "target": "W16 Target",
           "expected": "停用并解除绑定后才能卸载，私有数据保留",
           "observed": "两个实现均从目标注销，绑定已移除，原数据文件仍在",
-          "source": "apps/web/test/v03/acceptance/plugins.mjs:223:7"
+          "source": "apps/web/test/v03/acceptance/plugins.mjs:231:7"
         },
         {
           "step": "operations",
@@ -550,6 +565,13 @@
           "expected": "重新加载后不复活已卸载程序",
           "observed": "已卸载的目录插件和绑定均未恢复，私有文件与共享套件仍在",
           "source": "apps/web/test/v03/acceptance/operations.mjs:194:5"
+        },
+        {
+          "step": "packages",
+          "target": "W16 Target",
+          "expected": "逐包停用和卸载后核对数据与节点隔离",
+          "observed": "甲的 11 次目录包变更均有独立成功回执，原登记、绑定、授权、账本与配额调用数保持不变，中心、乙和单机无目录包变更",
+          "source": "apps/web/test/v03/acceptance/packages.mjs:235:3"
         }
       ]
     },
@@ -564,6 +586,13 @@
           "expected": "拒绝权限扩张，更新与回退均核对执行版本、摘要及授权差异",
           "observed": "新增依赖的版本未获发布，v2 获准调用后异常退出，回退再执行 v1 成功，绑定保留且旧授权未继承",
           "source": "apps/web/test/v03/acceptance/plugins.mjs:173:3"
+        },
+        {
+          "step": "packages",
+          "target": "W16 Target",
+          "expected": "整包更新和回退保留指定绑定，回退后可执行旧版",
+          "observed": "初装、更新、回退的页面代际各不相同。回退后 Rust → Cordis → 账本读到 4 次请求，绑定不变且未恢复撤销的权限",
+          "source": "apps/web/test/v03/acceptance/packages.mjs:180:3"
         }
       ]
     },
@@ -606,6 +635,13 @@
           "expected": "私有依赖仅在授权窗口内可调用",
           "observed": "目标真实回调依次拒绝、返回零引用、再次拒绝，另一项授权保持不变",
           "source": "apps/web/test/v03/acceptance/plugins.mjs:129:3"
+        },
+        {
+          "step": "packages",
+          "target": "W16 Target",
+          "expected": "混合包扩权后新依赖单独审批",
+          "observed": "甲仅停用变更的脚本，新增依赖初始未授权，核准后启用并查询新版简报，再撤回并回读",
+          "source": "apps/web/test/v03/acceptance/packages.mjs:167:3"
         }
       ]
     },
@@ -640,13 +676,13 @@
           "target": "W16 Target",
           "expected": "回切必须携带替代实现活动期间新增的费率。",
           "observed": "初始 1 条，替代库独立新增 1 条，原库仍为 1 条。回切后逐值核对两条费率，再通过页面撤销两条测试覆盖。",
-          "source": "apps/web/test/v03/acceptance/handoff.mjs:59:3"
+          "source": "apps/web/test/v03/acceptance/handoff.mjs:60:3"
         },
         {
           "step": "handoff",
           "target": "W16 Target",
           "expected": "核对来源及目标原有记录总数、计划摘要和双向回执，独立比对存储内容。",
-          "observed": "账本 5 条、队列 1 条、供应商 1 条，双向内容摘要一致。启动定义库 1 条，回切后复核同一实例。",
+          "observed": "账本 5 条、队列状态 1 条（含游标或序号）、供应商库 1 条，双向内容摘要一致。启动定义库 1 条，回切后复核同一实例。",
           "source": "apps/web/test/v03/acceptance/handoff.mjs:71:3"
         },
         {
@@ -1004,14 +1040,14 @@
           "target": "W16 Standalone",
           "expected": "单机对照缺少独立管理组件",
           "observed": "引导时已显示缺失，未提供启停与安装控件",
-          "source": "apps/web/test/v03/acceptance/services.mjs:18:3"
+          "source": "apps/web/test/v03/acceptance/services.mjs:19:3"
         },
         {
           "step": "services",
           "target": "W16 Target",
           "expected": "业务离线时仅剩独立管理与维护端点",
           "observed": "业务 PID 已退出，独立管理 PID 未变，维护端点可查停机回执",
-          "source": "apps/web/test/v03/acceptance/services.mjs:33:3"
+          "source": "apps/web/test/v03/acceptance/services.mjs:34:3"
         }
       ]
     },
@@ -1025,7 +1061,7 @@
           "target": "W16 Target",
           "expected": "目标专用单元完成前后台交接与卸载",
           "observed": "模拟用户管理器核验了启动参数，旧管理进程已退出，卸载后节点身份和配对保留",
-          "source": "apps/web/test/v03/acceptance/services.mjs:78:3"
+          "source": "apps/web/test/v03/acceptance/services.mjs:79:3"
         }
       ]
     },
@@ -1039,7 +1075,7 @@
           "target": "W16 Target",
           "expected": "停止、启动和重启均产生可校验的进程变化",
           "observed": "中心可控制已停业务重新上线，重启后子进程更新，管理 PID 保持不变",
-          "source": "apps/web/test/v03/acceptance/services.mjs:47:3"
+          "source": "apps/web/test/v03/acceptance/services.mjs:48:3"
         }
       ]
     },
@@ -1053,7 +1089,7 @@
           "target": "W16 Target",
           "expected": "只更改目标专用单元的自启",
           "observed": "启用与关闭各一次，用户级 linger 显示关闭，中心与乙未修改单元",
-          "source": "apps/web/test/v03/acceptance/services.mjs:79:3"
+          "source": "apps/web/test/v03/acceptance/services.mjs:80:3"
         }
       ]
     },
@@ -1066,8 +1102,8 @@
           "step": "updates",
           "target": "W16 Central",
           "expected": "中心升级后重新登录并回读原批次、版本、摘要和执行 ID",
-          "observed": "中心 0.2.1 → 0.2.2，批次与切换回执一致，清单摘要已核对",
-          "source": "apps/web/test/v03/updates-wave.mjs:104:3"
+          "observed": "中心 0.3.0 → 0.3.1，批次与切换回执一致，清单摘要已核对",
+          "source": "apps/web/test/v03/updates-wave.mjs:135:3"
         }
       ]
     },
@@ -1081,21 +1117,21 @@
           "target": "W16 Target",
           "expected": "试点在隔离健康检查阶段中断",
           "observed": "试点自动回退，中心阻止扩批，第二台无安装记录",
-          "source": "apps/web/test/v03/updates-wave.mjs:129:5"
+          "source": "apps/web/test/v03/updates-wave.mjs:160:5"
         },
         {
           "step": "updates",
           "target": "W16 Control",
           "expected": "一台试点回报实际健康后才放行扩批",
-          "observed": "两台切换到相同清单，试点和扩批均有独立备份与目标回执",
-          "source": "apps/web/test/v03/updates-wave.mjs:153:3"
+          "observed": "三台的生效版本、清单摘要和业务进程路径一致，试点和扩批均有独立备份与目标回执",
+          "source": "apps/web/test/v03/updates-wave.mjs:186:3"
         },
         {
           "step": "updates",
           "target": "W16 Target",
           "expected": "回退时使用最新状态",
           "observed": "回退后仍能独立核对试点切版后新增的恢复操作",
-          "source": "apps/web/test/v03/updates-wave.mjs:164:3"
+          "source": "apps/web/test/v03/updates-wave.mjs:197:3"
         }
       ]
     },
@@ -1109,26 +1145,26 @@
           "target": "W16 Target",
           "expected": "目标独立冷备份、核验和隔离恢复",
           "observed": "浏览器回读三次操作，独立副本未保留管理员设备和中心委托",
-          "source": "apps/web/test/v03/updates-wave.mjs:155:3"
+          "source": "apps/web/test/v03/updates-wave.mjs:188:3"
         }
       ]
     }
   ],
   "result": "complete",
   "missing": [],
-  "host_sha256": "f0db7180c27dd8c123c2174111514d9db96fbff4ebdd631b37a82b4f8b6ffb41",
-  "web_index_sha256": "cb4f4073c4aa48c0f0dfb550a6de97d77e7d1730d53643f96bc1c40d59916bd1",
+  "host_sha256": "5ed2bddbd2d9f9cc2e7e5d16b742db1e8e2fd9874d753dfaf9b5a1eca3ce8c0c",
+  "web_index_sha256": "27e3e8e5c0d66d4c9a80663921a463ff4b1dcb150a1398e6996154c1c30cc521",
   "releases": [
     {
       "id": "base",
-      "version": "0.2.1",
-      "sha256": "fc51b586f0b7aeaeb79dd0da5ff27b9b00242c4ef3447fec0841e733b1d371b9"
+      "version": "0.3.0",
+      "sha256": "7797ca345f465959c822e04f9e977e6461030b4883ac56ac6c186f2bf73233a1"
     },
     {
       "id": "next",
-      "version": "0.2.2",
-      "sha256": "75ca3570ece8f1ee857c228198b9ede3410b73c1112f5ceaf17262879f81e0f4"
+      "version": "0.3.1",
+      "sha256": "2b551f44dfb55f8b788e928d8bbff5c4ee0c7e92f10edb8182e7026b21af68ec"
     }
   ],
-  "ended": "2026-12-27T09:14:29.389Z"
+  "ended": "2026-12-27T14:10:46.035Z"
 }
