@@ -488,6 +488,10 @@ impl Core {
                 .remove(id)
                 .ok_or_else(|| Fault::new("expired", "Preview expired or already confirmed"))?
         };
+        if op.expires <= Instant::now() {
+            return Err(Fault::new("expired", "Preview is no longer valid"));
+        }
+        let _drain = self.drain_selection(&op.request, op.generation).await?;
         let _lock = self.mutation.write().await;
         if let Origin::Scoped { until, .. } = from
             && Instant::now() >= until

@@ -48,7 +48,13 @@ impl Core {
         if segmented && validating {
             call.input["validation"] = json!(uuid::Uuid::new_v4().to_string());
         }
-        let executor = self.executor(&draft);
+        // The checker sees the candidate, never a published activation. A
+        // preview must not change the live graph or collide with its drain.
+        let trial = crate::lifecycle::Lifecycle::default();
+        let executor = crate::Executor {
+            lifecycle: &trial,
+            ..self.executor(&draft)
+        };
         let check = async {
             let mut previous = 0;
             loop {

@@ -9,6 +9,7 @@ mod resolve;
 mod revocation;
 mod state;
 mod suite;
+mod switching;
 mod target;
 mod web;
 pub use catalog::{CatalogEntry, check_manifest};

@@ -255,6 +255,14 @@ impl Core {
         approved: Option<&Value>,
         admit: impl Fn() -> Outcome<()> + Send + Sync,
     ) -> Outcome<Value> {
+        let _drain = if let Some(plan) = approved {
+            admit()?;
+            let req = self.registry.read().await.command(&change)?;
+            self.drain_selection(&req, plan["generation"].as_u64().ok_or_else(changed)?)
+                .await?
+        } else {
+            None
+        };
         let _gate = if approved.is_some() {
             Some(self.mutation.write().await)
         } else {

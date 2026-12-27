@@ -158,7 +158,12 @@ impl Executor<'_> {
         let verified = self.registry.verified(plugin)?;
         verified.check(&cap.id)?;
         context.check(self.registry)?;
-        let _activity = self.lifecycle.enter(key, generation);
+        let _activity = self.lifecycle.enter(
+            key,
+            generation,
+            context.generation,
+            &context.path[..context.path.len() - 1],
+        )?;
         let mut session = verified
             .backend()
             .invoke(Launch {

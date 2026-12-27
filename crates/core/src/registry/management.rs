@@ -327,6 +327,50 @@ impl Registry {
         Ok(())
     }
 
+    fn unbind_plan(&self, req: &Invoke) -> Outcome<(Settings, Value)> {
+        let mut settings = self.config.clone();
+        let binding: Binding = serde_json::from_value(req.input.clone())
+            .map_err(|_| bad("Expected an exact binding"))?;
+        // A legacy external registration cannot serve a newly
+        // reserved capability. Permit its explicit removal.
+        let legacy = self
+            .builtin_only
+            .get(binding.capability.as_str())
+            .is_some_and(|&owner| owner != binding.plugin || self.name_conflict(owner).is_some());
+        if self.migration_required(&binding.capability) && !legacy {
+            return Err(bad("Use plugin replace for this capability family"));
+        }
+        let binding = if settings.bindings.contains(&binding) {
+            binding
+        } else {
+            self.scope(binding)?
+        };
+        if !settings.bindings.contains(&binding) {
+            return Err(bad("Binding does not exist or has changed"));
+        }
+        let mut family = self.family(&binding);
+        family.retain(|b| settings.bindings.contains(b));
+        settings.bindings.retain(|b| !family.contains(b));
+        self.preserve_targets(&settings, &binding)?;
+        Ok((settings, json!({"unbound":binding,"bindings":family})))
+    }
+
+    /// Only construct the candidate. Admission, durable publication and the
+    /// second check of its file identity belong to the caller.
+    pub(super) fn route_candidate(&self, req: &Invoke, checker: bool) -> Outcome<Self> {
+        let mut draft = self.clone();
+        if req.capability == "plugin.unbind" {
+            draft.config = self.unbind_plan(req)?.0;
+        } else if checker {
+            draft.propose_binding(req)?;
+        } else {
+            let binding =
+                serde_json::from_value(req.input.clone()).map_err(|_| bad("Expected a binding"))?;
+            draft.config = self.binding_plan(binding)?.0;
+        }
+        Ok(draft)
+    }
+
     pub fn manage(&mut self, store: &Store, req: &Invoke, apply: bool) -> Outcome<Value> {
         let mut settings = self.config.clone();
         match req.capability.as_str() {
@@ -372,35 +416,11 @@ impl Registry {
                 Ok(summary)
             }
             "plugin.unbind" => {
-                let binding: Binding = serde_json::from_value(req.input.clone())
-                    .map_err(|_| bad("Expected an exact binding"))?;
-                // A legacy external registration cannot serve a newly
-                // reserved capability. Permit its explicit removal.
-                let legacy = self
-                    .builtin_only
-                    .get(binding.capability.as_str())
-                    .is_some_and(|&owner| {
-                        owner != binding.plugin || self.name_conflict(owner).is_some()
-                    });
-                if self.migration_required(&binding.capability) && !legacy {
-                    return Err(bad("Use plugin replace for this capability family"));
-                }
-                let binding = if settings.bindings.contains(&binding) {
-                    binding
-                } else {
-                    self.scope(binding)?
-                };
-                if !settings.bindings.contains(&binding) {
-                    return Err(bad("Binding does not exist or has changed"));
-                }
-                let mut family = self.family(&binding);
-                family.retain(|b| settings.bindings.contains(b));
-                settings.bindings.retain(|b| !family.contains(b));
-                self.preserve_targets(&settings, &binding)?;
+                let (next, summary) = self.unbind_plan(req)?;
                 if apply {
-                    self.persist(store, settings)?;
+                    self.persist(store, next)?;
                 }
-                Ok(json!({"unbound":binding,"bindings":family}))
+                Ok(summary)
             }
             "plugin.uninstall" => {
                 let id = req.input["id"]

@@ -1,5 +1,7 @@
 //! Execution state belongs to the host, never to the persisted intent or to
 //! a cloned registry. One-shot processes only hold a slot while they run.
+mod drain;
+pub(crate) use drain::Drain;
 pub(crate) mod graph;
 mod owners;
 pub(crate) mod resources;
@@ -78,7 +80,7 @@ type Counts = BTreeMap<ServiceKey, BTreeMap<u64, usize>>;
 
 #[derive(Clone)]
 pub(crate) struct Lifecycle {
-    calls: Arc<Mutex<Counts>>,
+    calls: Arc<Mutex<drain::Admission>>,
     graph: Arc<Mutex<Graph>>,
     changes: broadcast::Sender<Change>,
     owners: owners::Owners,
@@ -115,25 +117,12 @@ impl Lifecycle {
             .unwrap_or_default()
     }
 
-    pub fn reconcile(&self, old: &Registry, new: &Registry, grants: &Grants) {
+    pub fn reconcile(&self, old: &Registry, new: &Arc<Registry>, grants: &Grants) {
         let mut graph = self.graph.lock().unwrap();
+        self.calls.lock().unwrap().published(new);
         self.publish(graph.update(new.generation, new.affected(old), |addr| {
             new.projection(grants, addr)
         }));
-    }
-
-    pub fn enter(&self, key: ServiceKey, generation: u64) -> Activity<'_> {
-        let mut calls = self.calls.lock().unwrap();
-        *calls
-            .entry(key.clone())
-            .or_default()
-            .entry(generation)
-            .or_default() += 1;
-        Activity {
-            host: self,
-            key,
-            generation,
-        }
     }
 
     pub fn state(
@@ -143,17 +132,20 @@ impl Lifecycle {
         availability: Availability,
         generation: u64,
     ) -> State {
-        let active = self
-            .calls
-            .lock()
-            .unwrap()
+        let calls = self.calls.lock().unwrap();
+        let active = calls
+            .counts
             .get(&key)
             .map_or(0, |counts| counts.values().sum());
-        let execution = match (enabled, active) {
-            (true, 0) => Execution::Idle,
-            (true, _) => Execution::Running,
-            (false, 0) => Execution::Disposed,
-            (false, _) => Execution::Draining,
+        let execution = if calls.draining(&key) {
+            Execution::Draining
+        } else {
+            match (enabled, active) {
+                (true, 0) => Execution::Idle,
+                (true, _) => Execution::Running,
+                (false, 0) => Execution::Disposed,
+                (false, _) => Execution::Draining,
+            }
         };
         State {
             plugin: key.plugin,
@@ -169,14 +161,15 @@ impl Lifecycle {
 impl Drop for Activity<'_> {
     fn drop(&mut self) {
         let mut calls = self.host.calls.lock().unwrap();
-        let counts = calls.get_mut(&self.key).expect("live invocation");
+        let counts = calls.counts.get_mut(&self.key).expect("live invocation");
         let count = counts.get_mut(&self.generation).expect("live generation");
         *count -= 1;
         if *count == 0 {
             counts.remove(&self.generation);
         }
         if counts.is_empty() {
-            calls.remove(&self.key);
+            calls.counts.remove(&self.key);
+            calls.wake();
         }
     }
 }
@@ -194,16 +187,16 @@ mod tests {
         let state = |node, version, enabled| {
             lifecycle.state(key(node, version), enabled, Availability::Ready, 2)
         };
-        let old = lifecycle.enter(key("here", 1), 1);
+        let old = lifecycle.enter(key("here", 1), 1, 1, &[]).unwrap();
         assert_eq!(state("here", 1, false).execution, Execution::Draining);
         assert_eq!(state("other", 1, true).active, 0);
         assert_eq!(state("here", 2, true).active, 0);
-        let new = lifecycle.enter(key("here", 1), 2);
+        let new = lifecycle.enter(key("here", 1), 2, 2, &[]).unwrap();
         assert_eq!(state("here", 1, true).active, 2);
         drop(old);
         assert_eq!(state("here", 1, true).active, 1);
         drop(new);
         assert_eq!(state("here", 1, true).execution, Execution::Idle);
-        assert!(lifecycle.calls.lock().unwrap().is_empty());
+        assert!(lifecycle.calls.lock().unwrap().counts.is_empty());
     }
 }

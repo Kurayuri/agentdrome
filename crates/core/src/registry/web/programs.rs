@@ -112,9 +112,19 @@ impl Core {
         approved: &Value,
         admit: impl FnOnce() -> Outcome<()> + Send,
     ) -> Outcome<Value> {
+        let version = program.version();
+        let snapshot = self.registry.pin().await;
+        let preview = snapshot.program_report(&self.node.id, &version, false)?;
+        if preview["ready"] != true || preview != *approved {
+            return Err(changed());
+        }
+        let _drain = if preview["action"] == "upgrade" {
+            Some(self.drain_program(snapshot, &version.manifest.id).await?)
+        } else {
+            None
+        };
         let _gate = self.mutation.write().await;
         let mut registry = self.registry.write().await;
-        let version = program.version();
         let report = registry.program_report(&self.node.id, &version, false)?;
         if report["ready"] != true || report != *approved {
             return Err(changed());
@@ -135,6 +145,18 @@ impl Core {
         approved: Option<&Value>,
         admit: impl FnOnce() -> Outcome<()> + Send,
     ) -> Outcome<Value> {
+        let _drain = if let Some(plan) = approved {
+            let snapshot = self.registry.pin().await;
+            if plan["id"] != id
+                || plan["generation"] != snapshot.generation
+                || plan["ready"] != true
+            {
+                return Err(changed());
+            }
+            Some(self.drain_program(snapshot, id).await?)
+        } else {
+            None
+        };
         let _gate = if approved.is_some() {
             Some(self.mutation.write().await)
         } else {
