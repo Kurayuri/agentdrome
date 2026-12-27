@@ -78,7 +78,7 @@ class Diagnostics(unittest.TestCase):
 
     def test_local_paths_and_precedence_do_not_initialize_a_node(self):
         self.invoke("--version")
-        self.invoke("--help")
+        self.assertNotIn("Only local platform diagnostics", self.invoke("--help").stdout)
         self.invoke("--node", "other", "platform", fail=True)
         default, source = {
             "linux": (self.root / ".local/state/agentdrome", "user_state"),

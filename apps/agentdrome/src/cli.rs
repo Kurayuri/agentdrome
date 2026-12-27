@@ -35,16 +35,13 @@ use std::{
 };
 
 #[derive(Parser)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    command(
-        after_help = "Only local platform diagnostics, help and version are available on this build. Node operations require a supported private storage backend."
-    )
-)]
 #[command(
     name = "agentdrome",
     version,
-    about = "Plugin host and console for your coding agents"
+    about = "Plugin host and console for your coding agents",
+    after_help = (!agentdrome_platform::state::SUPPORT.private_state).then_some(
+        "Only local platform diagnostics, help and version are available on this build. Node operations require a supported private storage backend."
+    )
 )]
 pub struct Cli {
     /// Private state directory, separate from native agent data

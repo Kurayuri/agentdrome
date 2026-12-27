@@ -41,7 +41,7 @@ class DiagnosticArchive(unittest.TestCase):
                 return process.stdout
 
             self.assertIn(b"agentdrome", invoke("--version"))
-            self.assertTrue(invoke("--help"))
+            self.assertIn(b"Only local platform diagnostics", invoke("--help"))
             info = json.loads(invoke("--home", state, "--json", "platform", "--inspect-state"))
             self.assertEqual((info["platform"], info["arch"]), (SYSTEM, ARCH))
             self.assertEqual(info["host"], "unsupported_platform")
