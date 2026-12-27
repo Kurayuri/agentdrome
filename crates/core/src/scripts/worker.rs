@@ -1,8 +1,8 @@
 //! One serial configuration lane per plugin. Each application and instance
 //! keeps its own acknowledged proxy set and can be released independently.
-use super::recovery::Recovery;
+use super::{events::Events, recovery::Recovery};
 use super::{
-    plan::{Services, Target},
+    plan::{Provider, Services, Target},
     *,
 };
 use agentdrome_contracts::Manifest;
@@ -15,6 +15,7 @@ struct Mounted {
     revision: u64,
     providers: Services,
     updating: bool,
+    events: Events,
 }
 
 #[derive(Default)]
@@ -31,6 +32,8 @@ impl Mounted {
             self.service.ready()?;
             return Ok(());
         }
+        self.events.stop().await?;
+        self.events.changed(&self.providers, &next);
         let changed = self
             .providers
             .iter()
@@ -46,6 +49,39 @@ impl Mounted {
         }
         self.publish(next.keys().cloned().collect()).await?;
         self.providers = next;
+        Ok(())
+    }
+
+    async fn subscribe(
+        &mut self,
+        host: &Host,
+        epoch: u64,
+        consumer: Option<Provider>,
+    ) -> Outcome<()> {
+        if self.events.current(consumer.as_ref()) {
+            return Ok(());
+        }
+        self.events.stop().await?;
+        let Some(consumer) = consumer else {
+            return Ok(());
+        };
+        let owner = host.owner.get().cloned().ok_or_else(stale)?;
+        host.current(epoch)?;
+        // The JS bridge forbids recycling a subscription on the same
+        // revision, even when its provider names have not changed.
+        if self.events.claimed(self.revision) {
+            self.publish(self.providers.keys().cloned().collect())
+                .await?;
+            host.current(epoch)?;
+        }
+        self.events.start(
+            owner,
+            self.service.clone(),
+            self.revision,
+            consumer,
+            &self.providers,
+            epoch,
+        );
         Ok(())
     }
 
@@ -88,7 +124,12 @@ impl Worker {
     }
 
     pub fn due(&mut self, now: Instant) -> bool {
-        self.dead() || self.scopes.values().any(|scope| scope.updating) || self.recovery.tick(now)
+        self.dead()
+            || self
+                .scopes
+                .values()
+                .any(|scope| scope.updating || scope.events.interrupted())
+            || self.recovery.tick(now)
     }
 
     pub async fn remove(&mut self, target: &Target) -> Outcome<()> {
@@ -101,7 +142,8 @@ impl Worker {
             old.updating = true;
             // The slot owns completion, so even a cancelled waiter leaves a
             // handle for its successor to join before it can remount.
-            let result = old.service.unmount().await;
+            let stop = old.events.stop().await;
+            let result = stop.and(old.service.unmount().await);
             self.scopes.remove(target);
             result?;
         }
@@ -148,7 +190,7 @@ impl Worker {
             return Err(error);
         }
         let target = plan.target.clone();
-        let result = self.acquire(host, home, plan).await;
+        let result = self.activate(host, home, plan).await;
         match &result {
             Ok(_) => {
                 self.recovery.ready(epoch, Instant::now());
@@ -160,6 +202,20 @@ impl Worker {
             _ => {}
         }
         result
+    }
+
+    pub async fn activate(&mut self, host: &Host, home: &Path, plan: Plan) -> Outcome<Session> {
+        let target = plan.target.clone();
+        let consumer = plan.consumer.clone();
+        let epoch = plan.epoch;
+        let session = self.acquire(host, home, plan).await?;
+        let scope = self.scopes.get_mut(&target).ok_or_else(stale)?;
+        scope.updating = true;
+        let result = scope.subscribe(host, epoch, consumer).await;
+        scope.updating = false;
+        result?;
+        host.current(epoch)?;
+        Ok(session)
     }
 
     /// Also used for a staged candidate. It must be able to prove readiness
@@ -206,6 +262,7 @@ impl Worker {
                 revision: 1,
                 providers: plan.providers,
                 updating: false,
+                events: Events::default(),
             };
             let session = scope.handle();
             self.scopes.insert(plan.target.clone(), scope);
@@ -216,5 +273,12 @@ impl Worker {
         // reconciliation still owns this handle and can revise or drain it.
         host.current(plan.epoch)?;
         Ok(session)
+    }
+}
+
+#[cfg(test)]
+impl Worker {
+    pub(super) fn subscription(&self, target: &Target) -> Option<crate::CordisSubscription> {
+        self.scopes.get(target)?.events.subscription()
     }
 }

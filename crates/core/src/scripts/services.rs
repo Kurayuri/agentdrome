@@ -28,6 +28,7 @@ impl Core {
     pub fn start_script_services(self: &Arc<Self>) -> ScriptServices {
         let host = &self.scripts;
         let weak = Arc::downgrade(self);
+        let _ = host.owner.set(weak.clone());
         let monitor = host
             .mode
             .compare_exchange(CLI, SERVER, Ordering::AcqRel, Ordering::Acquire)

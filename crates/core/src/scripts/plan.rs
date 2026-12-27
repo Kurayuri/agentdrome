@@ -36,6 +36,7 @@ pub(crate) struct Plan {
     pub(super) plugin: CordisPlugin,
     pub(super) manifest: Manifest,
     pub(super) providers: Services,
+    pub(super) consumer: Option<Provider>,
     pub(super) epoch: u64,
 }
 
@@ -75,7 +76,7 @@ impl Resolver<'_> {
                 "A Cordis scope requires a selected query service",
             ));
         }
-        let providers = manifest
+        let providers: Services = manifest
             .requires
             .iter()
             .filter_map(|name| {
@@ -83,7 +84,28 @@ impl Resolver<'_> {
                     .map(|provider| (name.clone(), provider))
             })
             .collect();
+        // A dependent handler may temporarily disappear. Prefer a selected
+        // independent query as the owner of this target's event resources.
+        let consumer = manifest
+            .capabilities
+            .iter()
+            .filter(|cap| {
+                cap.version == 1 && cap.inject.iter().all(|id| providers.contains_key(id))
+            })
+            .filter(|cap| {
+                self.registry
+                    .resolve(&target.request(&cap.id), 1)
+                    .is_ok_and(|selection| selection.provider.id() == script.id)
+            })
+            .min_by_key(|cap| cap.inject.len())
+            .and_then(|cap| {
+                let key =
+                    ServiceKey::for_request(self.node, &target.request(&cap.id), &script.id, 1);
+                let generation = self.lifecycle.observe(self.registry, self.grants, &key);
+                (generation != 0).then_some(Provider { key, generation })
+            });
         Ok(Plan {
+            consumer,
             target,
             plugin: script.clone(),
             manifest: manifest.clone(),

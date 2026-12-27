@@ -123,7 +123,7 @@ pub(super) async fn one(
     worker.remember(plans.iter().map(|plan| plan.target.clone()).collect());
     for plan in plans {
         host.current(epoch)?;
-        if let Err(error) = worker.acquire(host, core.store.home(), plan).await {
+        if let Err(error) = worker.activate(host, core.store.home(), plan).await {
             // A publication conflict is not a failed mount. Conversely, a
             // concurrent unrelated publication must not hide a real failure.
             if error.code == "conflict" {

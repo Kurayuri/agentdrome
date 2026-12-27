@@ -1,5 +1,6 @@
 //! Each node home has one supervisor. A CLI call owns a temporary scope.
 //! The HTTP host additionally reconciles enabled scopes after publication.
+mod events;
 mod plan;
 mod recovery;
 mod services;
@@ -30,8 +31,9 @@ const MAX_SCOPES: usize = 64;
 
 pub(crate) struct Host {
     runtime: OnceLock<Outcome<CordisSupervisor>>,
+    owner: OnceLock<std::sync::Weak<Core>>,
     changes: watch::Receiver<u64>,
-    mode: AtomicU8,
+    mode: Arc<AtomicU8>,
     next: AtomicU64,
     workers: Mutex<BTreeMap<String, Arc<AsyncMutex<Worker>>>>,
 }
@@ -60,8 +62,9 @@ impl Host {
     pub fn new(changes: watch::Receiver<u64>) -> Self {
         Self {
             runtime: OnceLock::new(),
+            owner: OnceLock::new(),
             changes,
-            mode: AtomicU8::new(CLI),
+            mode: Arc::new(AtomicU8::new(CLI)),
             next: AtomicU64::new(1),
             workers: Mutex::default(),
         }
