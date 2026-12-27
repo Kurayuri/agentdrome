@@ -96,6 +96,24 @@ impl Settings {
         policy
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn managed_view(self) -> Value {
+        let mut view = self.view();
+        // Show the real requirement even while paused. An environment override
+        // may contact a provider when a saved usage-only plan is resumed.
+        view["requires_quota"] = json!(
+            self.saved.quota
+                || Self {
+                    paused: false,
+                    ..self
+                }
+                .effective()
+                .quota
+                || env(QUOTA).as_deref() == Some("1")
+        );
+        view
+    }
+
     pub fn view(self) -> Value {
         let overrides: Vec<_> = [SECONDS, QUOTA]
             .into_iter()

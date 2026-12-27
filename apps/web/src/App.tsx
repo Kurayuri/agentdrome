@@ -23,6 +23,7 @@ import {
   type Api,
 } from './api'
 import { Account } from './identity/Account'
+import { Management } from './management/Entry'
 import { AdminConnection, IdentitySession, useIdentity } from './identity/Identity'
 import { Login } from './identity/SignIn'
 import { consoleDiscovery } from './native/actions'
@@ -162,6 +163,7 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
             <span>快速操作</span>
             <kbd>Ctrl K</kbd>
           </button>
+          {admin && <Management />}
           <button className="btn identity-open" aria-label="登录与权限" title="登录与权限"
             onClick={() => setOverlay('identity')}>
             <ShieldCheck size={16} /><span>{admin ? '管理员' : '登录与权限'}</span>

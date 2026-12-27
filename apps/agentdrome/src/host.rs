@@ -30,6 +30,8 @@ pub struct App {
     serving: AtomicBool,
     #[cfg(target_os = "linux")]
     pub probes: crate::probes::Jobs,
+    #[cfg(target_os = "linux")]
+    pub management: crate::management::Management,
 }
 pub fn invalid() -> Fault {
     Fault::new("invalid_request", "Invalid request parameters")
@@ -68,6 +70,8 @@ impl App {
         Ok(Arc::new(Self {
             #[cfg(target_os = "linux")]
             probes,
+            #[cfg(target_os = "linux")]
+            management: crate::management::Management::open(core.store())?,
             core,
             network,
             relay: Relay::default(),
@@ -270,6 +274,10 @@ impl Handler for App {
     async fn handle(&self, peer: &str, req: Request, events: Events) -> Outcome<Value> {
         match self.core.node.role {
             Role::Node if self.network.hub().as_deref() == Some(peer) => {
+                #[cfg(target_os = "linux")]
+                if req.method == crate::management::RPC {
+                    return crate::management::peer(self, peer, req.params).await;
+                }
                 self.control(req, Origin::Remote).await
             }
             Role::Hub => {

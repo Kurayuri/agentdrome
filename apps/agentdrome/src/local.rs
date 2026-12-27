@@ -169,6 +169,59 @@ impl Controls {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn collection(&self, store: &Store) -> Outcome<Value> {
+        let settings = self.state.lock().map_err(storage)?.settings;
+        Ok(json!({"settings":settings.managed_view(),
+            "jobs":crate::worker::history(store,settings.effective())?}))
+    }
+
+    /// Management owns its own confirmation. Compute the diff without
+    /// allocating a second legacy ticket. Apply checks both the durable
+    /// revision and the exact effective policy under the scheduler lock.
+    #[cfg(target_os = "linux")]
+    pub fn managed_schedule(
+        &self,
+        store: &Store,
+        input: Value,
+        expected: Option<&Value>,
+    ) -> Outcome<Value> {
+        let mut state = self.state.lock().map_err(storage)?;
+        let command = serde_json::from_value(input).map_err(|_| invalid())?;
+        let next = match command {
+            Command::Configure { revision, schedule } => {
+                state.settings.changed(revision, schedule)?
+            }
+            Command::Pause { revision, paused } => state.settings.paused(revision, paused)?,
+            _ => return Err(invalid()),
+        };
+        let diff = json!({"before":state.settings.managed_view(), "after":next.managed_view()});
+        if let Some(expected) = expected {
+            if &diff != expected {
+                return Err(Fault::new("conflict", "Review the updated collection plan"));
+            }
+            self.publish_schedule(&mut state, store, next)?;
+            let actual = Settings::load(store)?.managed_view();
+            if actual != diff["after"] {
+                return Err(Fault::new("outcome_unknown", "Review the current schedule"));
+            }
+            return Ok(actual);
+        }
+        Ok(diff)
+    }
+
+    fn publish_schedule(&self, state: &mut State, store: &Store, next: Settings) -> Outcome<()> {
+        next.save(store)?;
+        state.settings = next;
+        // A redundant save must not trigger another network query.
+        self.schedule.send_if_modified(|value| {
+            let previous = *value;
+            *value = next.effective();
+            previous != *value
+        });
+        Ok(())
+    }
+
     fn execute(&self, store: &Store, principal: Principal, command: Command) -> Outcome<Response> {
         let mut state = self.state.lock().map_err(storage)?;
         if let Some(id) = principal.id() {
@@ -178,8 +231,46 @@ impl Controls {
                 .map_err(|_| Fault::new("unauthorized", "Session expired"))?;
         }
         state.pending.retain(|_, job| job.expires > Instant::now());
+        // Once an administrator has enrolled, changes from the old Web form
+        // must not bypass the management admission and step-up flow. Existing
+        // CLI automation and installations with no administrator still work.
+        #[cfg(target_os = "linux")]
+        if principal != Principal::Cli {
+            let requested = match &command {
+                Command::Confirm { operation_id } => {
+                    state.pending.get(operation_id).map(|p| &p.command)
+                }
+                _ => Some(&command),
+            };
+            if matches!(
+                requested,
+                Some(Command::Pause { .. } | Command::Configure { .. })
+            ) && store
+                .get::<Value>("console.identity.v1")
+                .map_err(storage)?
+                .is_some()
+            {
+                return Err(Fault::new(
+                    "forbidden",
+                    "Use administrator management to change collection settings",
+                ));
+            }
+        }
         let (capability, result) = match &command {
-            Command::Collection {} => return Ok(Response::ok(state.settings.view())),
+            Command::Collection {} => {
+                #[cfg(target_os = "linux")]
+                if principal != Principal::Cli
+                    && store
+                        .get::<Value>("console.identity.v1")
+                        .map_err(storage)?
+                        .is_some()
+                {
+                    let mut view = state.settings.view();
+                    view["managed"] = Value::Bool(true);
+                    return Ok(Response::ok(view));
+                }
+                return Ok(Response::ok(state.settings.view()));
+            }
             #[cfg(target_os = "linux")]
             Command::Probes {} => return Ok(Response::ok(crate::probes::status(store)?)),
             Command::Jobs {} => {
@@ -276,14 +367,7 @@ impl Controls {
                     }
                     _ => unreachable!(),
                 };
-                next.save(store)?;
-                state.settings = next;
-                // A redundant save must not trigger another network query.
-                self.schedule.send_if_modified(|value| {
-                    let previous = *value;
-                    *value = next.effective();
-                    previous != *value
-                });
+                self.publish_schedule(state, store, next)?;
                 return Ok(Response::ok(next.view()));
             }
             Command::Remember { label, days } => state.devices.issue(store, label, days)?,

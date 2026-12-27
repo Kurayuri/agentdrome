@@ -9,6 +9,8 @@ mod http;
 mod identity;
 mod library;
 mod local;
+#[cfg(target_os = "linux")]
+mod management;
 mod native;
 #[cfg(target_os = "linux")]
 mod probes;

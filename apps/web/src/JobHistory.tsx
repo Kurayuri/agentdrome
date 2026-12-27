@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { appName, record } from './contracts'
 import { useDashboard } from './dashboard'
-import { DataState, Table, number, time } from './ui'
+import { DataState, Empty, Table, number, time } from './ui'
 import { Pages, pageSize } from './UsagePages'
 
 const statuses = {
@@ -37,15 +37,13 @@ interface Attempt {
   retry_at?: number
   next_eligible_at?: number
 }
-interface Jobs {
+export interface Jobs {
   latest: Attempt[]
   history: Attempt[]
   limit: number
 }
 function Attempts() {
   const { api, local } = useDashboard()
-  const [archived, setArchived] = useState(false)
-  const [offset, setOffset] = useState(0)
   const query = useQuery({
     queryKey: ['local', local.id, 'jobs'],
     queryFn: async ({ signal }) => {
@@ -62,13 +60,25 @@ function Attempts() {
     },
     refetchInterval: 10000,
   })
-  const rows = (archived ? query.data?.history : query.data?.latest) ?? []
+  return (
+    <DataState query={{ ...query, supported: true }}>
+      {query.data && <JobTable jobs={query.data} />}
+    </DataState>
+  )
+}
+
+// Management may read a different node. Keep the table independent of the
+// local-only API so a remote view never falls back to this browser's host.
+export function JobTable({ jobs }: { jobs: Jobs }) {
+  const [archived, setArchived] = useState(false)
+  const [offset, setOffset] = useState(0)
+  const rows = archived ? jobs.history : jobs.latest
   const visible = rows.slice(offset, offset + pageSize)
   return (
     <>
       <div className="local-row">
         <small>
-          用量与配额分别计时，最多 {number(query.data?.limit)}{' '}
+          用量与配额分别计时，最多 {number(jobs.limit)}{' '}
           路并发。下次可执行时间以来源可用且定时采集开启为前提。
         </small>
         <button
@@ -81,7 +91,7 @@ function Attempts() {
           {archived ? '查看最近状态' : '查看执行历史'}
         </button>
       </div>
-      <DataState query={{ ...query, supported: true }} empty={visible.length ? undefined : '暂无任务记录'}>
+      {visible.length ? (
         <Table
           columns={['应用与任务', '触发与开始时间', '结果', '最近成功', archived ? '结束时间' : '下次可执行']}
         >
@@ -109,7 +119,7 @@ function Attempts() {
             </tr>
           ))}
         </Table>
-      </DataState>
+      ) : <Empty title="暂无任务记录" />}
       <Pages offset={offset} more={offset + pageSize < rows.length} onChange={setOffset} />
     </>
   )

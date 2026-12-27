@@ -11,6 +11,7 @@ export interface Schedule {
 }
 
 export interface Settings {
+  managed?: boolean
   revision: number
   configured: boolean
   paused?: boolean

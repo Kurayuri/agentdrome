@@ -150,6 +150,14 @@ fn change(app: &App, change: Change, apply: bool, expected: Option<&str>) -> Res
     );
     let fingerprint = peer.identity.fingerprint()?;
     let mut updates = vec![("paired", json!(peers))];
+    #[cfg(target_os = "linux")]
+    if role == Role::Node {
+        // Offline pairing never revives Web management permissions.
+        updates.push((
+            "management.delegation.v1",
+            json!({"revision":0,"destination":null,"scopes":[]}),
+        ));
+    }
     if role == Role::Hub {
         // Never let a different certificate inherit grants to the same UUID,
         // including after removal. Pins and membership change atomically.

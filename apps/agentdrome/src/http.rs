@@ -261,6 +261,18 @@ async fn cli(
     reply(app.dispatch(req, true).await)
 }
 
+#[cfg(target_os = "linux")]
+async fn management(
+    State(app): State<Arc<App>>,
+    Extension(principal): Extension<Principal>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Principal::Admin(admin) = principal else {
+        return reply(Err(Fault::new("forbidden", "Sign in as administrator")));
+    };
+    reply(crate::management::web(&app, admin, body).await)
+}
+
 async fn library(
     State(app): State<Arc<App>>,
     Extension(principal): Extension<Principal>,
@@ -313,6 +325,9 @@ pub async fn serve(
     let (controls, schedule) = Controls::open(app.core.store())?;
     #[cfg(target_os = "linux")]
     let identity_service = Arc::new(crate::identity::Identity::open(app.core.store(), port)?);
+    #[cfg(target_os = "linux")]
+    app.management
+        .attach(&app, controls.clone(), identity_service.clone())?;
     let gate = Gate {
         endpoint: endpoint.clone(),
         controls,
@@ -332,8 +347,10 @@ pub async fn serve(
         .route("/api/v1/confirm", post(confirm))
         .route("/api/v1/local", post(local))
         .route("/api/v1/library", post(library))
-        .route("/internal", post(cli))
-        .route_layer(middleware::from_fn_with_state(gate, authorized));
+        .route("/internal", post(cli));
+    #[cfg(target_os = "linux")]
+    let api = api.route("/api/v1/management", post(management));
+    let api = api.route_layer(middleware::from_fn_with_state(gate, authorized));
     #[cfg(target_os = "linux")]
     let api = api
         .route(

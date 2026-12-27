@@ -277,6 +277,7 @@ function Review({
 }
 
 function LocalControls() {
+  const { admin } = useIdentity()
   const { api, local } = useDashboard()
   const changeLogin = useContext(BrowserLogin)
   const settings = useSettings()
@@ -336,7 +337,14 @@ function LocalControls() {
       {settings.error ? (
         <Notice>{settings.error.message}</Notice>
       ) : settings.data ? (
-        <CollectionForm settings={settings.data} change={change} busy={busy} />
+        admin || settings.data.managed ? (
+          <section className="panel" aria-label="采集设置">
+            <div className="local-form">
+              <Effective settings={settings.data} />
+              <span>{admin ? '在顶部“管理中心”选择“采集计划”可调整或暂停本机采集。' : '请以管理员身份登录后在管理中心调整采集计划。'}</span>
+            </div>
+          </section>
+        ) : <CollectionForm settings={settings.data} change={change} busy={busy} />
       ) : (
         <Pending />
       )}
