@@ -91,15 +91,23 @@ fn explicit_fork_accepts_only_a_private_active_restored_rollout() {
     let rollout = branch.join(format!("rollout-example-{thread}.jsonl"));
     fs::write(&rollout, "{}").unwrap();
     fs::set_permissions(&rollout, Permissions::from_mode(0o600)).unwrap();
-    let mut fork = resume::Fork {
-        thread,
-        rollout: &rollout,
-        root,
-    };
+    let pinned = || (rollout.as_path(), rollout_stamp(&rollout).unwrap());
+    let before = pinned();
+    let mut fork = resume::Fork::capture(thread, before, root.clone()).unwrap();
     fork.verify().unwrap();
     fork.thread = Uuid::new_v4();
     assert!(fork.verify().is_err());
     fork.thread = thread;
+    fs::write(&rollout, "{\"replaced\":true}").unwrap();
+    assert!(fork.verify().is_err());
+    assert!(resume::Fork::capture(thread, before, root.clone()).is_err());
+    let fork = resume::Fork::capture(thread, pinned(), root.clone()).unwrap();
+    let replacement = branch.join("replacement");
+    fs::write(&replacement, "{\"replaced\":true}").unwrap();
+    fs::set_permissions(&replacement, Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&replacement, &rollout).unwrap();
+    assert!(fork.verify().is_err());
+    let fork = resume::Fork::capture(thread, pinned(), root).unwrap();
     fs::hard_link(&rollout, branch.join("alias")).unwrap();
     assert!(fork.verify().is_err());
 }

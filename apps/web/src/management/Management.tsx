@@ -23,6 +23,7 @@ const Login = lazy(() => import('./login/Login').then(({ Login }) => ({ default:
 const Plugins = lazy(() => import('./plugins/Plugins').then(({ Plugins }) => ({ default: Plugins })))
 const Instances = lazy(() => import('./instances/Instances').then(({ Instances }) => ({ default: Instances })))
 const Providers = lazy(() => import('./providers/Providers').then(({ Providers }) => ({ default: Providers })))
+const Sessions = lazy(() => import('./sessions/Sessions').then(({ Sessions }) => ({ default: Sessions })))
 const panels = {
   collection: ['采集计划', Collection],
   pairing: ['配对与委托', Pairing],
@@ -30,6 +31,7 @@ const panels = {
   instances: ['受管实例', Instances],
   providers: ['供应商与代理', Providers],
   plugins: ['插件与套件', Plugins],
+  sessions: ['会话与迁移', Sessions],
   history: ['操作记录', History],
 } as const
 

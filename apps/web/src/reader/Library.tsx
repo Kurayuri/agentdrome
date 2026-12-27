@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { BookOpen, HardDrive, Import } from 'lucide-react'
+import type { Fields } from '../contracts'
 import { Empty, Notice } from '../ui'
 import { download, readBundle } from './bundle'
 import { ensure, page, receipt, results, storage } from './data'
@@ -16,7 +17,14 @@ type ActiveDialog = 'import' | { proposal: Proposal } | { storage: Storage }
 
 const reference = ({ id, revision }: Summary) => ({ id, revision })
 
-export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
+interface Management {
+  target: string
+  canEdit: boolean
+  canExport: boolean
+  preview(action: 'sessions.archive' | 'sessions.hide' | 'sessions.import', input: Fields, done: () => void): Promise<void>
+}
+
+export function Library({ send, signal, management }: { send: Send; signal: AbortSignal; management?: Management }) {
   const [found, setFound] = useState<Found>()
   const [opened, setOpened] = useState<Opened>()
   const [dialog, setDialog] = useState<ActiveDialog>()
@@ -24,6 +32,13 @@ export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
   const [info, setInfo] = useState('')
   const [busy, setBusy] = useState('')
   const pending = useRef(false)
+
+  function changed() {
+    if (signal.aborted) return
+    setFound(undefined)
+    setOpened(undefined)
+    setInfo('阅读器已更新。请重新检索以查看结果。')
+  }
 
   // No query cache or background retries. Each button runs a single request.
   async function run(label: string, failure: string, work: () => Promise<void>) {
@@ -70,10 +85,10 @@ export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
       ensure(action !== 'hide' || item.origin === 'imported')
       const archived = action === 'archive' ? !item.archived : item.archived
       const hidden = action === 'hide' ? !item.hidden : item.hidden
-      const reply = await send({
-        action: 'invoke', capability: action === 'archive' ? 'sessions.archive' : 'sessions.hide',
-        input: { ...reference(item), ...(action === 'archive' ? { archived } : { hidden }) },
-      })
+      const capability = action === 'archive' ? 'sessions.archive' : 'sessions.hide'
+      const input = { ...reference(item), ...(action === 'archive' ? { archived } : { hidden }) }
+      if (management) return management.preview(capability, input, changed)
+      const reply = await send({ action: 'invoke', capability, input })
       ensure(reply.status === 'preview' && typeof reply.operation_id === 'string' && reply.operation_id)
       const plan = receipt(reply.result)
       ensure(
@@ -87,6 +102,10 @@ export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
   function upload(file: File) {
     void run('正在核对导入包…', '无法导入。请使用完整且不超过 2 MiB 的阅读器导出包。', async () => {
       const { bundle, digest } = await readBundle(file, signal)
+      if (management) {
+        setDialog(undefined)
+        return management.preview('sessions.import', { bundle }, changed)
+      }
       const reply = await send({ action: 'invoke', capability: 'sessions.import', input: { bundle } })
       ensure(reply.status === 'preview' && typeof reply.operation_id === 'string' && reply.operation_id)
       const plan = receipt(reply.result)
@@ -139,7 +158,7 @@ export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
     <>
       <div className="reader-bar">
         <div className="reader-line">
-          <button type="button" className="btn" disabled={!!busy} onClick={() => {
+          <button type="button" className="btn" disabled={!!busy || management?.canEdit === false} onClick={() => {
             setError('')
             setInfo('')
             setDialog('import')
@@ -156,12 +175,16 @@ export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
       {(busy || info) && !dialog && <p className="helper" role="status">{busy || info}</p>}
       <div className={'reader-browse' + (opened ? ' reading' : '')}>
         <SearchList
+          managed={!!management}
           found={found} busy={!!busy} search={search} selected={opened?.page.session.id}
           open={(item: Match) => read(item, item.match_index ?? 0, [], item.match_index)}
         />
         {opened ? (
           <Conversation
+            managed={!!management}
             item={opened}
+            canEdit={management?.canEdit}
+            canExport={management?.canExport}
             busy={!!busy}
             close={() => setOpened(undefined)}
             navigate={(offset, back) => read(opened.page.session, offset, back, opened.match)}
@@ -177,7 +200,7 @@ export function Library({ send, signal }: { send: Send; signal: AbortSignal }) {
         )}
       </div>
       {dialog === 'import' ? (
-        <ImportDialog error={error} busy={!!busy} close={close} upload={upload} />
+        <ImportDialog error={error} busy={!!busy} close={close} upload={upload} target={management?.target} />
       ) : dialog && 'proposal' in dialog ? (
         <ChangeReview proposal={dialog.proposal} close={close} confirm={confirm} />
       ) : dialog ? (

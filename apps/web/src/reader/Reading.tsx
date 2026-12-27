@@ -13,10 +13,10 @@ function excerpt(item: Match) {
   return line.slice(item.title.length).trimStart()
 }
 
-function Tags({ item }: { item: Summary }) {
+function Tags({ item, managed }: { item: Summary; managed?: boolean }) {
   return (
     <span className="reader-tags">
-      <span>{item.origin === 'live' ? '本机会话' : '导入副本'}</span>
+      <span>{item.origin === 'live' ? (managed ? '目标会话' : '本机会话') : '导入副本'}</span>
       {item.archived && <span>已归档</span>}
       {item.hidden && <span>已隐藏</span>}
       {item.partial && <span>末行未写完</span>}
@@ -25,6 +25,7 @@ function Tags({ item }: { item: Summary }) {
 }
 
 type SearchProps = {
+  managed?: boolean
   found?: Found
   selected?: string
   busy: boolean
@@ -32,7 +33,7 @@ type SearchProps = {
   open: (match: Match) => void
 }
 
-export function SearchList({ found, selected, busy, search, open }: SearchProps) {
+export function SearchList({ found, selected, busy, search, open, managed }: SearchProps) {
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<Scope>('all')
   function submit(e: FormEvent) {
@@ -56,7 +57,7 @@ export function SearchList({ found, selected, busy, search, open }: SearchProps)
     <section className="panel reader-list" aria-label="会话检索">
       <form method="post" onSubmit={submit} autoComplete="off">
         <label className="field">
-          检索本机会话
+          {managed ? '检索目标会话' : '检索本机会话'}
           <input
             type="search" placeholder="关键词或会话 ID" maxLength={256} value={query}
             onChange={(e) => setQuery(e.target.value)} spellCheck={false}
@@ -88,7 +89,7 @@ export function SearchList({ found, selected, busy, search, open }: SearchProps)
                   className="reader-hit" onClick={() => open(item)}
                 >
                   <span className="reader-line">
-                    <Tags item={item} />
+                    <Tags item={item} managed={managed} />
                     <small>{number(item.messages)} 条消息</small>
                   </span>
                   <strong dir="auto">{item.title}</strong>
@@ -122,7 +123,10 @@ export function SearchList({ found, selected, busy, search, open }: SearchProps)
 }
 
 type ReadingProps = {
+  managed?: boolean
   item: Opened
+  canEdit?: boolean
+  canExport?: boolean
   busy: boolean
   close: () => void
   change: (action: 'archive' | 'hide') => void
@@ -130,7 +134,7 @@ type ReadingProps = {
   navigate: (offset: number, back: number[]) => void
 }
 
-export function Conversation({ item, busy, close, change, save, navigate }: ReadingProps) {
+export function Conversation({ item, busy, close, change, save, navigate, managed, canEdit = true, canExport = true }: ReadingProps) {
   const { page: { session, messages, next_offset }, offset, back, match } = item
   const title = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
@@ -151,7 +155,7 @@ export function Conversation({ item, busy, close, change, save, navigate }: Read
           <button type="button" className="link" onClick={close} disabled={busy}>
             <ArrowLeft size={16} /> 返回结果
           </button>
-          <Tags item={session} />
+          <Tags item={session} managed={managed} />
         </div>
         <h2 ref={title} tabIndex={-1} dir="auto">{session.title}</h2>
         <details>
@@ -162,15 +166,15 @@ export function Conversation({ item, busy, close, change, save, navigate }: Read
           {session.origin === 'live' && <div>原始目录 · {session.native_archived ? '已归档' : '未归档'}</div>}
         </details>
         <div className="reader-line">
-          <button type="button" className="btn small" disabled={busy} onClick={() => change('archive')}>
+          <button type="button" className="btn small" disabled={busy || !canEdit} onClick={() => change('archive')}>
             <ArchiveIcon /> {session.archived ? '取消归档' : '归档'}
           </button>
           {session.origin === 'imported' && (
-            <button type="button" className="btn small" disabled={busy} onClick={() => change('hide')}>
+            <button type="button" className="btn small" disabled={busy || !canEdit} onClick={() => change('hide')}>
               <HideIcon /> {session.hidden ? '恢复显示' : '隐藏副本'}
             </button>
           )}
-          <button type="button" className="btn small" disabled={busy || session.partial} onClick={save}>
+          <button type="button" className="btn small" disabled={busy || session.partial || !canExport} onClick={save}>
             <Download /> 导出 JSON
           </button>
         </div>

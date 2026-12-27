@@ -4,7 +4,8 @@ import type { Counts, Proposal, Storage } from './protocol'
 
 type Dialog = { close: () => void }
 
-export function ImportDialog({ close, error, busy, upload }: Dialog & {
+export function ImportDialog({ close, error, busy, upload, target }: Dialog & {
+  target?: string
   error: string
   busy: boolean
   upload: (file: File) => void
@@ -24,7 +25,7 @@ export function ImportDialog({ close, error, busy, upload }: Dialog & {
       <form method="post" onSubmit={preview}>
         <div className="modal-body">
           <p>选择本阅读器导出的 JSON 文本包，最大 2 MiB。请只使用有权读取的对话。</p>
-          <small>预览时将对话交给本机阅读器核对。确认后新增独立副本，不覆盖原始会话或已有副本。</small>
+          <small>预览时将对话交给{target ? '目标节点「' + target + '」的' : '本机'}阅读器核对。确认后新增独立副本，不覆盖原始会话或已有副本。</small>
           <label className="field">
             文本包
             <input

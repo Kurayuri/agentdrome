@@ -124,7 +124,7 @@ impl Grant {
 #[derive(Default)]
 pub struct Library(RwLock<Option<Grant>>);
 
-async fn check_plugin(core: &Core, generation: u64) -> Outcome<()> {
+pub(crate) async fn check_plugin(core: &Core, generation: u64) -> Outcome<()> {
     // Authorization is specific to the reviewed reader, including all of its
     // read and write operations. A registry change invalidates the grant.
     let manifest = core

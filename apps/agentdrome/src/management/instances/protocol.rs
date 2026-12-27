@@ -221,6 +221,7 @@ impl Client {
                 params["path"] = json!(source.rollout);
                 params["excludeTurns"] = json!(true);
                 let forked = self.request("thread/fork", params).await?;
+                source.verify()?;
                 if forked["thread"]["id"] == source.thread.to_string()
                     || forked["thread"]["forkedFromId"] != source.thread.to_string()
                 {

@@ -19,10 +19,47 @@ use uuid::Uuid;
 pub(super) struct Fork<'a> {
     pub thread: Uuid,
     pub rollout: &'a Path,
-    pub root: PathBuf,
+    root: PathBuf,
+    stamp: RolloutStamp,
 }
 
-impl Fork<'_> {
+pub(in crate::management) type RolloutStamp = (u64, u64, u64, i64, i64);
+
+pub(in crate::management) fn rollout_stamp(path: &Path) -> Outcome<RolloutStamp> {
+    let meta = path.symlink_metadata().map_err(|_| changed())?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o077 != 0
+        || meta.uid() != geteuid().as_raw()
+        || path.canonicalize().as_deref().ok() != Some(path)
+    {
+        return Err(changed());
+    }
+    Ok((
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    ))
+}
+
+impl<'a> Fork<'a> {
+    pub(super) fn capture(
+        thread: Uuid,
+        (rollout, stamp): (&'a Path, RolloutStamp),
+        root: PathBuf,
+    ) -> Outcome<Self> {
+        let fork = Self {
+            thread,
+            rollout,
+            root,
+            stamp,
+        };
+        fork.verify()?;
+        Ok(fork)
+    }
+
     pub fn verify(&self) -> Outcome<()> {
         let components = self
             .rollout
@@ -34,7 +71,6 @@ impl Fork<'_> {
         let [digest, "codex", "sessions", folders @ .., name] = components.as_slice() else {
             return Err(changed());
         };
-        let file = self.rollout.symlink_metadata().map_err(|_| changed())?;
         if self.thread.is_nil()
             || digest.len() != 64
             || !digest
@@ -46,11 +82,7 @@ impl Fork<'_> {
                 .all(|s| matches!(s.len(), 2 | 4) && s.bytes().all(|b| b.is_ascii_digit()))
             || !name.starts_with("rollout-")
             || !name.ends_with(&format!("-{}.jsonl", self.thread))
-            || !file.is_file()
-            || file.nlink() != 1
-            || file.mode() & 0o077 != 0
-            || file.uid() != geteuid().as_raw()
-            || self.rollout.canonicalize().as_deref().ok() != Some(self.rollout)
+            || rollout_stamp(self.rollout)? != self.stamp
         {
             return Err(changed());
         }
@@ -87,23 +119,24 @@ pub(in crate::management) async fn resume_start(
     project: &Path,
     guard: Value,
     thread: Uuid,
-    rollout: &Path,
+    rollout: (&Path, RolloutStamp),
 ) -> Outcome<Value> {
+    // Pin the restored file before account checks and client initialization.
+    // The protocol verifies it again on either side of thread/fork.
+    let fork = Fork::capture(
+        thread,
+        rollout,
+        ctx.app
+            .core
+            .store()
+            .home()
+            .join("data/session-migration/restored"),
+    )?;
     if resume_preview(ctx, id, account_id, project).await?.guard != guard {
         return Err(changed());
     }
     let table = Catalog::load(ctx)?;
     let row = table.owned(&ctx.actor.owner, id)?;
-    let fork = Fork {
-        thread,
-        rollout,
-        root: ctx
-            .app
-            .core
-            .store()
-            .home()
-            .join("data/session-migration/restored"),
-    };
     fork.verify()?;
     execute(ctx, row, guard, Extension::Resume(fork), None).await
 }

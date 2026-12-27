@@ -26,7 +26,9 @@ use uuid::Uuid;
 
 use integrations::{Extension, Purpose};
 pub(super) use integrations::{proxy_preview, proxy_start};
-pub(super) use resume::{resume_preview, resume_start, workspace, workspaces};
+pub(super) use resume::{
+    RolloutStamp, resume_preview, resume_start, rollout_stamp, workspace, workspaces,
+};
 pub use runtime::Runtime;
 
 const APP: &str = "codex";

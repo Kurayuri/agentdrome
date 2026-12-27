@@ -10,6 +10,7 @@ mod login;
 mod pairing;
 mod plugins;
 mod providers;
+mod sessions;
 
 use crate::{
     host::{App, invalid},
@@ -38,6 +39,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &login::Login,
         &instances::Instances,
         &providers::Providers,
+        &sessions::Sessions,
         &plugins::Plugins,
     ]
 }
@@ -72,6 +74,7 @@ pub struct Management {
     pairing: pairing::State,
     login: login::Sessions,
     instances: instances::Runtime,
+    sessions: sessions::Access,
     uploads: plugins::Uploads,
     permits: Semaphore,
     // Orders admission with grant changes. Underlying handlers also check the
@@ -87,6 +90,7 @@ impl Management {
             pairing: Default::default(),
             login: Default::default(),
             instances: Default::default(),
+            sessions: Default::default(),
             uploads: Default::default(),
             permits: Semaphore::new(24),
             mutation: Arc::new(AsyncMutex::new(())),
