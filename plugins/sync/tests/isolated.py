@@ -1,4 +1,5 @@
 """Drive real one-shot plugin processes using two disposable roots and no user services."""
+from hashlib import sha256
 from pathlib import Path
 import json
 import os
@@ -13,6 +14,7 @@ class Host:
     def __init__(self, home, role):
         self.home = home
         self.role = role
+        self.collector = None
         self.reject_ingest = False
         self.hub_id = "original-hub" if role == "node" else None
 
@@ -29,6 +31,9 @@ class Host:
         with subprocess.Popen([BIN / ("agentdrome-" + plugin)], env=env, cwd=directory,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
             request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": request}
+            if plugin == "sync" and self.collector is not None:
+                request["resolved"] = {"usage.collect": {"id": "fixture", "version": "1"},
+                                       "telemetry.compare": {}}
             while True:
                 proc.stdin.write(json.dumps(request) + "\n")
                 proc.stdin.flush()
@@ -43,6 +48,8 @@ class Host:
                 request = {"jsonrpc": "2.0", "id": frame["id"]}
                 if params["capability"] == "runtime.transcripts":
                     request["result"] = {"roots": []}
+                elif self.collector is not None and params["capability"] == "usage.collect":
+                    request["result"] = self.collector(params["input"])
                 elif self.reject_ingest and params["capability"] == "telemetry.ingest":
                     request["error"] = {"message": "fixture rejection"}
                 else:
@@ -50,6 +57,60 @@ class Host:
 
 
 class Delivery(unittest.TestCase):
+    def test_only_separate_pages_can_correct_the_same_usage_event(self):
+        with tempfile.TemporaryDirectory() as temp:
+            node = Host(Path(temp) / "node", "node")
+            hub = Host(Path(temp) / "hub", "hub")
+            first = dict(id="event", at=23, app="codex", provider="native", model="demo",
+                         source="session", input=10, output=5, revision=0)
+            update = dict(first, revision=1, input=11)
+            legacy = "codex_session:thread-v1:part:usage:resp_42"
+            alias = "codex_session:supplement-v2:" + sha256(legacy.encode()).hexdigest()
+
+            def sync(records, cursor, prior, review=False):
+                cursors = []
+
+                def collect(request):
+                    cursors.append(request["cursor"])
+                    return dict(records=records, cursor=cursor, has_more=False)
+
+                node.collector = collect
+                if review:
+                    check = node.call("telemetry.review", {"candidate": "fixture"}, "sync")
+                    self.assertEqual(check["reason"], "duplicate_event")
+                    cursors.clear()
+                result = node.call("telemetry.sync", {"quota": False}, "sync")
+                self.assertEqual(cursors, [prior])
+                return result
+
+            for records in ([first, update], [first, first], [dict(first, id=legacy), dict(update, id=alias)]):
+                result = sync(records, "p1", None, review=True)
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["usage"]["error"], "usage_collect_or_price_failed")
+                health = node.call("telemetry.health", {}, "sync")
+                self.assertEqual((health["pending"], health["staged"], health["quarantined"]), (0, 0, 0))
+                self.assertNotIn("checkpoint", health["usage"])
+                self.assertEqual(node.call("telemetry.summary", {})["requests"], 0)
+
+            # Correct the malformed page and send the revision on its own next
+            # page. Losing either receipt must never strand later deliveries.
+            def deliver(records, cursor, prior, change):
+                self.assertEqual(sync(records, cursor, prior)["status"], "ok")
+                batch = node.call("telemetry.pending", {"lane": "usage"}, "sync")
+                self.assertEqual(hub.call("telemetry.ingest", batch["batch"])[change], len(records))
+                replay = hub.call("telemetry.ingest", batch["batch"])
+                self.assertEqual((replay["duplicates"], replay["conflicts"]), (len(records), 0))
+                node.call("telemetry.ack", {"lane": "usage", "id": batch["id"], "digest": batch["digest"]}, "sync")
+
+            deliver([first, dict(first, id="other")], "p1", None, "inserted")
+            self.assertEqual(sync([first, update], "p2", "p1")["status"], "failed")
+            self.assertEqual(node.call("telemetry.summary", {})["input"], 20)
+            deliver([update], "p2", "p1", "updated")
+            self.assertEqual(node.call("telemetry.health", {}, "sync")["pending"], 0)
+            for host in (node, hub):
+                totals = host.call("telemetry.summary", {})
+                self.assertEqual((totals["requests"], totals["input"]), (2, 21))
+
     def test_mixed_gateway_receipt_retains_only_the_actual_conflict(self):
         with tempfile.TemporaryDirectory() as temp:
             hub = Host(Path(temp) / "hub", "hub")

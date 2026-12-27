@@ -3,6 +3,8 @@ use agentdrome_metrics::{Observation, Usage};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 // Each usage page needs at most collect + quote + ingest. Keep room for
@@ -28,6 +30,11 @@ struct Page {
     deferred: u64,
 }
 
+pub(super) fn event_key(row: &Value) -> Result<Cow<'_, str>> {
+    let id = row["id"].as_str().context("missing event ID")?;
+    Ok(agentdrome_metrics::observed::supplement_ref(id).map_or(Cow::Borrowed(id), Cow::Owned))
+}
+
 fn usages(queue: &Queue, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<Prepared> {
     let old = queue.checkpoint()?;
     let cursor = cursor.filter(|_| {
@@ -35,7 +42,7 @@ fn usages(queue: &Queue, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<
             c.compatible(queue.collector.as_ref())
         })
     });
-    let page = scan(queue, cursor, call)?;
+    let mut page = scan(queue, cursor, call)?;
     // A collector may lose its cache without changing its binary or cursor
     // format. Restart at the beginning instead of accepting a foreign offset.
     if cursor.is_some()
@@ -44,7 +51,18 @@ fn usages(queue: &Queue, cursor: Option<&str>, call: &mut Invoke<'_>) -> Result<
             || prior.source_id != new.source_id
             || prior.cursor_version != new.cursor_version)
     {
-        return scan(queue, None, call);
+        page = scan(queue, None, call)?;
+    }
+    // A lost receipt replays the entire page. Two revisions of one event
+    // could conflict on replay after the newer one was committed. A later
+    // page can still correct an earlier one, in delivery order.
+    let records = page.batch["records"]
+        .as_array()
+        .context("missing records")?;
+    let mut seen = HashSet::with_capacity(records.len());
+    for record in records {
+        let key = event_key(record)?;
+        ensure!(seen.insert(key), "duplicate event in usage page");
     }
     Ok(page)
 }

@@ -92,10 +92,7 @@ impl Cache {
 pub(super) fn unique(db: &Connection, key: &str, records: &[Value]) -> Result<bool> {
     let mut insert = db.prepare_cached("INSERT OR IGNORE INTO seen(slot,event) VALUES(?1,?2)")?;
     for row in records {
-        let id = row["id"].as_str().context("missing event ID")?;
-        let public =
-            agentdrome_metrics::observed::supplement_ref(id).unwrap_or_else(|| id.to_owned());
-        let hash = Sha256::digest(public.as_bytes());
+        let hash = Sha256::digest(collect::event_key(row)?.as_bytes());
         if insert.execute((key, &hash[..]))? != 1 {
             return Ok(false);
         }
