@@ -92,9 +92,46 @@ try {
   const paused = await approve(page, local, '创建加密备份', { phase: 'completed', expected: ['保持维护模式'] })
   await restored(local, paused)
   await panel.getByText(/当前版本 .*维护模式/).waitFor()
+  const stopped = () => JSON.parse(readFileSync(join(host.state, 'supervisor/state.json'), 'utf8')).paused
+  async function beginRollback() {
+    await button(panel, '回退到 ' + base.version).click()
+    await review(page, { expected: [base.sha256, '失败或中断时保持维护模式'] })
+    const row = await untilUpdate(() => {
+      const first = journal(local)?.history[0]
+      return first?.change.type === 'rollback' && first.phase === 'preparing' && first
+    }, 'No durable rollback marker')
+    assert.equal(stopped(), true, 'Do not persist a start before the candidate is ready')
+    return row
+  }
+  async function checkStopped(previous, attempt) {
+    const failed = await waitReceipt(local, previous.id, 'recovered')
+    assert.equal(failed.id, attempt.id)
+    assert.equal(journal(local).active.sha256, next.sha256)
+    assert.equal(stopped(), true)
+    await restored(local, failed)
+    await panel.getByText(/当前版本 .*维护模式/).waitFor()
+    return failed
+  }
+  step('Keep the business stopped if rollback preparation fails')
+  const attempt = await beginRollback()
+  const targetMarker = join(releases.folder, 'base/fixture-release')
+  const targetContents = readFileSync(targetMarker)
+  let failed
+  try {
+    writeFileSync(targetMarker, Buffer.from('edited after admission'))
+    failed = await checkStopped(paused, attempt)
+  } finally {
+    writeFileSync(targetMarker, targetContents)
+  }
+  step('Keep the business stopped after an interrupted maintenance rollback')
+  const interrupted = await beginRollback()
+  await host.stop('SIGKILL')
+  await host.start()
+  await checkStopped(failed, interrupted)
   step('Rollback from maintenance on the latest dataset, retaining all later receipts')
   const rollback = await approve(page, local, '回退到 ' + base.version, { expected: [base.sha256] })
   await restored(local, rollback)
+  assert.equal(stopped(), false)
   assert.equal(journal(local).active.sha256, base.sha256)
   assert.equal(journal(local).previous, null)
   assert.equal(await button(panel, '回退到 ' + next.version).count(), 0)

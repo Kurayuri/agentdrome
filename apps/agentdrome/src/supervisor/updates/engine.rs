@@ -81,11 +81,19 @@ impl Engine {
         self.state.active.is_some()
     }
 
-    pub fn activates(&self) -> bool {
-        self.state
-            .history
-            .front()
-            .is_some_and(|row| row.change.switch())
+    /// Only the trial and candidate may run during a rollback requested
+    /// from maintenance. A failed or interrupted rollback must restore the
+    /// stopped service, even if a previous manager persisted a start first.
+    pub fn rollback_paused(&self) -> Option<bool> {
+        let row = self.state.history.front()?;
+        if !row.maintenance || !matches!(row.change, Change::Rollback {}) {
+            return None;
+        }
+        match row.phase {
+            Phase::Probe | Phase::Starting => Some(false),
+            Phase::Reverting => Some(true),
+            _ => None,
+        }
     }
 
     fn index(&self) -> Result<Catalog> {

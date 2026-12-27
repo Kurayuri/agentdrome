@@ -29,6 +29,7 @@ impl Deployment {
         let mut term = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         loop {
+            driver.select_mode()?;
             let launch = if driver.state.paused {
                 Ok(None)
             } else {
@@ -140,6 +141,29 @@ impl Driver {
         write_private(&self.journal, &serde_json::to_vec(&self.state)?)
     }
 
+    fn select_mode(&mut self) -> Result<()> {
+        if let Some(paused) = self.updates.rollback_paused() {
+            self.state.paused = paused;
+            // Trial/launch override the stopped mode in memory only. On
+            // recovery also repair an earlier start left on disk.
+            if paused {
+                self.persist()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn complete_update(&mut self) -> Result<()> {
+        if self.updates.rollback_paused() == Some(false) {
+            // The real child is healthy and ready. Write the service mode
+            // before committing the version. If interrupted between writes,
+            // the pending journal restores maintenance at the next launch.
+            self.state.unexpected_exit = None;
+            self.persist()?;
+        }
+        self.updates.complete()
+    }
+
     fn pause(&mut self) -> Result<()> {
         self.state.paused = true;
         self.state.unexpected_exit = Some(agentdrome_contracts::now());
@@ -215,11 +239,6 @@ impl Driver {
         self.pending = None;
         let Some(intent) = request.intent else {
             self.updates.begin(request.id)?;
-            if self.state.paused && self.updates.activates() {
-                self.state.paused = false;
-                self.state.unexpected_exit = None;
-                self.persist()?;
-            }
             return Ok(Some(Next::Upgrade));
         };
         let next = match intent {
@@ -347,7 +366,7 @@ impl Driver {
                 if process.child.try_wait()?.is_some() {
                     return Ok(Next::Crashed);
                 }
-                self.updates.complete()?;
+                self.complete_update()?;
                 self.deployment.port = port;
                 self.deployment.peers = peers;
                 process.ready = true;

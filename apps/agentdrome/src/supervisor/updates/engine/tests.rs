@@ -47,7 +47,7 @@ fn fill(engine: &mut Engine) {
     }
 }
 
-fn accept(engine: &mut Engine, change: Change) -> Result<Uuid> {
+fn accept(engine: &mut Engine, change: Change, maintenance: bool) -> Result<Uuid> {
     let snapshot = match change {
         Change::Verify { archive } | Change::Restore { archive } => {
             Some((build(), engine.find_archive(archive)?.clone()))
@@ -56,7 +56,7 @@ fn accept(engine: &mut Engine, change: Change) -> Result<Uuid> {
     };
     let id = Uuid::new_v4();
     let plan = Plan {
-        maintenance: false,
+        maintenance,
         snapshot,
         from: build(),
         to: build(),
@@ -72,13 +72,43 @@ fn accept(engine: &mut Engine, change: Change) -> Result<Uuid> {
         plan,
         Health {
             node: "device".into(),
-            maintenance: false,
+            maintenance,
             version: build().version,
             enabled: Default::default(),
             healthy: true,
         },
     )?;
     Ok(id)
+}
+
+#[test]
+fn failed_or_interrupted_rollback_returns_to_its_original_mode() -> Result<()> {
+    for phase in [Phase::Preparing, Phase::Probe, Phase::Starting] {
+        for (maintenance, restart) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (_home, deployment, mut engine) = fixture()?;
+            accept(&mut engine, Change::Rollback {}, maintenance)?;
+            engine.mark(phase)?;
+            assert_eq!(
+                engine.rollback_paused(),
+                (maintenance && phase != Phase::Preparing).then_some(false)
+            );
+            // Whether the live manager observes a failure or a new manager
+            // finds the interrupted journal, it must choose the same mode.
+            if restart {
+                drop(engine);
+                engine = Engine::open(&deployment)?;
+            } else {
+                assert!(engine.revert()?);
+            }
+            assert_eq!(engine.state.phase(), Some(Phase::Reverting));
+            assert_eq!(engine.rollback_paused(), maintenance.then_some(true));
+            engine.complete()?;
+            assert_eq!(engine.state.phase(), Some(Phase::Recovered));
+            // A later explicit service start must remain possible.
+            assert_eq!(engine.rollback_paused(), None);
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -90,7 +120,7 @@ fn full_history_rotates_only_the_oldest_unrelated_entry() -> Result<()> {
             engine.state.installation = Some(engine.state.history[HISTORY - 1].id);
         }
         let evicted = engine.state.history[HISTORY - 1 - usize::from(installed)].id;
-        accept(&mut engine, Change::Backup {})?;
+        accept(&mut engine, Change::Backup {}, false)?;
         assert_eq!(engine.state.history.len(), HISTORY);
         assert!(engine.find_archive(evicted).is_err());
         if let Some(id) = engine.state.installation {
@@ -118,7 +148,7 @@ fn selected_archive_and_installation_survive_rotation_and_restart() -> Result<()
         let proof = installed.map(|i| engine.state.history[i].id);
         engine.state.installation = proof;
         let old = engine.state.history[evicted].id;
-        let op = accept(&mut engine, Change::Verify { archive })?;
+        let op = accept(&mut engine, Change::Verify { archive }, false)?;
         assert_eq!(engine.find_archive(archive)?, &saved);
         assert!(engine.find_archive(old).is_err());
         drop(engine);
@@ -129,7 +159,7 @@ fn selected_archive_and_installation_survive_rotation_and_restart() -> Result<()
         assert_eq!(restarted.find_archive(archive)?, &saved);
         // No automatic replay. A fresh approval can still restore the same
         // backup after the interruption, even with a full history again.
-        let restore = accept(&mut restarted, Change::Restore { archive })?;
+        let restore = accept(&mut restarted, Change::Restore { archive }, false)?;
         restarted.begin(restore)?;
         assert_eq!(restarted.state.history.len(), HISTORY);
         assert_eq!(restarted.find_archive(archive)?, &saved);
