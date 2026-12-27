@@ -21,6 +21,7 @@ export interface TargetRef {
 }
 
 export interface QuotaTarget extends TargetRef {
+  account_revision?: number
   node: string
   app: string
   kind: 'native' | 'balance'

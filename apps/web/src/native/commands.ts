@@ -5,7 +5,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // Mirror Uuid::parse_str for migrated catalog IDs. The original string is
 // still required verbatim in the command and is part of the profile key.
-function identifier(value: unknown): value is string {
+export function identifier(value: unknown): value is string {
   if (typeof value !== 'string') return false
   if (value.startsWith('urn:uuid:')) return uuid.test(value.slice(9))
   if (value.startsWith('{') && value.endsWith('}')) return uuid.test(value.slice(1, -1))

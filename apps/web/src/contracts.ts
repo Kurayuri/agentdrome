@@ -167,6 +167,8 @@ export interface Request {
   fixed?: boolean
   /** Display check for a managed provider's login command. Never submitted. */
   accountRef?: string
+  /** Local verification context. Observation times never enter the RPC input. */
+  loginReview?: { node: string; version: string; failure?: { at?: number } }
 }
 
 export const roleName = (role: Host['role']) => ({ standalone: '单机', hub: '中心', node: '节点' })[role]
