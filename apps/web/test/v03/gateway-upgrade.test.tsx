@@ -94,6 +94,39 @@ it('keeps an independent selector and the old retry policy pinned', () => {
   expect(checkReapproval(summary, app, version)).toBeUndefined()
 })
 
+it('accepts a pinned external release label and rejects missing digests or control characters', () => {
+  function check(label: string, digest: string | null) {
+    const summary = plan()
+    for (const row of [summary.before, summary.after])
+      row.routing.selector = { id: 'custom', version: label, digest }
+    return checkReapproval(summary, app, version)
+  }
+  const hash = 'f'.repeat(64)
+  expect(check('custom build 7', hash)).toBeDefined()
+  expect(check('custom build 7', null)).toBeUndefined()
+  for (const invalid of ['', ' ', 'custom\nbuild', 'build\u0085'])
+    expect(check(invalid, hash)).toBeUndefined()
+})
+
+it('matches a later patch upgrade without rewriting the external selector or the candidate weights', () => {
+  const summary = plan()
+  for (const row of [summary.before, summary.after]) {
+    row.routing.selector = { id: 'third-party', version: 'custom build 7', digest: 'd'.repeat(64) }
+    row.routing.alternatives.pop()
+    for (const candidate of [row, row.routing.alternatives[0].route])
+      candidate.adapter.version = row === summary.before ? '0.3.0' : '0.3.1'
+  }
+  expect(checkReapproval(summary, app, '0.3.1')?.candidates.map(item => item.weight)).toEqual([7, 2])
+  summary.after.routing.selector.digest = 'e'.repeat(64)
+  expect(checkReapproval(summary, app, '0.3.1')).toBeUndefined()
+})
+
+it('refuses incompatible combinations of protocol, application and request filters', () => {
+  const route = member(2, false)
+  expect(pendingReapproval({ ...status, route: { ...route, protocol: 'anthropic' } }, version)).toBeUndefined()
+  expect(pendingReapproval({ ...status, app: 'agy', route: { ...route, app: 'agy' } }, version)).toBeUndefined()
+})
+
 it('offers only canonical supported upgrades, never downgrades or non-release versions', () => {
   const change = (from: string) => {
     const saved = member(2, false)

@@ -1,5 +1,5 @@
 import { record } from '../../contracts'
-import { sameFilters } from '../../proxy/filterPlan'
+import { compatibleStage, sameFilters } from '../../proxy/filterPlan'
 import { pinned, pinnedFilters, validStatus, type Route, type Status } from '../../proxy/routes'
 import { uuid } from './data'
 
@@ -26,9 +26,10 @@ function earlier(from: string, target: string) {
   return index >= 0 && old[index] < current[index]
 }
 
-function implementation(item: Route['adapter']) {
+function implementation(item: Route['adapter'], bundled: string) {
   return exact(item, ['id', 'version', 'digest']) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(item.id) &&
-    /^[A-Za-z0-9._+-]{1,128}$/.test(item.version) && (item.digest === null || /^[0-9a-f]{64}$/.test(item.digest))
+    item.version.trim().length > 0 && !/\p{Cc}/u.test(item.version) &&
+    (item.id === bundled ? item.digest === null : typeof item.digest === 'string' && /^[0-9a-f]{64}$/.test(item.digest))
 }
 
 // The saved route has one generation shared by every member. A preview's
@@ -37,17 +38,18 @@ function inspect(route: Current, app: string, saved: boolean) {
   if (!validStatus({ app, route, enabled: true, ready: false, message: '' }, app)) return
   const filters = pinnedFilters(route)
   if (!filters?.length || route.adapter.id !== 'gateway' || route.adapter.digest !== null) return
+  if (!filters.every(item => compatibleStage(item.stage, app, route.protocol))) return
   if (saved && (!uuid.test(route.generation ?? '') || route.generation === '00000000-0000-0000-0000-000000000000')) return
   const { routing } = route
   if (routing && (!exact(routing, ['selector', 'weight', 'alternatives', 'allow_retry']) ||
-    !implementation(routing.selector) || routing.alternatives.some(item => !exact(item, ['weight', 'route'])))) return
-  if (routing?.selector.id === 'routing-fixed' && (routing.selector.digest !== null ||
-      routing.selector.version !== route.adapter.version || routing.allow_retry)) return
+    !implementation(routing.selector, 'routing-fixed') || routing.alternatives.some(item => !exact(item, ['weight', 'route'])))) return
+  if (routing?.selector.id === 'routing-fixed' &&
+      (routing.selector.version !== route.adapter.version || routing.allow_retry)) return
   const candidates = pinned(route)
   const fields = [...sameFields, 'adapter', 'filters', ...(saved ? ['generation'] : [])]
   for (const { route: row } of candidates) {
     if (!exact(row, row === route && routing ? [...fields, 'routing'] : fields) ||
-        !implementation(row.adapter) || !uuid.test(row.provider_id) || !uuid.test(row.account_id) ||
+        !implementation(row.adapter, 'gateway') || !uuid.test(row.provider_id) || !uuid.test(row.account_id) ||
         !row.filters?.every(filter => exact(filter, Object.keys(filters[0]))) ||
         (saved && (row as Current).generation !== route.generation)) return
   }
