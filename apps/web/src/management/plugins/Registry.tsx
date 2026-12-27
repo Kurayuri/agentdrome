@@ -3,51 +3,60 @@ import type { Suite } from '../../contracts'
 import { SuiteMembers } from '../../PluginReport'
 import { Empty, Panel } from '../../ui'
 import { useControl } from '../control'
+import { ServiceDetails } from './ServiceDetails'
 import { names, type Inventory, type Plugin } from './model'
+import { count, distribution, implementation, origin, types } from './service-model'
 
 const visibility: Record<string, string> = { public: '公开', local: '仅本机', private: '私有' }
 const effect: Record<string, string> = { read: '读取', write: '写入', refresh: '刷新' }
 const scopes = { target: '应用与实例', application: '应用', global: '全局' }
 
-function origin(item: Plugin) {
-  if (item.execution === 'builtin') return '静态内置'
-  if (item.execution === 'cordis') return 'Cordis · Node.js'
-  if (item.builtin) return item.execution === 'process_v1' ? '随附程序 · v1' : '随附'
-  return '外部 v1'
-}
-
-function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory['bindings'] }) {
+function Implementation({ item, inventory }: { item: Plugin; inventory: Inventory }) {
   const { preview, allowed } = useControl()
+  const [service, choose] = useState('')
   const target = { id: item.id }
   const toggle = item.enabled ? 'plugins.disable' : 'plugins.enable'
   const grant = (capability: string, allow: boolean) => void preview('plugins.authorize', { ...target, capability, allow })
-  const active = bindings.filter(row => row.plugin === item.id)
+  const active = inventory.bindings.filter(row => row.plugin === item.id)
+  const bundled = distribution(item)
+  const standalone = !bundled && !item.package && item.execution !== 'cordis'
   return (
     <article className="pm-item" aria-label={'插件 ' + item.id}>
       <div className="pm-row">
         <strong>{item.id} · {item.version}</strong>
-        <small>{origin(item)} · {item.status === 'failed' ? '不可用' : item.enabled ? '已启用' : '已停用'}</small>
+        <small>{origin(item)} · 启用意图 {item.enabled ? '已启用' : '已停用'}</small>
       </div>
       <span>{item.name}</span>
+      <small>来源 {bundled ? '宿主发行包' : item.package ? '本地目录包' : '独立安装'}
+        {item.status === 'failed' && ' · 登记核验失败，请先检查插件'}
+        {item.status === 'pending' && ' · 等待登记'}</small>
       {item.package && <small>目录包 {item.package} · 可单独启停。更新、回退和卸载请在「目录包」中操作。</small>}
       {item.sha256 && <code>SHA-256 {item.sha256}</code>}
       <small>应用 {names(item.apps, '不限')} · 实例 {names(item.instances, '不限')}</small>
       <small>声明权限 {names(item.permissions)}</small>
       <small>实现 {names(item.capabilities.map(cap => cap.id))}</small>
-      {!!item.capabilities.length && <details>
+      {!!item.capabilities.length && <details onToggle={e => { if (!e.currentTarget.open) choose('') }}>
         <summary>查看能力版本与范围</summary>
-        {item.capabilities.map(cap => <div className="pm-row" key={cap.id}>
-          <span>{cap.id} · v{cap.version}</span>
-          <small>{visibility[cap.visibility] ?? cap.visibility} · {effect[cap.effect] ?? cap.effect}
-            {' · '}{scopes[cap.scope]} · {cap.bindable ? '可绑定' : '不可直接绑定'}</small>
+        {item.capabilities.map(cap => <div className="service-entry" key={cap.id}>
+          <div className="pm-row">
+            <span>{cap.id} · v{cap.version}</span>
+            <small>{visibility[cap.visibility] ?? cap.visibility} · {effect[cap.effect] ?? cap.effect}
+              {' · '}{scopes[cap.scope]} · {cap.bindable ? '可绑定' : '不可直接绑定'}</small>
+            <button className="btn small" aria-expanded={service === cap.id}
+              aria-label={(service === cap.id ? '收起服务 ' : '查看服务 ') + cap.id}
+              onClick={() => choose(service === cap.id ? '' : cap.id)}>
+              {service === cap.id ? '收起详情' : '查看服务'}
+            </button>
+          </div>
           {!!cap.inject?.length && <small>必需服务 {names(cap.inject)}</small>}
+          {service === cap.id && <ServiceDetails item={item} inventory={inventory} capability={cap} />}
         </div>)}
       </details>}
       <small>绑定 {active.length ? active.map(row =>
         [row.app || '全局', row.instance || '全部实例', row.capability].join(' / ')).join('、') : '无'}</small>
       <small>已授权 {names(item.grants)}</small>
       {!!item.missing_grants.length && <small>缺少授权 {names(item.missing_grants)}</small>}
-      {!item.builtin && item.requires.map(capability => {
+      {!bundled && item.requires.map(capability => {
         const granted = item.grants.includes(capability)
         return (
           <div className="pm-row" key={capability}>
@@ -57,13 +66,13 @@ function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory[
           </div>
         )
       })}
-      {!item.package && item.previous && <small>可回退至 {item.previous.version} · {item.previous.sha256}</small>}
+      {standalone && item.previous && <small>可回退至 {item.previous.version} · {item.previous.sha256}</small>}
       <div className="pm-row">
         <button className="btn small" disabled={!allowed(toggle) || (!item.enabled && item.status === 'failed')}
           onClick={() => void preview(toggle, target)}>{item.enabled ? '停用插件' : '启用插件'}</button>
-        {!item.package && item.previous && <button className="btn small" disabled={!allowed('plugins.rollback')}
+        {standalone && item.previous && <button className="btn small" disabled={!allowed('plugins.rollback')}
           onClick={() => void preview('plugins.rollback', target)}>回退插件</button>}
-        {!item.builtin && !item.package && <button className="btn small" disabled={!allowed('plugins.uninstall') || !!active.length || item.enabled}
+        {standalone && <button className="btn small" disabled={!allowed('plugins.uninstall') || !!active.length || item.enabled}
           onClick={() => void preview('plugins.uninstall', target)}>卸载插件</button>}
       </div>
     </article>
@@ -71,23 +80,29 @@ function Implementation({ item, bindings }: { item: Plugin; bindings: Inventory[
 }
 
 export function Registry({ data }: { data: Inventory }) {
+  const { node } = useControl()
   const [search, setSearch] = useState('')
-  const [external, setExternal] = useState(false)
+  const [category, select] = useState('')
   const needle = search.trim().toLowerCase()
-  const visible = data.plugins.filter(p => (!external || !p.builtin) &&
-    [p.id, p.name, ...p.capabilities.map(c => c.id)].some(value => value.toLowerCase().includes(needle)))
-    .sort((a, b) => Number(a.builtin) - Number(b.builtin))
+  const visible = data.plugins.filter(p => (category === 'installed' ? !distribution(p) : !category || implementation(p) === category) &&
+    [p.id, p.name, p.package || '', ...p.capabilities.map(c => c.id)].some(value => value.toLowerCase().includes(needle)))
+    .sort((a, b) => Number(distribution(a)) - Number(distribution(b)))
   return (
-    <Panel title="已登记插件" label="已登记插件">
+    <Panel title="已登记插件" label="已登记插件" extra={<small>{node.name} · {count(data.generation) ?
+      '登记表第 ' + data.generation + ' 代' : '未提供登记表代际'}</small>}>
       <div className="pm-section">
         <div className="pm-row">
-          <input type="search" placeholder="插件名称、标识或能力" aria-label="搜索插件" value={search}
+          <input type="search" placeholder="名称、标识、目录包或能力" aria-label="搜索插件" value={search}
             onChange={e => setSearch(e.target.value)} />
-          <label className="pm-check"><input type="checkbox" checked={external}
-            onChange={e => setExternal(e.target.checked)} />仅外部插件</label>
+          <select aria-label="筛选插件类型" value={category} onChange={e => select(e.target.value)}>
+            <option value="">全部类型</option>
+            <option value="installed">仅外部插件</option>
+            {Object.entries(types).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+          <small>显示 {visible.length} / {data.plugins.length} 个插件</small>
         </div>
-        <p>更新请到「安装与更新」选择同一插件的新版本。卸载前先解除绑定并停用，卸载会保留私有数据。</p>
-        {visible.length ? visible.map(item => <Implementation key={item.id} item={item} bindings={data.bindings} />) :
+        <p>展开能力查看实际服务与候选。单文件更新请到「安装与更新」，目录包在「目录包」中管理。卸载前先解除绑定并停用，卸载会保留私有数据。</p>
+        {visible.length ? visible.map(item => <Implementation key={node.id + '/' + item.id} item={item} inventory={data} />) :
           <Empty title="没有符合条件的插件" />}
       </div>
     </Panel>

@@ -1,0 +1,36 @@
+.service-entry, .service-detail, .service-result, .service-candidates, .service-candidate {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.service-entry { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.service-detail {
+  background: #f3f6fb;
+  padding: 12px;
+  border-radius: 8px;
+  margin-top: 6px;
+  color: #253150;
+}
+.service-detail form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.service-detail input { width: 100%; color: #253150; }
+.service-result { margin-top: 8px; }
+.service-candidates { margin-top: 4px; }
+.service-candidate { padding-top: 8px; border-top: 1px solid var(--line); }
+.service-waiting { color: #923b1d; }
+@media (max-width: 540px) {
+  .service-detail { padding: 10px; }
+  .service-entry .btn { min-height: 38px; height: auto; padding-block: 6px; }
+}
+@media (prefers-color-scheme: dark) {
+  .service-detail { --line: #3d4961; color: #e4ebf7; background: #1d2637; }
+  .service-detail strong, .service-detail small { color: #c3cfe5; }
+  .service-waiting { color: #ffc48a; }
+}

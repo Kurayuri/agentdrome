@@ -70,6 +70,7 @@ export interface PendingFile {
 }
 
 export interface Inventory {
+  generation?: number
   plugins: Plugin[]
   bindings: Binding[]
   pending: PendingFile[]
