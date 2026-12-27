@@ -79,7 +79,7 @@ export function Updates() {
   if (error) return <Notice>无法核验当前版本。请核对连接、独立管理组件和已签名的发行目录。服务切换期间连接会短暂中断。</Notice>
   if (!data) return <Pending />
   const enough = data.free >= data.required
-  const ready = enough && (data.healthy || data.maintenance)
+  const ready = data.healthy || data.maintenance
   return (
     <div className="updates">
       <section className="update-box" aria-label="实时版本">
@@ -92,15 +92,15 @@ export function Updates() {
         <small>Ed25519 目录签名公钥指纹 · {data.key_id}</small>
         {!enough && <Notice>可用空间不足，无法进行冷备份或版本切换。</Notice>}
       </section>
-      <Catalog report={data} ready={ready} />
+      <Catalog report={data} ready={ready && enough} />
       {node.role === 'hub' && node.id === local.id && allowed('updates.fleet') && <Fleet current={data} />}
       <section className="update-box" aria-label="备份与操作记录">
         <div className="update-header">
           <strong>备份与操作记录</strong>
-          {allowed('updates.archive') && <button type="button" className="btn" disabled={!ready}
+          {allowed('updates.archive') && <button type="button" className="btn" disabled={!ready || !enough}
             onClick={() => void preview('updates.archive', { type: 'backup' })}>创建加密备份</button>}
         </div>
-        <small>最多保留 16 条记录，含当前版本的切换凭据。密钥单独保存在目标设备。核验与恢复会暂停业务，隔离恢复保留现有数据，副本需重新授权。</small>
+        <small>最多保留 16 条记录，含当前版本的切换凭据。密钥单独保存在目标设备。核验与恢复会暂停业务。核验不解档，隔离恢复按所选备份单独核对空间，保留现有数据，副本需重新授权。</small>
         {data.history.map(row => <Archive key={row.id} row={row} ready={ready} />)}
       </section>
     </div>

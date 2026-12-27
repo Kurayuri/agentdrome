@@ -20,6 +20,28 @@ pub(super) struct Archives {
     keys: PathBuf,
 }
 
+const ENTRY_BYTES: u64 = 8192;
+const MARGIN: u64 = 32 * 1024 * 1024;
+
+pub(super) fn backup_space(home: &Path) -> Result<u64> {
+    size(home, &mut 0, 0)?
+        .checked_mul(2)
+        .and_then(|bytes| bytes.checked_add(MARGIN))
+        .context("oversized backup")
+}
+
+// Restore publishes a single staged directory by rename. The encrypted file
+// already exists. Use its recorded plaintext size, not today's live home.
+pub(super) fn restore_space(saved: &Backup, directories: u64) -> Result<u64> {
+    saved
+        .files
+        .checked_add(directories)
+        .and_then(|entries| entries.checked_mul(ENTRY_BYTES))
+        .and_then(|overhead| overhead.checked_add(saved.bytes))
+        .and_then(|bytes| bytes.checked_add(MARGIN))
+        .context("oversized restore")
+}
+
 fn size(dir: &Path, count: &mut usize, depth: usize) -> Result<u64> {
     ensure!(depth < 64, "deep home");
     let mut bytes = 0u64;
@@ -38,7 +60,7 @@ fn size(dir: &Path, count: &mut usize, depth: usize) -> Result<u64> {
         };
         bytes = bytes
             .checked_add(amount)
-            .and_then(|v| v.checked_add(8192))
+            .and_then(|v| v.checked_add(ENTRY_BYTES))
             .context("oversized backup")?;
     }
     Ok(bytes)
@@ -76,18 +98,14 @@ impl Archives {
         Ok(Self { data, keys })
     }
 
-    pub fn space(&self, home: &Path) -> Result<(u64, u64)> {
+    pub fn available(&self) -> Result<u64> {
         let parent = self
             .data
             .ancestors()
             .find(|p| p.exists())
             .context("missing backup disk")?;
         let stats = rustix::fs::statvfs(parent)?;
-        let free = stats.f_bavail.saturating_mul(stats.f_frsize);
-        let required = size(home, &mut 0, 0)?
-            .saturating_mul(2)
-            .saturating_add(32 * 1024 * 1024);
-        Ok((free, required))
+        Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
     }
 
     fn slots(&self, id: Uuid) -> (PathBuf, PathBuf) {
@@ -106,11 +124,14 @@ impl Archives {
         Ok(saved)
     }
 
-    pub fn verify(&self, home: &Path, saved: &Backup) -> Result<()> {
+    pub fn verify(&self, home: &Path, saved: &Backup) -> Result<u64> {
         let (archive, key) = self.slots(saved.id);
-        let actual = describe(saved.id, &supervised::verify(home, &archive, &key)?)?;
+        let snapshot = supervised::verify(home, &archive, &key)?;
+        let actual = describe(saved.id, &snapshot)?;
         ensure!(&actual == saved, "archive changed");
-        Ok(())
+        snapshot["directories"]
+            .as_u64()
+            .context("missing directory count")
     }
 
     pub fn restore(&self, home: &Path, selected: &Backup, id: Uuid, node: &str) -> Result<()> {
@@ -163,7 +184,13 @@ impl Archives {
         destination: &Path,
         node: &str,
     ) -> Result<()> {
-        self.verify(home, selected)?;
+        // Existing journal rows only include file count. Recheck with the
+        // full authenticated directory count before creating any contents.
+        let directories = self.verify(home, selected)?;
+        ensure!(
+            self.available()? >= restore_space(selected, directories)?,
+            "insufficient restore space"
+        );
         let (archive, key) = self.slots(selected.id);
         supervised::restore(home, &archive, &key, destination, node)
     }

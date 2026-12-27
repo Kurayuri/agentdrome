@@ -1,8 +1,11 @@
 //! Appliance-side release journal. No ticket, key, input path, account data
 //! or executable argument is stored in this file. Every start selects a
 //! release by signed ID and digest. Only a live readiness message commits it.
+#[cfg(test)]
+mod tests;
+
 use super::{
-    archives::Archives,
+    archives::{Archives, backup_space, restore_space},
     catalog::{Build, Catalog, version},
     model::{Backup, Change, Health, Journal, Phase, Plan, Record, Reply, Report, Request},
 };
@@ -13,6 +16,8 @@ use agentdrome_platform::files::read_owned;
 use anyhow::{Context, Result, ensure};
 use std::{env, path::PathBuf};
 use uuid::Uuid;
+
+const HISTORY: usize = 16;
 
 pub(crate) struct Program {
     pub source: PathBuf,
@@ -35,7 +40,7 @@ impl Engine {
         } else {
             Journal::default()
         };
-        ensure!(state.history.len() <= 16, "invalid release history");
+        ensure!(state.history.len() <= HISTORY, "invalid release history");
         let mut result = Self {
             journal,
             state,
@@ -99,10 +104,26 @@ impl Engine {
         Ok(index)
     }
 
-    fn report(&self, current: &Health, pid: u32, index: &Catalog) -> Result<Report> {
+    fn required(&self, change: &Change) -> Result<u64> {
+        match change {
+            // Verification streams the existing archive without extracting it.
+            Change::Verify { .. } => Ok(0),
+            Change::Restore { archive } => restore_space(self.find_archive(*archive)?, 0),
+            _ => backup_space(&self.home),
+        }
+    }
+
+    fn report(
+        &self,
+        current: &Health,
+        pid: u32,
+        index: &Catalog,
+        change: &Change,
+    ) -> Result<Report> {
         let active = self.state.active.as_ref().unwrap_or(index.base()?);
         ensure!(index.get(&active.id)? == active, "active release missing");
-        let (free, required) = Archives::new(&self.home)?.space(&self.home)?;
+        let free = Archives::new(&self.home)?.available()?;
+        let required = self.required(change)?;
         Ok(Report {
             grant: None,
             installation: self.state.installation,
@@ -135,7 +156,7 @@ impl Engine {
 
     fn plan(&self, change: Change, health: &Health, pid: u32) -> Result<Plan> {
         let index = self.index()?;
-        let report = self.report(health, pid, &index)?;
+        let report = self.report(health, pid, &index, &change)?;
         let recovery =
             report.maintenance && !self.pending() && !matches!(change, Change::Switch { .. });
         ensure!(
@@ -210,6 +231,7 @@ impl Engine {
                 &health,
                 pid,
                 &self.index()?,
+                &Change::Backup {},
             )?))),
             Request::Preview { change, health } => {
                 Ok(Reply::Plan(Box::new(self.plan(change, &health, pid)?)))
@@ -224,39 +246,47 @@ impl Engine {
                 if checked.guard != guard {
                     return Ok(Reply::Conflict);
                 }
-                let before = self.state.clone();
-                self.state.active = Some(checked.from.clone());
-                if !health.maintenance {
-                    self.state.required = health.enabled;
-                }
-                self.state.history.push_front(Record {
-                    maintenance: health.maintenance,
-                    id,
-                    node: checked.node,
-                    at: now(),
-                    change: checked.change,
-                    from: checked.from,
-                    to: checked.to,
-                    phase: Phase::Accepted,
-                    backup: None,
-                });
-                // Keep the health proof for the installed release while
-                // rotating unrelated backup receipts.
-                if self.state.history.len() > 16 {
-                    let pinned = self
-                        .state
-                        .history
-                        .back()
-                        .is_some_and(|r| Some(r.id) == self.state.installation);
-                    self.state.history.remove(if pinned { 15 } else { 16 });
-                }
-                if let Err(error) = self.mark(Phase::Accepted) {
-                    self.state = before;
-                    return Err(error);
-                }
+                self.accept(id, checked, health)?;
                 Ok(Reply::Accepted)
             }
         }
+    }
+
+    fn accept(&mut self, id: Uuid, checked: Plan, health: Health) -> Result<()> {
+        let before = self.state.clone();
+        if self.state.history.len() == HISTORY {
+            // Keep the installation proof AND the archive the cold phase
+            // must still find after this journal write and a possible restart.
+            let selected = checked.snapshot.as_ref().map(|(_, backup)| backup.id);
+            let installation = self.state.installation;
+            let oldest = self
+                .state
+                .history
+                .iter()
+                .rposition(|entry| Some(entry.id) != installation && Some(entry.id) != selected)
+                .context("invalid release history")?;
+            self.state.history.remove(oldest);
+        }
+        self.state.active = Some(checked.from.clone());
+        if !health.maintenance {
+            self.state.required = health.enabled;
+        }
+        self.state.history.push_front(Record {
+            maintenance: health.maintenance,
+            id,
+            node: checked.node,
+            at: now(),
+            change: checked.change,
+            from: checked.from,
+            to: checked.to,
+            phase: Phase::Accepted,
+            backup: None,
+        });
+        if let Err(error) = self.mark(Phase::Accepted) {
+            self.state = before;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn interrupt(&mut self) -> Result<()> {
@@ -288,11 +318,13 @@ impl Engine {
             index.verify(&run.to)?;
         }
         let storage = Archives::new(&self.home)?;
-        let (free, required) = storage.space(&self.home)?;
-        ensure!(free >= required, "insufficient backup space");
+        ensure!(
+            storage.available()? >= self.required(&run.change)?,
+            "insufficient space for the approved operation"
+        );
         match run.change {
             Change::Verify { archive } => {
-                storage.verify(&self.home, self.find_archive(archive)?)?
+                storage.verify(&self.home, self.find_archive(archive)?)?;
             }
             Change::Restore { archive } => {
                 storage.restore(&self.home, self.find_archive(archive)?, run.id, &run.node)?

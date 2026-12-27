@@ -71,6 +71,21 @@ it('allows maintenance rollback but never a fresh upgrade or a cached grant', as
   expect(screen.getByRole('button', { name: '回退到 0.3.8' }).disabled).toBe(false)
 })
 
+it('previews existing archives independently of free space needed for a new backup', async () => {
+  const backup = { id: 'saved', bytes: 40, files: 2, sha256: 'a'.repeat(64) }
+  const history = [{ id: backup.id, node: 'home', at: 1, change: { type: 'backup' },
+    from: active, to: active, phase: 'healthy', backup }]
+  const { preview, user } = setup({ state: { ...report, required: 10 ** 9, free: 10 ** 8, history } })
+  expect((await screen.findByRole('button', { name: '创建加密备份' })).disabled).toBe(true)
+  expect(screen.getByRole('button', { name: '切换到 0.3.10' }).disabled).toBe(true)
+  await user.click(screen.getByRole('button', { name: '核验备份' }))
+  await user.click(screen.getByRole('button', { name: '隔离恢复' }))
+  expect(preview.mock.calls).toEqual([
+    ['updates.archive', { type: 'verify', archive: 'saved' }],
+    ['updates.archive', { type: 'restore', archive: 'saved' }],
+  ])
+})
+
 it('blocks installation when the installation delegation is missing', async () => {
   setup({ live: { ...fleet, peers: [{ ...peer, delegated: false }] } })
   expect((await screen.findByRole('button', { name: '设为首台试点' })).disabled).toBe(true)
