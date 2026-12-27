@@ -1,5 +1,9 @@
 // Bridge v1 uses the host's 8 MiB limit including the terminating LF.
 const limit = 8 * 1024 * 1024
+const maxPending = 32
+// Per admitted request, including the largest mount acknowledgement
+// (256 capability names of up to 96 ASCII characters plus the envelope).
+const terminalLimit = 32 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const codes = new Map([
   ['parse_error', -32700],
@@ -87,24 +91,41 @@ function writer(send, fail) {
   let count = 0
   let bytes = 0
   let tail = Promise.resolve()
-  function enqueue(text, ticket) {
-    const size = Buffer.byteLength(text) + 1
-    check(count < 64 && bytes + size <= 2 * limit, 'busy')
-    count++
-    bytes += size
+  function write(text, ticket, charge = 0) {
+    if (charge) {
+      count++
+      bytes += charge
+    }
     tail = tail.then(async () => {
       if (ticket?.parent.status) return
       if (ticket) ticket.started = true
       await send(text + '\n')
       if (ticket) ticket.receipt.sent = true
     }).finally(() => {
-      count--
-      bytes -= size
+      if (charge) {
+        count--
+        bytes -= charge
+      }
     })
     tail.catch(fail)
     return tail
   }
-  return { enqueue, flush: () => tail }
+  const fits = size => count < 64 && bytes + size <= 2 * limit
+  function enqueue(text, ticket) {
+    const size = Buffer.byteLength(text) + 1
+    check(fits(size), 'busy')
+    return write(text, ticket, size)
+  }
+  function reply(id, text) {
+    // serve() holds each pending slot until its reply is written. Reserve
+    // maxPending * terminalLimit separately from callback and bulk traffic
+    // so one busy handler cannot tear down the pipe or lose a lifecycle ack.
+    const size = Buffer.byteLength(text) + 1
+    if (size <= terminalLimit) return write(text)
+    if (!fits(size)) return write(failure(id, new Fault('busy')))
+    return write(text, undefined, size)
+  }
+  return { enqueue, reply, flush: () => tail }
 }
 
 export async function serve(input, send, runtime) {
@@ -116,7 +137,7 @@ export async function serve(input, send, runtime) {
     failed = error
     input.destroy(error)
   }
-  const { enqueue, flush } = writer(send, fail)
+  const { enqueue, reply, flush } = writer(send, fail)
   async function respond({ id, method, params }) {
     let text
     try {
@@ -125,7 +146,7 @@ export async function serve(input, send, runtime) {
     } catch (error) {
       text = failure(id, error)
     }
-    if (!failed) await enqueue(text)
+    if (!failed) return reply(id, text)
   }
 
   try {
@@ -146,7 +167,7 @@ export async function serve(input, send, runtime) {
       previous = id
       // Never wait for a handler in this read loop. Its only way to make
       // progress may be an incoming callback reply or cancellation.
-      if (pending.size >= 32) {
+      if (pending.size >= maxPending) {
         enqueue(failure(id, new Fault('busy')))
         continue
       }

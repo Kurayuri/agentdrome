@@ -20,6 +20,7 @@ SERVICES = {"demo.read": 1}
 SOURCE = """
 import { appendFileSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
+const gate = Promise.withResolvers()
 const seen = event => appendFileSync('events', event + '\\n')
 export function apply(ctx) {
   let previous
@@ -30,7 +31,12 @@ export function apply(ctx) {
   ctx.ad.handle('test.read', async (input, request) => {
     const proxy = request.services['demo.read']
     const fetch = value => proxy.call({ value })
+    if (input.burst) {
+      if (input.release) gate.resolve()
+      await gate.promise
+    }
     switch (input.action) {
+      case 'large': return 'x'.repeat(6 * 1024 * 1024)
       case 'probe':
         return [ctx.ad.instance, request.phase, !request.signal.aborted, Object.keys(request.services)]
       case 'ignore': return new Promise(() => {})
@@ -218,6 +224,39 @@ class Bridge(unittest.TestCase):
                 ticket = self.callback(pipe, sequence, request, {"value": i})
                 pipe.send(reply(ticket, i))
             self.assertEqual(pipe.read()["result"], [*range(count), "busy"])
+        self.normal_close(pipe)
+
+    def test_large_replies_exhaust_bytes_without_disconnect_or_loss_of_other_scope(self):
+        pipe = self.start(FIRST, SECOND)
+        large = [pipe.start("invoke", call("large", burst=True)) for _ in range(3)]
+        probe = pipe.start("invoke", call("probe", SECOND, burst=True, release=True))
+        results = {row["id"]: row for row in (pipe.read() for _ in range(4))}
+        self.assertEqual(results[probe]["result"][0], "second")
+        accepted = [index for index in large if "result" in results[index]]
+        self.assertEqual(len(accepted), 2)
+        for index in accepted:
+            self.assertEqual(len(results[index]["result"]), 6 * 1024 * 1024)
+        denied, = set(large) - set(accepted)
+        self.assert_error(results[denied], denied, "busy")
+        pipe.start("invoke", call("probe"))
+        self.assertTrue(pipe.read()["result"][2])
+        self.normal_close(pipe)
+
+    def test_full_callback_writer_leaves_space_for_terminal_replies(self):
+        pipe = self.start(FIRST, SECOND)
+        requests = [call("many", count=16, parallel=True, burst=True) for _ in range(5)]
+        indexes = [pipe.start("invoke", request) for request in requests]
+        probe = pipe.start("invoke", call("probe", SECOND, burst=True, release=True))
+        rows = [pipe.read() for _ in range(66)]
+        replies = {row["id"]: row["result"] for row in rows if "result" in row}
+        self.assertEqual(replies[probe][0], "second")
+        self.assertEqual(replies[indexes[-1]], ["busy"] * 16)
+        tickets = [row for row in rows if row.get("method") == "call"]
+        self.assertEqual(len(tickets), 64)
+        for ticket in reversed(tickets):
+            pipe.send(reply(ticket, ticket["params"]["input"]["value"]))
+        results = {row["id"]: row["result"] for row in (pipe.read() for _ in range(4))}
+        self.assertEqual(results, {index: list(range(16)) for index in indexes[:-1]})
         self.normal_close(pipe)
 
     def test_global_capacity_and_reentrant_input_cannot_duplicate_ids(self):
