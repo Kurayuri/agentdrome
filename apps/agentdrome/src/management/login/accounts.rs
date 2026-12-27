@@ -2,7 +2,7 @@
 //! native target-local records and their public labels cross this boundary.
 use super::{App, Context, Outcome, changed, invalid};
 use crate::native::profile::Selection;
-use agentdrome_contracts::{Effect, Invoke};
+use agentdrome_contracts::{Effect, Fault, Invoke};
 use agentdrome_native_spec::{Adapter, lookup};
 use agentdrome_platform::{files::ensure_private_dir, launch::account_dir};
 use serde::{Deserialize, Serialize};
@@ -122,12 +122,16 @@ pub(super) async fn create(ctx: &Context<'_>, label: &str, guard: Value) -> Outc
             || ctx.check(),
         )
         .await?;
-    let account = parse(&saved, app)?;
+    let uncertain = || Fault::new("outcome_unknown", "请先在目标节点重新核实账号登记。");
+    let account = parse(&saved, app).map_err(|_| uncertain())?;
     if account.name != label
         || account.revision != 1
-        || get(ctx.app, app, &account.id, generation).await? != account
+        || get(ctx.app, app, &account.id, generation)
+            .await
+            .map_err(|_| uncertain())?
+            != account
     {
-        return Err(changed());
+        return Err(uncertain());
     }
     Ok(account)
 }

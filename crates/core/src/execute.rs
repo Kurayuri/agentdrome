@@ -44,10 +44,38 @@ impl Executor<'_> {
         call: &Call,
         stream: Option<Stream>,
     ) -> Outcome<Value> {
+        self.dispatch(plugin, call, stream, None).await
+    }
+
+    /// A v1 error after dispatch does not prove that the plugin rolled back.
+    /// In particular, an import can fail after committing an earlier record.
+    /// Keep ordinary reads, previews and failures before dispatch unchanged.
+    pub(crate) async fn managed_apply(&self, plugin: &Plugin, call: &Call) -> Outcome<Value> {
+        debug_assert_eq!(call.phase, Phase::Apply);
+        let mut dispatched = false;
+        match self
+            .dispatch(plugin, call, None, Some(&mut dispatched))
+            .await
+        {
+            Err(_) if dispatched => Err(Fault::new(
+                "outcome_unknown",
+                "Check the target before retrying",
+            )),
+            result => result,
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        plugin: &Plugin,
+        call: &Call,
+        stream: Option<Stream>,
+        dispatched: Option<&mut bool>,
+    ) -> Outcome<Value> {
         let seconds = if stream.is_some() { 600 } else { 90 };
         timeout(
             Duration::from_secs(seconds),
-            self.run(plugin, call, Vec::new(), stream),
+            self.run(plugin, call, Vec::new(), stream, dispatched),
         )
         .await
         .map_err(|_| Fault::new("plugin_timeout", "Plugin deadline exceeded"))?
@@ -58,6 +86,7 @@ impl Executor<'_> {
         call: &'a Call,
         mut stack: Vec<String>,
         stream: Option<Stream>,
+        dispatched: Option<&'a mut bool>,
     ) -> Pin<Box<dyn Future<Output = Outcome<Value>> + Send + 'a>> {
         Box::pin(async move {
             if stack.len() >= 8 || stack.contains(&call.capability) {
@@ -120,7 +149,12 @@ impl Executor<'_> {
                     }
                 }
             }
+            // The frame is newline-delimited. No await between completing
+            // the send and recording that the handler can now mutate state.
             process.invoke(call, resolved).await?;
+            if let Some(sent) = dispatched {
+                *sent = true;
+            }
             let dedicated = self
                 .grants
                 .stream_callbacks
@@ -216,7 +250,7 @@ impl Executor<'_> {
             preview: None,
             capability: req.capability,
         };
-        let run = self.run(target, &child, stack, None);
+        let run = self.run(target, &child, stack, None, None);
         if let Some((_, _, seconds)) = self
             .grants
             .deadlines

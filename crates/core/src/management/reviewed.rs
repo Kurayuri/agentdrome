@@ -2,7 +2,7 @@
 //! operation only at their exact reviewed identity. The caller supplies a
 //! fixed manifest policy and rechecks its management session on each use.
 //! This never adds a grant or makes a host-only endpoint callable.
-use super::{Core, Effect, Fault, Invoke, Outcome, Phase, Value, changed};
+use super::{Core, Effect, Invoke, Outcome, Phase, Value, changed};
 use agentdrome_contracts::{PluginInfo, Visibility};
 
 impl Core {
@@ -58,13 +58,7 @@ impl Core {
         }
         let apply = self.prepare(req, &self.node.id, Phase::Apply, Some(reviewed));
         admit(&owner.info)?;
-        executor.call(owner, &apply, None).await.map_err(|error| {
-            if matches!(error.code.as_str(), "plugin_timeout" | "plugin_protocol") {
-                Fault::new("outcome_unknown", "Check the target before retrying")
-            } else {
-                error
-            }
-        })
+        executor.managed_apply(owner, &apply).await
     }
 }
 

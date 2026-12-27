@@ -113,13 +113,7 @@ impl Core {
             return Err(changed());
         }
         authorize()?;
-        executor.call(plugin, &call, None).await.map_err(|err| {
-            if matches!(err.code.as_str(), "plugin_timeout" | "plugin_protocol") {
-                Fault::new("outcome_unknown", "Check the target before retrying")
-            } else {
-                err
-            }
-        })
+        executor.managed_apply(plugin, &call).await
     }
 }
 
@@ -148,6 +142,11 @@ mod tests {
 IFS= read -r request
 case "$request" in
   *'"method":"manifest"'*) printf '%s\n' '{description}' ;;
+  *'"phase":"preview"'*'"case":"rejected"'*|*'"case":"rejected"'*'"phase":"preview"'*)
+     printf '%s\n' '{{"jsonrpc":"2.0","id":1,"error":{{"message":"refused before apply"}}}}' ;;
+  *'"phase":"apply"'*'"case":"partial"'*|*'"case":"partial"'*'"phase":"apply"'*)
+     printf '%s\n' committed >> "$AGENTDROME_HOME/partial"
+     printf '%s\n' '{{"jsonrpc":"2.0","id":1,"error":{{"message":"sensitive plugin detail"}}}}' ;;
   *) printf '%s\n' "$request" >> "$AGENTDROME_HOME/calls"
      printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"ok":true}}}}' ;;
 esac
@@ -248,6 +247,36 @@ esac
             phases,
             ["query", "preview", "preview", "preview", "preview", "apply"]
         );
+        let attempt = |case: &'static str, allowed: bool| {
+            let host = &core;
+            async move {
+                let req = Invoke::new("sample.change", json!({"case":case}));
+                host.builtin_apply(
+                    &req,
+                    "fixture",
+                    generation,
+                    Effect::Write,
+                    &json!({"ok":true}),
+                    || {
+                        if allowed {
+                            Ok(())
+                        } else {
+                            Err(Fault::new("forbidden", "Revoked"))
+                        }
+                    },
+                )
+                .await
+                .unwrap_err()
+            }
+        };
+        let partial = home.join("partial");
+        assert_eq!(attempt("rejected", true).await.code, "plugin_error");
+        assert_eq!(attempt("partial", false).await.code, "forbidden");
+        assert!(!partial.exists());
+        let failure = attempt("partial", true).await;
+        assert_eq!(failure.code, "outcome_unknown");
+        assert!(!failure.message.contains("sensitive"));
+        assert_eq!(fs::read_to_string(partial)?, "committed\n");
         Ok(())
     }
 }
