@@ -210,7 +210,7 @@ fn sample(path: &Path) -> io::Result<Entry> {
 }
 
 #[cfg(windows)]
-fn local_drive(path: &Path) -> bool {
+pub(crate) fn local_drive(path: &Path) -> bool {
     use std::path::Prefix;
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let Some(Component::Prefix(drive)) = path.components().next() else {
@@ -226,7 +226,7 @@ fn local_drive(path: &Path) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn ordinary_name(name: &str) -> bool {
+pub(crate) fn ordinary_name(name: &str) -> bool {
     if name.ends_with([' ', '.']) || name.contains([':', '*', '?', '"', '|', '<', '>']) {
         return false;
     }

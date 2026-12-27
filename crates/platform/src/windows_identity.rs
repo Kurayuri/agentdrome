@@ -57,16 +57,26 @@ fn token_user(process: HANDLE) -> Option<Box<UserBuffer>> {
     Some(buffer)
 }
 
-fn current_user() -> Option<Box<UserBuffer>> {
+// The inner allocation never moves, even when the caller moves UserToken.
+pub(crate) struct UserToken(Box<UserBuffer>);
+
+impl UserToken {
+    /// The validated SID lives in this token buffer.
+    pub(crate) fn sid(&self) -> PSID {
+        self.0.token.User.Sid
+    }
+}
+
+pub(crate) fn current_user() -> Option<UserToken> {
     // SAFETY: the current-process pseudo-handle is valid for this call.
-    token_user(unsafe { GetCurrentProcess() })
+    token_user(unsafe { GetCurrentProcess() }).map(UserToken)
 }
 
 pub(crate) fn child_user_matches(child: &Child) -> Option<bool> {
     let current = current_user()?;
     let other = token_user(child.as_raw_handle())?;
     // SAFETY: both SIDs were validated and both buffers are live.
-    Some(unsafe { EqualSid(current.token.User.Sid, other.token.User.Sid) } != 0)
+    Some(unsafe { EqualSid(current.sid(), other.token.User.Sid) } != 0)
 }
 
 /// # Safety
@@ -74,5 +84,5 @@ pub(crate) fn child_user_matches(child: &Child) -> Option<bool> {
 pub(crate) unsafe fn is_current_user(sid: PSID) -> Option<bool> {
     let current = current_user()?;
     // SAFETY: the caller holds sid and the current user's token buffer is live.
-    Some(unsafe { EqualSid(sid, current.token.User.Sid) } != 0)
+    Some(unsafe { EqualSid(sid, current.sid()) } != 0)
 }

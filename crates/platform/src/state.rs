@@ -4,6 +4,8 @@ mod inspection;
 use anyhow::{Context, Result, bail, ensure};
 use inspection::occupied;
 pub use inspection::{Inspection, inspect};
+#[cfg(windows)]
+pub(crate) use inspection::{local_drive, ordinary_name};
 use serde::Serialize;
 use std::{
     env,

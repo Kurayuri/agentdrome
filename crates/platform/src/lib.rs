@@ -6,7 +6,11 @@ pub mod state;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod peer;
 #[cfg(windows)]
+mod windows_acl;
+#[cfg(windows)]
 mod windows_identity;
+#[cfg(windows)]
+pub mod windows_state;
 
 #[cfg(target_os = "linux")]
 pub mod command;
