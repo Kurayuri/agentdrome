@@ -13,9 +13,22 @@ export type Layout = {
   positions: Position[]
 }
 export type Section = Group & { pages: Page[] }
+export type TitledSection = Section & { title: string }
 export const emptyLayout = (): Layout => ({ version: 1, order: [], names: [], hidden: [], positions: [] })
 export const layoutKey = (home: string, node: string) => 'agentdrome.nav.v1.' + JSON.stringify([home, node])
 export const custom = (id: string) => id.startsWith('u/')
+
+// A plugin can suggest the same name as another plugin or an existing group.
+// Only qualify ambiguous titles. Never persist the qualifier as a user rename.
+export function groupTitles(groups: Section[]): TitledSection[] {
+  const counts = new Map<string, number>()
+  for (const { label } of groups) counts.set(label, (counts.get(label) ?? 0) + 1)
+  return groups.map(group => {
+    const { id, label } = group
+    const source = custom(id) ? '自建' : id.startsWith('p/') ? '插件 ' + id.slice(2) : '宿主'
+    return { ...group, title: counts.get(label) === 1 ? label : label + ' · ' + source }
+  })
+}
 
 const pluginId = (s: unknown) =>
   typeof s === 'string' && s.startsWith('p/') && s.split('/').length === 3 && s.split('/').every(identifier)
