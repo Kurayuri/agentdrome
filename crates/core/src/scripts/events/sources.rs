@@ -3,6 +3,7 @@
 use super::*;
 use crate::{ServiceEventGuard, ServiceEvents, ServiceResources};
 use agentdrome_contracts::Invoke;
+use tokio::time::{Duration, sleep};
 
 pub(super) struct Sources {
     pub listeners: Vec<ServiceEvents>,
@@ -73,6 +74,33 @@ impl Request {
     }
 
     pub(super) async fn sources(&self) -> Outcome<Option<Sources>> {
+        // Reserve the complete set before contacting Node. Back off on
+        // temporary contention without holding a lease, lane or host alive.
+        // A publication interrupts the wait; the monitor owns replanning.
+        let mut changes = self
+            .owner
+            .upgrade()
+            .ok_or_else(stale)?
+            .scripts
+            .changes
+            .clone();
+        if *changes.borrow_and_update() != self.epoch {
+            return Err(stale());
+        }
+        for seconds in [1, 2, 4] {
+            match self.reserve().await {
+                Err(error) if matches!(error.code.as_str(), "busy" | "conflict") => {}
+                result => return result,
+            }
+            tokio::select! {
+                _ = changes.changed() => return Err(stale()),
+                _ = sleep(Duration::from_secs(seconds)) => {}
+            }
+        }
+        self.reserve().await
+    }
+
+    async fn reserve(&self) -> Outcome<Option<Sources>> {
         let host = self.owner.upgrade().ok_or_else(stale)?;
         host.scripts.current(self.epoch)?;
         let mut listeners = Vec::new();
@@ -81,13 +109,18 @@ impl Request {
         // After losing the final provider the consumer may still listen
         // for readiness, but never for changes to that former provider.
         for name in self.providers.keys().chain(self.removed.iter()) {
-            if let Ok((listener, guard)) = self.watch(&host, name).await {
-                if guard.invalidation.is_some() && topics.len() == 1 {
-                    topics.push(CordisTopic::LedgerUpdated);
+            let (listener, guard) = match self.watch(&host, name).await {
+                // A revoked dependency may no longer grant even readiness.
+                Err(error) if error.code == "forbidden" && !self.providers.contains_key(name) => {
+                    continue;
                 }
-                guards.push(guard);
-                listeners.push(listener);
+                result => result?,
+            };
+            if guard.invalidation.is_some() && topics.len() == 1 {
+                topics.push(CordisTopic::LedgerUpdated);
             }
+            guards.push(guard);
+            listeners.push(listener);
         }
         host.scripts.current(self.epoch)?;
         if guards.is_empty() {

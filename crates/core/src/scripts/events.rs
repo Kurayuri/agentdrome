@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 #[derive(Default)]
 pub(super) struct Events {
     listener: Option<Listener>,
-    claimed: u64,
+    claimed: Arc<AtomicU64>,
     notice: bool,
     removed: Vec<String>,
 }
@@ -72,7 +72,7 @@ impl Events {
     }
 
     pub fn claimed(&self, revision: u64) -> bool {
-        self.claimed == revision
+        self.claimed.load(Ordering::Acquire) == revision
     }
 
     pub async fn stop(&mut self) -> Outcome<()> {
@@ -85,6 +85,10 @@ impl Events {
                 listener.task = None;
             }
             if let Some(sub) = listener.sub.get() {
+                // A failed local watch never delivered the pending readiness
+                // hint. Keep it for reconciliation until a bridge accepted it.
+                self.notice = false;
+                self.removed.clear();
                 sub.unsubscribe().await?;
             }
         }
@@ -104,7 +108,6 @@ impl Events {
         if providers.is_empty() && self.removed.is_empty() {
             return;
         }
-        self.claimed = revision;
         let registration = Request {
             owner,
             service,
@@ -112,8 +115,9 @@ impl Events {
             epoch,
             consumer: consumer.clone(),
             providers: providers.clone(),
-            removed: std::mem::take(&mut self.removed),
-            notice: std::mem::take(&mut self.notice),
+            removed: self.removed.clone(),
+            notice: self.notice,
+            claimed: self.claimed.clone(),
             allowed: Arc::new(AtomicBool::new(true)),
             sub: Arc::default(),
         };
@@ -135,6 +139,7 @@ struct Request {
     providers: Services,
     removed: Vec<String>,
     notice: bool,
+    claimed: Arc<AtomicU64>,
     allowed: Arc<AtomicBool>,
     sub: Arc<OnceLock<CordisSubscription>>,
 }
@@ -155,6 +160,9 @@ impl Request {
         let Some(sources) = self.sources().await? else {
             return Ok(());
         };
+        // Only the bridge can consume this revision. A local capacity
+        // conflict must not force the JS worker to republish its bindings.
+        self.claimed.store(self.revision, Ordering::Release);
         let sub = self
             .service
             .subscribe_checked(self.revision, &sources.topics, sources.check)
