@@ -47,7 +47,7 @@ describe('navigation recommendations', () => {
     expect(collapsed.collapsed).toEqual(['u/example'])
     expect(collapsed.hidden).toEqual(['usage'])
     expect(fold(collapsed, 'u/example').collapsed).toEqual([])
-    expect(remove(collapsed, 'u/example').collapsed).toEqual([])
+    expect(remove(collapsed, 'u/example', menu(sample)).collapsed).toEqual([])
     expect(parseLayout(JSON.stringify({ ...collapsed, collapsed: [1] }))).toEqual(emptyLayout())
   })
   it('adopts a plugin recommendation without a host route change', () => {
@@ -162,6 +162,34 @@ describe('navigation recommendations', () => {
 })
 
 describe('per browser and per node navigation', () => {
+  it('keeps newly created groups in place when renamed before or after an earlier sort', () => {
+    const items = menu(sample)
+    for (const sorted of [false, true]) {
+      let layout = emptyLayout()
+      if (sorted) layout = reorder(layout, sections(items, layout), 'data', 'home')
+      layout = rename(layout, 'u/first', '常用')
+      layout = rename(layout, 'u/second', '其他')
+      layout = move(layout, sections(items, layout), 'usage', 'u/first')
+      layout = move(layout, sections(items, layout), 'accounts', 'u/second')
+      const before = sections(items, layout)
+      const saved = parseLayout(JSON.stringify(layout))
+      const renamed = parseLayout(JSON.stringify(rename(saved, 'u/first', '统计')))
+      expect(sections(items, renamed)).toEqual(before.map(g => g.id === 'u/first' ? { ...g, label: '统计' } : g))
+      expect(sections(items, saved)).toEqual(before)
+    }
+  })
+  it('restores recommended positions on group deletion without reordering unrelated moves', () => {
+    const items = menu(sample)
+    let layout = rename(emptyLayout(), 'u/temp', '临时')
+    layout = move(layout, sections(items, layout), 'jobs', 'data')
+    layout = move(layout, sections(items, layout), 'audit', 'data', 'jobs')
+    const before = sections(items, layout).filter(g => g.id !== 'u/temp')
+    for (const page of ['analysis', 'p/sample/show']) {
+      layout = move(layout, sections(items, layout), page, 'u/temp')
+    }
+    const restored = parseLayout(JSON.stringify(remove(layout, 'u/temp', items)))
+    expect(sections(items, restored)).toEqual(before)
+  })
   it('persists moves, visibility and order through plugin disable and reinstall', () => {
     const items = menu(sample)
     const id = 'p/sample/show'
@@ -173,7 +201,7 @@ describe('per browser and per node navigation', () => {
     expect(layout.hidden).toEqual([id])
     expect(sections(menu(snap([])), layout)[0].pages.map(p => p.id)).toEqual(['usage'])
     expect(sections(items, layout)[0].pages.map(p => p.id)).toEqual([id, 'usage'])
-    layout = remove(layout, 'u/new')
+    layout = remove(layout, 'u/new', items)
     expect(sections(items, layout)).toEqual(sections(items, emptyLayout()))
     expect(layoutKey('a', 'b')).not.toBe(layoutKey('b', 'a'))
     expect(layoutKey('a', 'b')).not.toBe(layoutKey('a', 'c'))
