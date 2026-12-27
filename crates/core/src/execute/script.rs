@@ -57,6 +57,7 @@ impl Executor<'_> {
         let call = context.call;
         let plan = Resolver {
             registry: self.registry,
+            resident: Some(host),
             grants: self.grants,
             lifecycle: self.lifecycle,
             node: &call.local_node,

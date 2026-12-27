@@ -183,11 +183,17 @@ async fn run(owner: Weak<Core>, mut changes: watch::Receiver<u64>) {
             running.insert(task.id(), id);
         }
         let watch_workers = !core.scripts.workers.lock().unwrap().is_empty();
+        let published = core.scripts.published.clone();
         drop(core);
         tokio::select! {
             change = changes.changed() => {
                 if change.is_err() { break; }
                 refresh = true;
+            }
+            capabilities = published.changed() => {
+                let Some(core) = owner.upgrade() else { break };
+                let snapshot = core.registry.pin().await;
+                pending.extend(published::consumers(&snapshot, capabilities));
             }
             Some(result) = jobs.join_next_with_id(), if !jobs.is_empty() => {
                 let id = match result {

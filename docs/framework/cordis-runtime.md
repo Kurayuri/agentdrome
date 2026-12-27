@@ -58,6 +58,10 @@ Bridge v1 的 `hello` 继续协商 `call` 和 `cancel`。生命周期请求和�
 
 原挂载回执中的 `status`、`plugin`、`sha256`、`app`、`instance`、`generation` 和完整 `capabilities` 均保留，另回传 `revision` 和按 `capabilities` 顺序排列的 `ready` 子集。例中只有 `brief.help` 就绪。`status: "ready"` 表示本次解析完成，`ready` 可以为空。宿主须核对修订号和具体能力后再放行。
 
+当必需依赖由另一个脚本提供时，常驻服务核对同一目标、应用和实例的回执。提供者退出或等待运行时，宿主撤下受影响的代理。提供者恢复后，宿主沿必需依赖重新解析，独立能力可继续工作。依赖视图只读取已有回执，不会启动脚本。首次请求未挂载的通配实例时，宿主按依赖顺序准备该实例。
+
+独立 CLI 的 `plugin resolve` 检查登记、绑定、授权和依赖关系，不启动常驻服务。实际调用前，v1 与 Cordis 消费者均须等到必需脚本就绪，即使本次处理只需读取本地缓存。同一次请求的回调复用相同的临时实例，结束后按相反顺序释放。仅列入 `requires` 的可选回调仍在实际调用时检查。
+
 更新服务时，宿主发送 `reconcile`，参数为 `app`、`instance`、原 `generation`、严格递增的 `revision` 和完整的新 `services`。回执包含 `status`、`plugin`、`app`、`instance`、`generation`、`revision`、`ready`。Cordis 用 `provide` 发布按次生成代理的服务，用 `inject` 启停各能力的子作用域。所有能力都必需的依赖由它们的共同父作用域接收。上例加入 `telemetry.summary` 后两项均就绪，撤回时只有简报停用，恢复后该作用域重新激活。模块的注册和其他能力保持有效。
 
 新挂载的 `invoke` 必须携带当前 `revision`，每次调用的 `services` 仍为服务名到版本号 `1` 的映射。它只能取本修订已授权服务的子集，并须包含当前能力全部必需依赖。拒绝过期修订时返回 `stale_generation`，依赖不符或能力等待时返回 `capability_mismatch`，同一作用域切换期间的新请求返回 `busy`。反向请求继续按父调用关联，插件不能指定目标或代际。

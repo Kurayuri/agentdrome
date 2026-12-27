@@ -6,7 +6,7 @@ use crate::{
     lifecycle::{Lifecycle, ServiceKey},
     registry::{Plugin, Registry},
 };
-use agentdrome_contracts::{Effect, Invoke, Manifest};
+use agentdrome_contracts::{Effect, ExecutionKind, Invoke, Manifest};
 use serde_json::Value;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,6 +27,9 @@ impl Target {
 pub(super) struct Provider {
     pub key: ServiceKey,
     pub generation: u64,
+    // A replacement worker may expose the same capability without a
+    // configuration change. Reconcile that proxy against its fresh receipt.
+    activations: Vec<u64>,
 }
 
 pub(super) type Services = BTreeMap<String, Provider>;
@@ -42,6 +45,7 @@ pub(crate) struct Plan {
 
 pub(crate) struct Resolver<'a> {
     pub registry: &'a Registry,
+    pub resident: Option<&'a Host>,
     pub grants: &'a Grants,
     pub lifecycle: &'a Lifecycle,
     pub node: &'a str,
@@ -102,7 +106,11 @@ impl Resolver<'_> {
                 let key =
                     ServiceKey::for_request(self.node, &target.request(&cap.id), &script.id, 1);
                 let generation = self.lifecycle.observe(self.registry, self.grants, &key);
-                (generation != 0).then_some(Provider { key, generation })
+                (generation != 0).then_some(Provider {
+                    key,
+                    generation,
+                    activations: Vec::new(),
+                })
             });
         Ok(Plan {
             consumer,
@@ -127,7 +135,8 @@ impl Resolver<'_> {
         self.registry.verify_service(provider, name).ok()?;
         // A mandatory cycle cannot yield a proxy. Optional edges are checked
         // here for eligibility, and again with the live path on every call.
-        self.registry
+        let scripts = self
+            .registry
             .check_injected(
                 self.grants,
                 crate::registry::Target {
@@ -141,6 +150,26 @@ impl Resolver<'_> {
                 None,
             )
             .ok()?;
+        let mut activations = Vec::new();
+        if let Some(host) = self.resident
+            && host.mode.load(Ordering::Acquire) == SERVER
+            && caller
+                .info
+                .manifest
+                .capabilities
+                .iter()
+                .any(|cap| cap.inject.contains(name))
+        {
+            for (plugin, cap) in scripts.into_iter().chain([(provider, service.capability)]) {
+                // The bridge activates independent handlers of this same
+                // component together, in a single acknowledged revision.
+                if plugin.id() != caller.id()
+                    && plugin.info.execution == Some(ExecutionKind::Cordis)
+                {
+                    activations.push(host.published.generation(plugin.id(), target, &cap.id)?);
+                }
+            }
+        }
         let key = ServiceKey::for_request(
             self.node,
             &request,
@@ -148,7 +177,11 @@ impl Resolver<'_> {
             service.capability.version,
         );
         let generation = self.lifecycle.observe(self.registry, self.grants, &key);
-        Some(Provider { key, generation })
+        Some(Provider {
+            key,
+            generation,
+            activations,
+        })
     }
 }
 

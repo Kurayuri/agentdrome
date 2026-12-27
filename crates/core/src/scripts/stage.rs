@@ -102,6 +102,7 @@ impl Core {
                 let preview = Lifecycle::default();
                 let resolver = Resolver {
                     registry: draft,
+                    resident: None,
                     grants: &self.grants,
                     lifecycle: &preview,
                     node: &self.node.id,

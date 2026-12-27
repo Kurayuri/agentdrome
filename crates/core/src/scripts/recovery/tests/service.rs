@@ -2,6 +2,56 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "requires Node.js 24 and offline Cordis assets"]
+async fn a_provider_restart_withdraws_and_restores_only_its_dependent_handler() -> anyhow::Result<()>
+{
+    let (_root, core) = fixture().await?;
+    let server = core.start_script_services();
+    wait(&core, "other", "ready").await;
+    let independent = invoke(&core, "sample", json!({})).await?;
+    let query = Invoke::new("sample.dependent", json!({}));
+    let changes = core.store.home().join("cordis/sample/changes");
+    let count = || {
+        fs::read_to_string(&changes)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let host = &core;
+    let request = &query;
+    let changed = |expected, mounted| async move {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let n = count();
+                assert!(n <= expected, "duplicate readiness notification");
+                if n == expected
+                    && let Some(names) = host.scripts.acknowledged(request).unwrap().get("sample")
+                {
+                    assert!(names.iter().any(|name| name == "sample.read"));
+                    assert_eq!(names.contains(&request.capability), mounted);
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    allow_other(&core, true).await?;
+    changed(1, true).await;
+    assert!(invoke(&core, "other", json!({"pipe":true})).await.is_err());
+    changed(2, false).await;
+    changed(3, true).await;
+    assert_eq!(invoke(&core, "sample", json!({})).await?, independent);
+    assert_eq!(core.invoke(query, Origin::Local).await?.result, "granted");
+    assert_eq!(restarts(&core, "sample"), 0);
+    assert_eq!(restarts(&core, "other"), 1);
+    server.shutdown().await?;
+    assert_eq!(count(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Node.js 24 and offline Cordis assets"]
 async fn automatic_restart_is_scoped_and_never_replays_a_call() -> anyhow::Result<()> {
     let (_root, core) = fixture().await?;
     let server = core.start_script_services();

@@ -2,6 +2,7 @@
 //! The HTTP host additionally reconciles enabled scopes after publication.
 mod events;
 mod plan;
+mod published;
 mod recovery;
 mod services;
 mod stage;
@@ -36,6 +37,7 @@ pub(crate) struct Host {
     mode: Arc<AtomicU8>,
     next: AtomicU64,
     workers: Mutex<BTreeMap<String, Arc<AsyncMutex<Worker>>>>,
+    published: Arc<published::Published>,
 }
 
 fn busy() -> Fault {
@@ -114,6 +116,7 @@ impl Host {
             mode: Arc::new(AtomicU8::new(CLI)),
             next: AtomicU64::new(1),
             workers: Mutex::default(),
+            published: Arc::default(),
         }
     }
 
@@ -167,7 +170,11 @@ impl Host {
         }
         // Serialize changes only within this plugin. No host lock is held
         // when plugin code can make a callback into the routing graph.
-        let worker = self.worker(&plan.plugin.id)?;
-        worker.lock().await.serve(self, home, plan).await
+        let id = plan.plugin.id.clone();
+        let worker = self.worker(&id)?;
+        let mut lane = worker.lock().await;
+        let result = lane.serve(self, home, plan).await;
+        self.published.update(&id, &lane);
+        result
     }
 }

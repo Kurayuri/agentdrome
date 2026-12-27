@@ -74,6 +74,18 @@ async fn missing_node_can_be_repaired_and_retried_in_place() -> anyhow::Result<(
     // Even a local cache hit in the dependent handler requires a live scope.
     let marker = core.store.home().join("cordis/sample/dependent");
     let local = Invoke::new("sample.dependent", json!({"local":true}));
+    let mounted = |cap: &str| {
+        core.scripts
+            .acknowledged(&local)
+            .unwrap()
+            .get("sample")
+            .is_some_and(|available| available.iter().any(|id| id == cap))
+    };
+    assert!(mounted("sample.read"));
+    assert!(
+        !mounted("sample.dependent"),
+        "worker retained a missing proxy"
+    );
     let blocked = core.invoke(local.clone(), Origin::Local).await;
     assert!(
         blocked.is_err() && !marker.exists(),
@@ -92,6 +104,13 @@ async fn missing_node_can_be_repaired_and_retried_in_place() -> anyhow::Result<(
         core.retry_script("other", epoch, |_| Ok(())).await?["state"],
         "ready"
     );
+    // No call or registry change prompts the consumer to re-mount.
+    timeout(Duration::from_secs(4), async {
+        while !mounted("sample.dependent") {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
     for cap in ["sample.dependent", "other.private"] {
         let state = resolution(&core, cap).await?;
         assert_eq!(state["dependencies"]["status"], "ready");

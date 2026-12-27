@@ -95,7 +95,8 @@ fn candidate() -> Outcome<PackageChange> {
                     Capability::new("sample.dependent", "Read", Effect::Read)
                         .inject("other.private"),
                 ),
-                r#"ctx.ad.handle('sample.dependent', (input, req) => {
+                r#"ctx.ad.on?.('service.ready', () => mark('changes', 'notice\n'))
+                ctx.ad.handle('sample.dependent', (input, req) => {
                     if (input.local) {
                       mark('dependent', 'called\n')
                       return 'local'

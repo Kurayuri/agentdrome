@@ -1,6 +1,6 @@
 //! Rebuild from the current registry, never from a cached call or grant.
 use super::*;
-use crate::registry::{Registry, Verified};
+use crate::registry::{Plugin, Registry, Verified};
 
 pub(in crate::scripts) fn targets(
     manifest: &agentdrome_contracts::Manifest,
@@ -67,6 +67,7 @@ pub(super) async fn one(
     host.current(epoch)?;
     let Some(plugin) = selected else {
         let result = worker.close().await;
+        host.published.update(id, &worker);
         let mut lanes = host.workers.lock().unwrap();
         if Arc::strong_count(&lane) == 2 && host.current(epoch).is_ok() {
             lanes.remove(id);
@@ -74,6 +75,21 @@ pub(super) async fn one(
         result?;
         return Ok(Value::Null);
     };
+    let result = update(core, registry, plugin, &mut worker, admit).await;
+    host.published.update(id, &worker);
+    result
+}
+
+async fn update(
+    core: &Core,
+    registry: &Registry,
+    plugin: &Plugin,
+    worker: &mut Worker,
+    admit: Option<Admission<'_>>,
+) -> Outcome<Value> {
+    let host = &core.scripts;
+    let id = plugin.id();
+    let epoch = registry.generation;
     if let Some(check) = admit {
         if worker.recovery.generation != epoch || !worker.recovery.retryable() {
             return Err(stale());
@@ -96,11 +112,12 @@ pub(super) async fn one(
     }
     let resolver = Resolver {
         registry,
+        resident: Some(host),
         grants: &core.grants,
         lifecycle: &core.lifecycle,
         node: &core.node.id,
     };
-    let targets = targets(&plugin.info.manifest, &worker);
+    let targets = targets(&plugin.info.manifest, worker);
     let mut plans = Vec::new();
     for target in &targets {
         host.current(epoch)?;
