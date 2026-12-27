@@ -286,6 +286,17 @@ def bundle_programs(packages, programs, folder):
                 shutil.copy2(programs[tool["name"]], destination)
 
 
+def release_member(member, destination):
+    # The data filter discards directory modes. With umask 002, extraction
+    # would create group-writable paths that rollout correctly rejects.
+    checked = tarfile.data_filter(member, destination)
+    if not member.isdir():
+        return checked
+    if member.mode != 0o755:
+        raise ValueError("Unexpected release directory mode")
+    return checked.replace(mode=member.mode)
+
+
 def assemble(tmp, name, packages, programs):
     """Archive a complete Linux installation and check its extracted copy."""
     folder = tmp / name
@@ -303,7 +314,7 @@ def assemble(tmp, name, packages, programs):
     archive(folder, tar)
     check = tmp / "extracted"
     with tarfile.open(tar, "r:gz") as bundle:
-        bundle.extractall(check, filter="data")
+        bundle.extractall(check, filter=release_member)
     release = check / name
     run("sha256sum", "--check", "--quiet", "SHA256SUMS", cwd=release)
     return tar, release

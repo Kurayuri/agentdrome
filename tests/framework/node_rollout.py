@@ -198,6 +198,11 @@ class NodeRollout(ManagedNode):
             return (*self.switch[:-3], manifest(self.new), "--version", version)
 
         self.preview(*switch(self.version))
+        original = runtime.stat().st_mode & 0o777
+        runtime.chmod(original | 0o020)
+        result = h.run(*switch(self.version), fail=True)
+        self.assertIn("unsafe distribution directory", result.stderr)
+        runtime.chmod(original)
         extra = runtime / "unexpected.mjs"
         extra.write_text("throw new Error()")
         h.run(*switch(self.version), fail=True)

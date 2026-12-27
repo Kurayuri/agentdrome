@@ -1,9 +1,11 @@
 """Release table inputs and Cargo artifact selection without a cross toolchain."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +30,26 @@ class DistributionBuild(unittest.TestCase):
             self.assertEqual(desktop, [name for name in linux if name not in stubs])
             self.assertTrue({"codex", "antigravity"} <= set(desktop))
             self.assertFalse({"usage-rescan", "extra-usage", "native-example"} & set(desktop))
+
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(tarfile, "data_filter"), "Linux release")
+    def test_extracted_directories_keep_the_release_mode_under_different_umasks(self):
+        framework = runpy.run_path(str(ROOT / "scripts/framework"))
+        source = self.root / "release"
+        (source / "runtime/cordis").mkdir(parents=True)
+        (source / "runtime/cordis/bootstrap.mjs").write_text("export {}")
+        archive = self.root / "release.tar.gz"
+        framework["archive"](source, archive)
+        self.addCleanup(os.umask, os.umask(0o002))
+        for mask in (0o002, 0o022, 0o077):
+            with self.subTest(mask=oct(mask)), tarfile.open(archive) as bundle:
+                os.umask(mask)
+                output = self.root / oct(mask)
+                bundle.extractall(output, filter=framework["release_member"])
+                for name in ("release", "release/runtime", "release/runtime/cordis"):
+                    self.assertEqual((output / name).stat().st_mode & 0o777, 0o755)
+                unsafe = bundle.getmember("release/runtime").replace(mode=0o775)
+                with self.assertRaisesRegex(ValueError, "directory mode"):
+                    framework["release_member"](unsafe, output)
 
     def test_non_matching_package_or_duplicate_cannot_supply_a_cargo_bin(self):
         name = "agentdrome-balance"
