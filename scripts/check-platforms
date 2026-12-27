@@ -147,6 +147,33 @@ def compile_target(args, target):
     print(f"{target}: {len(seen)} {evidence}", flush=True)
 
 
+def release_selection(project, host, node):
+    wanted = {"agentdrome": host["id"]}
+    include = {"agentdrome"}
+    if not node:
+        scope = ["-p", "agentdrome", "--bin", "agentdrome"]
+        if "diagnostics-only" in host["features"]:
+            scope.extend(["--features", "diagnostics-only"])
+        return wanted, include, scope
+    for package in project["packages"]:
+        if package["id"] == host["id"]:
+            continue
+        path = Path(package["manifest_path"]).relative_to(ROOT)
+        for tool in package["targets"]:
+            if "bin" not in tool["kind"] or tool.get("required-features"):
+                continue
+            name = tool["name"]
+            if name in wanted:
+                raise SystemExit(f"Duplicate binary name {name}")
+            wanted[name] = package["id"]
+            if path.parts[0] != "plugins" or path.parts[1] in LINUX_ONLY + ("codex", "antigravity"):
+                continue
+            if path.parts[1] == "usage" and name not in ("agentdrome-usage", "agentdrome-usage-rescan"):
+                continue
+            include.add(name)
+    return wanted, include, ["--workspace", "--bins"]
+
+
 def release_build(target, *, node):
     """Keep native bundles tied to the exact Cargo artifacts from this invocation."""
     require_target(target)
@@ -170,27 +197,8 @@ def release_build(target, *, node):
         flags.append("-Clink-arg=-Wl,--no-insert-timestamp")
     elif target.endswith("-windows-msvc"):
         flags.append("-Clink-arg=/Brepro")
-    wanted = {"agentdrome": host["id"]}
-    scope = ["-p", "agentdrome"]
-    if node:
-        scope = ["--workspace"]
-        for package in project["packages"]:
-            path = Path(package["manifest_path"]).relative_to(ROOT)
-            if path.parts[0] != "plugins" or path.parts[1] in LINUX_ONLY + ("codex", "antigravity"):
-                continue
-            for tool in package["targets"]:
-                name = tool["name"]
-                if "bin" not in tool["kind"] or tool.get("required-features"):
-                    continue
-                if path.parts[1] == "usage" and name not in ("agentdrome-usage", "agentdrome-usage-rescan"):
-                    continue
-                if name in wanted:
-                    raise SystemExit(f"{target}: duplicate binary name {name}")
-                wanted[name] = package["id"]
-    elif "diagnostics-only" in host["features"]:
-        scope.extend(["--features", "diagnostics-only"])
+    wanted, include, scope = release_selection(project, host, node)
     output = cargo("build", "--target", target, "--release", *scope,
-                   *(arg for name in sorted(wanted) for arg in ("--bin", name)),
                    "--message-format=json-render-diagnostics",
                    env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)), capture=True)
     binaries = {}
@@ -206,7 +214,14 @@ def release_build(target, *, node):
         binaries[name] = path
     if wanted.keys() != binaries.keys():
         raise SystemExit(f"{target}: missing executables {sorted(wanted.keys() - binaries.keys())}")
-    return host["version"], binaries, roots
+    if node:
+        # One release build covers all default binary targets. The full smoke
+        # suite needs the Linux-only stubs, but the shipped service does not.
+        for path in binaries.values():
+            verify_binary(path, target)
+        print(f"{target}: {len(binaries)} executables checked, shipping {len(include)}", flush=True)
+        smoke(binaries["agentdrome"])
+    return host["version"], {k: v for k, v in binaries.items() if k in include}, roots
 
 
 def diagnostic_build(target):

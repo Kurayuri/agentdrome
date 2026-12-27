@@ -22,6 +22,33 @@ def sample_windows():
 
 
 class NativePackage(unittest.TestCase):
+    def test_smoke_covers_also_the_stubs_but_the_package_only_includes_portable_programs(self):
+        host = {"id": "host", "features": {"diagnostics-only": []}}
+        project = {"packages": [host]}
+        for folder, name in (
+            ("plugins/usage", "agentdrome-usage"),
+            ("plugins/usage", "agentdrome-usage-rescan"),
+            ("plugins/usage", "agentdrome-usage-claude"),
+            ("plugins/projects", "agentdrome-projects"),
+            ("plugins/codex", "agentdrome-codex"),
+            ("plugins/analysis", "agentdrome-analysis"),
+            ("examples/minimal/rust", "agentdrome-example-rust"),
+        ):
+            project["packages"].append({"id": name, "manifest_path": str(ROOT / folder / "Cargo.toml"),
+                                        "targets": [{"name": name, "kind": ["bin"]}]})
+        wanted, shipped, flags = API["release_selection"](project, host, node=True)
+        self.assertEqual(len(wanted), 8)
+        self.assertEqual(shipped, {"agentdrome", "agentdrome-usage", "agentdrome-usage-rescan",
+                                   "agentdrome-analysis"})
+        self.assertEqual(flags, ["--workspace", "--bins"])
+        wanted, shipped, flags = API["release_selection"](project, host, node=False)
+        self.assertEqual(wanted, {"agentdrome": "host"})
+        self.assertEqual(shipped, {"agentdrome"})
+        self.assertIn("diagnostics-only", flags)
+        project["packages"].append(project["packages"][-1])
+        with self.assertRaisesRegex(SystemExit, "Duplicate"):
+            API["release_selection"](project, host, node=True)
+
     def test_verify_each_packaged_program_before_publish(self):
         samples = [
             ("x86_64-pc-windows-msvc", sample_windows(), "agentdrome.exe", ".zip"),
