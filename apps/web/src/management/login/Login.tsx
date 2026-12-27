@@ -118,8 +118,10 @@ function Progress({ status, account }: { status: Status; account: Account }) {
         </div>
       ) : external ? (
         <>
-          <span>请在目标机打开官方交互客户端，在该终端中完成授权。一次性授权信息留在目标机。</span>
+          <span>请在目标机以运行服务的系统用户打开终端，核对数据目录与服务一致。</span>
+          <span>使用自定义目录时，请先将 AGENTDROME_HOME 设为该目录，或在 launch 前用 --home 指定该目录。</span>
           <code className="break-all">agentdrome launch agy --account {account.id}</code>
+          <span>请在官方交互客户端完成授权。一次性授权信息留在目标机。</span>
           <span>自动查验至 {time(status.expires_at, false)} · {status.observation === 'signed_out'
             ? '客户端报告未登录' : '当前版本未提供可用的登录状态回读'}</span>
         </>
