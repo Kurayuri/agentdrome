@@ -40,6 +40,12 @@ export function NativeLogin({
   )
     return <Notice>登录指引与所选目标不一致。请刷新账号列表并重新打开。</Notice>
 
+  if (localOnly && guide.configured === false) {
+    return <Notice>{typeof guide.message === 'string' && guide.message.trim()
+      ? guide.message
+      : '请在节点启动环境中配置本机客户端，重启节点后重新打开登录指引。'}</Notice>
+  }
+
   const verify = findAction(actions, 'account.verify', action.app)
   const version = guide.account_revision
   const canVerify =
@@ -62,7 +68,7 @@ export function NativeLogin({
           </div>
         )}
         <div className="wide">
-          <dt>在目标节点的终端执行</dt>
+          <dt>{localOnly ? '本机登录用法（请使用已配置的程序）' : '在目标节点的终端执行'}</dt>
           <dd><code>{guide.command}</code></dd>
         </div>
       </dl>

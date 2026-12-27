@@ -92,6 +92,11 @@ class NativeNode(unittest.TestCase):
         login = host.invoke("account.login", app=app)
         command = "codex login" if app == "codex" else "agy"
         self.assertEqual((login["command"], login["status"]), (command, "action_required"))
+        self.assertIs(login["configured"], True)
+        self.assertIn(f"AGENTDROME_{app.upper()}_BIN", login["message"])
+        self.assertIn(f"AGENTDROME_{app.upper()}_HOME", login["message"])
+        self.assertIn(" CODEX_HOME " if app == "codex" else " GEMINI_CLI_HOME ", login["message"])
+        self.assertNotIn(str(host.root), login["message"])
         self.assertEqual(client.calls(), [])
         runtime = host.invoke("runtime.status", app=app)
         self.assertTrue(runtime["configured"])
@@ -129,6 +134,16 @@ class NativeNode(unittest.TestCase):
     @unittest.skipUnless(sys.platform in ("win32", "darwin"), "desktop-native adapter contract")
     def test_login_opt_in_quota_and_persistent_ledger(self):
         host = self.create("standalone")
+        for app in PLUGINS.values():
+            host.env.pop(f"AGENTDROME_{app.upper()}_BIN", None)
+            guide = host.invoke("account.login", app=app)
+            self.assertIs(guide["configured"], False)
+            self.assertIn(f"AGENTDROME_{app.upper()}_BIN", guide["message"])
+            self.assertIn("重启节点", guide["message"])
+            verdict = host.invoke("account.verify", app=app)
+            self.assertEqual(verdict["status"], "unavailable")
+            self.assertEqual(verdict["message"], guide["message"])
+            self.assertNotIn(str(host.root), guide["message"])
         clients = install_clients(host)
         for client in clients:
             transcript(client.app, host.root / "profile", "isolated")

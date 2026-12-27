@@ -2,7 +2,7 @@
 //! profile inspection, account selection, provider writes or daemon controls.
 mod command;
 
-use agentdrome_native_spec::Identity;
+use agentdrome_native_spec::{Adapter, Identity};
 use agentdrome_plugin_sdk::{Call, Capability, Effect, Manifest, Phase, Visibility};
 use anyhow::{Context as _, Result, ensure};
 pub use command::Cli;
@@ -85,6 +85,16 @@ fn manifest(client: &Client, owner: &str) -> Manifest {
     )
 }
 
+fn setup_message(spec: &Adapter) -> String {
+    format!(
+        "请在启动节点的终端用 {} 指定可信的官方程序 {}{} 的绝对路径。若设置了 {}，请核对配置目录是否存在。设置后重启节点，再打开登录指引。",
+        spec.binary_env,
+        spec.program,
+        std::env::consts::EXE_SUFFIX,
+        spec.override_env
+    )
+}
+
 pub fn serve(client: Client) -> Result<()> {
     let spec = super::spec(client.app)?;
     agentdrome_plugin_sdk::serve(manifest(&client, spec.owner), |_, call| {
@@ -101,25 +111,32 @@ pub fn serve(client: Client) -> Result<()> {
         } else {
             vec![]
         };
-        if call.capability == "account.login" {
-            return Ok(
-                json!({"app":client.app,"instance":"default","scope":"current_login",
-                "status":"action_required","command":client.login_command,"warnings":warnings,
-                "message":"请在本机终端使用指定的官方程序和同一配置目录，按官方提示登录。授权信息只在官方客户端输入，完成后再核实本机登录。"}),
-            );
-        }
         let cli = Cli::configured(spec).ok();
         match call.capability.as_str() {
+            "account.login" => {
+                // Show names from the adapter contract, never profile paths or
+                // values from the service environment. Do not launch the CLI.
+                let message = if cli.is_some() {
+                    format!(
+                        "在本机终端将命令中的 {} 换成 {} 指定的程序绝对路径。若节点设置了 {}，登录前请将 {} 指向同一目录。授权信息只在官方客户端输入，完成后再核实本机登录。",
+                        spec.program, spec.binary_env, spec.override_env, spec.home_env
+                    )
+                } else {
+                    setup_message(spec)
+                };
+                Ok(
+                    json!({"app":client.app,"instance":"default","scope":"current_login",
+                    "status":"action_required","command":client.login_command,"warnings":warnings,
+                    "configured":cli.is_some(),"message":message}),
+                )
+            }
             "runtime.status" => {
                 let mut value = json!({"app":client.app,"instance":"default","target":"cli",
                     "status":cli.as_ref().map_or("unavailable",client.runtime_status),
                     "configured":cli.is_some()});
                 if cli.is_none() {
                     value["reason"] = json!("client_not_configured");
-                    value["message"] = json!(format!(
-                        "请用 {} 指定可信的官方 CLI 绝对路径，并检查配置目录。",
-                        spec.binary_env
-                    ));
+                    value["message"] = json!(setup_message(spec));
                 }
                 Ok(value)
             }
@@ -127,14 +144,19 @@ pub fn serve(client: Client) -> Result<()> {
                 let status = cli.as_ref().map_or("unavailable", client.login_status);
                 let state =
                     super::account(client.app, "default", "cli", status, "native", warnings);
-                Ok(if call.capability == "account.verify" {
+                let mut result = if call.capability == "account.verify" {
                     super::login::decide(call, state)
                 } else {
                     state
-                })
+                };
+                if cli.is_none() {
+                    result["reason"] = json!("client_not_configured");
+                    result["message"] = json!(setup_message(spec));
+                }
+                Ok(result)
             }
             "quota.collect" => {
-                let cli = cli.context("请先指定可信的官方 CLI 绝对路径，并检查配置目录。")?;
+                let cli = cli.with_context(|| setup_message(spec))?;
                 let preview = json!({"app":client.app,"scope":"current_login",
                     "source":client.quota_source,"network":true,"inference":false,
                     "revision":cli.revision,"warnings":warnings,
