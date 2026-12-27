@@ -78,7 +78,12 @@ impl<'a> Frame<'a> {
 }
 
 impl Service<'_> {
-    pub(super) fn injectable(&self, caller: &Plugin, grants: &Grants, read: bool) -> bool {
+    pub(in crate::registry) fn injectable(
+        &self,
+        caller: &Plugin,
+        grants: &Grants,
+        read: bool,
+    ) -> bool {
         self.authorized(caller, grants) && (!read || self.capability.effect == Effect::Read)
     }
 

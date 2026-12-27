@@ -24,7 +24,8 @@ impl Core {
         let snapshot = self.registry.pin().await;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let plan = snapshot.package_plan(&core.store, &core.node.id, change)?;
+            let mut plan = snapshot.package_plan(&core.store, &core.node.id, change)?;
+            snapshot.package_impact(&core.grants, &core.node.id, &mut plan)?;
             Ok((snapshot, plan))
         })
         .await

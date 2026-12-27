@@ -531,14 +531,9 @@ impl Registry {
         Ok(())
     }
 
-    pub(crate) fn cutover(
-        &mut self,
-        store: &Store,
-        from: &str,
-        to: &str,
-        group: &[&str],
-    ) -> Outcome<()> {
-        let mut settings = self.config.clone();
+    pub(crate) fn cutover_candidate(&self, from: &str, to: &str, group: &[&str]) -> Self {
+        let mut next = self.clone();
+        let settings = &mut next.config;
         settings.disabled.insert(from.into());
         settings.disabled.remove(to);
         for id in group {
@@ -570,12 +565,11 @@ impl Registry {
                 instance: String::new(),
             })
         }
-        self.persist(store, settings)?;
         for (id, enabled) in [(from, false), (to, true)] {
-            let plugin = self.plugins.get_mut(id).expect("checked transfer endpoint");
+            let plugin = next.plugins.get_mut(id).expect("checked transfer endpoint");
             plugin.info.enabled = enabled;
             plugin.info.status = if enabled { "ready" } else { "disabled" }.into();
         }
-        Ok(())
+        next
     }
 }

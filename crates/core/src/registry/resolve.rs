@@ -217,7 +217,7 @@ impl Registry {
 }
 
 /// Stable diagnostic reasons come from the exact predicate used for routing.
-fn eligible<'a>(
+pub(super) fn eligible<'a>(
     plugin: &'a Plugin,
     req: &Invoke,
     version: u16,

@@ -89,6 +89,7 @@ pub(super) fn project(report: &Value) -> Value {
         "incompatible",
         "schema_compatible",
         "plan_sha256",
+        "impact",
     ] {
         if let Some(value) = report.get(key) {
             safe[key] = value.clone();

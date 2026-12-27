@@ -2,6 +2,7 @@ mod catalog;
 mod defaults;
 mod diagnostics;
 mod discovery;
+mod impact;
 mod management;
 #[cfg(target_os = "linux")]
 pub(crate) mod packages;

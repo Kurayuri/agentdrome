@@ -50,7 +50,7 @@ pub(crate) struct PackagePlan {
     home: PathBuf,
     id: String,
     input: Option<Arc<PackageCandidate>>,
-    draft: Registry,
+    pub(super) draft: Registry,
     settings: [u8; 32],
     original: Option<Record>,
     rollback: bool,

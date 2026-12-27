@@ -264,11 +264,14 @@ impl Core {
             summary["all_instances"] = json!(true);
             summary["source_stays_enabled"] = json!(next.plugin(op.from)?.info.enabled);
         }
+        let candidate = draft.unwrap_or_else(|| registry.cutover_candidate(op.from, op.to, &all));
         if let Some(revision) = generation {
+            summary["impact"] =
+                registry.transfer_impact(&candidate, &self.grants, &self.node.id, op.app)?;
             summary["registry_generation"] = json!(revision);
             summary["pairing_generation"] = json!(pairing);
         }
-        if generation.is_some() || draft.is_some() || op.checks.is_some() {
+        if generation.is_some() || op.app.is_some() || op.checks.is_some() {
             summary["source_version"] = json!(src.info.manifest.version);
             summary["destination_version"] = json!(dst.info.manifest.version);
             summary["source_executable"] = json!(registry.installed_digest(op.from));
@@ -363,11 +366,7 @@ impl Core {
                 return Err(bad("Plugin bindings changed during transfer"));
             }
             admit()?;
-            if let Some(draft) = draft {
-                current.publish_binding(&self.store, draft)?;
-            } else {
-                current.cutover(&self.store, op.from, op.to, &all)?;
-            }
+            current.publish_binding(&self.store, candidate)?;
         }
         self.log(
             &Invoke::new("plugin.replace", Value::Null).app(op.app.unwrap_or_default()),

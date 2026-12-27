@@ -283,7 +283,15 @@ impl Core {
             if draft.generation != registry.generation {
                 return Err(changed());
             }
-            let report = registry.describe_change(&change, summary)?;
+            let mut report = registry.describe_change(&change, summary)?;
+            report["impact"] = registry.change_impact(
+                &self.grants,
+                &self.node.id,
+                &change,
+                &req,
+                &report,
+                Some(&draft),
+            )?;
             if let Some(approved) = approved {
                 if report != *approved || report["review"]["safe"] != true {
                     return Err(changed());
@@ -295,7 +303,9 @@ impl Core {
         }
         let mut registry = self.registry.write().await;
         let summary = registry.manage(&self.store, &req, false)?;
-        let report = registry.describe_change(&change, summary)?;
+        let mut report = registry.describe_change(&change, summary)?;
+        report["impact"] =
+            registry.change_impact(&self.grants, &self.node.id, &change, &req, &report, None)?;
         if let Some(approved) = approved {
             if report != *approved {
                 return Err(changed());

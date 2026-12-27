@@ -18,7 +18,13 @@ use std::{
 pub struct WebCandidate(Candidate);
 
 impl Registry {
-    fn program_report(&self, node: &str, version: &Version, rollback: bool) -> Outcome<Value> {
+    fn program_report(
+        &self,
+        grants: &crate::Grants,
+        node: &str,
+        version: &Version,
+        rollback: bool,
+    ) -> Outcome<Value> {
         let m = &version.manifest;
         #[cfg(target_os = "linux")]
         self.ensure_standalone_program(&m.id, &version.hash)?;
@@ -49,7 +55,9 @@ impl Registry {
         let next_enabled = current.is_some_and(|p| p.info.enabled);
         let capabilities:Vec<_> = m.capabilities.iter().map(|c|
             json!({"id":c.id,"version":c.version,"effect":c.effect,"visibility":c.visibility})).collect();
+        let impact = self.program_impact(grants, node, version, ready && replace)?;
         Ok(json!({
+            "impact":impact,
             "id":m.id,"version":m.version,"sha256":version.hash,"protocol":m.protocol,
             "apps":m.apps,"instances":m.instances,"capabilities":capabilities,
             "requires":planning["requires"],"permissions":planning["permissions"],
@@ -102,10 +110,12 @@ impl Core {
     }
 
     pub async fn web_program_plan(&self, program: &WebCandidate) -> Outcome<Value> {
-        self.registry
-            .read()
-            .await
-            .program_report(&self.node.id, &program.version(), false)
+        self.registry.read().await.program_report(
+            &self.grants,
+            &self.node.id,
+            &program.version(),
+            false,
+        )
     }
 
     pub async fn web_publish(
@@ -116,7 +126,7 @@ impl Core {
     ) -> Outcome<Value> {
         let version = program.version();
         let snapshot = self.registry.pin().await;
-        let preview = snapshot.program_report(&self.node.id, &version, false)?;
+        let preview = snapshot.program_report(&self.grants, &self.node.id, &version, false)?;
         if preview["ready"] != true || preview != *approved {
             return Err(changed());
         }
@@ -127,7 +137,7 @@ impl Core {
         };
         let _gate = self.mutation.write().await;
         let mut registry = self.registry.write().await;
-        let report = registry.program_report(&self.node.id, &version, false)?;
+        let report = registry.program_report(&self.grants, &self.node.id, &version, false)?;
         if report["ready"] != true || report != *approved {
             return Err(changed());
         }
@@ -182,7 +192,7 @@ impl Core {
         {
             return Err(changed());
         }
-        let report = registry.program_report(&self.node.id, &previous, true)?;
+        let report = registry.program_report(&self.grants, &self.node.id, &previous, true)?;
         if let Some(approved) = approved {
             if report != *approved || report["ready"] != true {
                 return Err(changed());
