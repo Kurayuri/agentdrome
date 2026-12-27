@@ -1,6 +1,7 @@
 import { useContext, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, CalendarClock, MonitorCheck, Settings2, ShieldCheck } from 'lucide-react'
+import { useIdentity } from './identity/Identity'
 import { deviceId, forgetToken, rememberedToken } from './api'
 import { useDashboard, useReadEach } from './dashboard'
 import {
@@ -140,14 +141,17 @@ function CollectionForm({ settings, change, busy }: Edit & { settings: Settings 
 }
 
 function Devices({ sessions, busy, change }: Edit & { sessions: Sessions }) {
+  const { admin } = useIdentity()
   function issue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     change({ action: 'remember', label: String(form.get('label')).trim(), days: Number(form.get('days')) })
   }
   return (
-    <Panel title="浏览器登录" extra={<small>{sessions.current ? '已记住此浏览器' : '临时登录'}</small>}>
-      {sessions.current ? (
+    <Panel title="浏览器登录" extra={<small>{admin ? '管理员' : sessions.current ? '已记住此浏览器' : '临时登录'}</small>}>
+      {admin ? (
+        <p className="panel-note">当前使用通行密钥登录。请在顶部的「登录与权限」管理密钥。下方仅列出记住的普通浏览器。</p>
+      ) : sessions.current ? (
         <p className="panel-note">当前浏览器会在有效期内自动登录。管理其他设备需用本机临时链接重新登录。</p>
       ) : (
         <form className="local-form" onSubmit={issue}>

@@ -118,8 +118,12 @@ fn validate(root: &File) -> Result<Report> {
         );
     }
     let disabled_probe_plans = disarm_probes(&db)?;
-    // Old browser sessions may have been revoked since this backup.
-    db.execute("DELETE FROM kv WHERE k='console.devices.v1'", [])?;
+    // Restoring an archive must not revive revoked browser credentials.
+    // The recovered owner performs a new one-time trust bootstrap.
+    db.execute(
+        "DELETE FROM kv WHERE k IN ('console.devices.v1','console.identity.v1','console.bootstrap.v1')",
+        [],
+    )?;
     let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
     ensure!(busy == 0, "checkpoint failed");
     db.close().map_err(|(_, e)| e)?;

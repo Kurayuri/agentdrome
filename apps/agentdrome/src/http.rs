@@ -107,6 +107,8 @@ fn reply(result: Outcome<Value>) -> Response {
 struct Gate {
     endpoint: Endpoint,
     controls: Arc<Controls>,
+    #[cfg(target_os = "linux")]
+    identity: Arc<crate::identity::Identity>,
 }
 
 fn authenticate(gate: &Gate, req: &HttpRequest) -> Option<Principal> {
@@ -123,6 +125,13 @@ fn authenticate(gate: &Gate, req: &HttpRequest) -> Option<Principal> {
     if matches(&gate.endpoint.web) {
         return Some(Principal::Temporary);
     }
+    #[cfg(target_os = "linux")]
+    if supplied.starts_with("admin.") {
+        return gate
+            .identity
+            .authenticate(req.method(), req.headers())
+            .map(Principal::Admin);
+    }
     let cookies = req.headers().get(header::COOKIE)?.to_str().ok()?;
     gate.controls.authenticate(supplied, cookies)
 }
@@ -134,12 +143,46 @@ async fn authorized(State(gate): State<Gate>, mut req: HttpRequest, next: Next) 
             "Sign in to the local console",
         )));
     };
+    #[cfg(target_os = "linux")]
+    if let Principal::Admin(admin) = &principal
+        && let Err(error) = gate.identity.check(admin, false)
+    {
+        return reply(Err(error));
+    }
     req.extensions_mut().insert(principal);
     req.extensions_mut().insert(gate.controls);
     let mut res = next.run(req).await;
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
+}
+
+/// The WebAuthn ceremony precedes login. The identity service verifies the
+/// configured origin and binds every sensitive step to its own session.
+#[cfg(target_os = "linux")]
+async fn identity(
+    State(app): State<Arc<App>>,
+    Extension(service): Extension<Arc<crate::identity::Identity>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut response = match service.handle(app.core.store(), &headers, body) {
+        Ok(result) => {
+            let mut response = Json(result.body).into_response();
+            if let Some(cookie) = result.cookie {
+                let Ok(cookie) = HeaderValue::from_str(&cookie) else {
+                    return reply(Err(Fault::new("outcome_unknown", "Sign in again")));
+                };
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
+            }
+            response
+        }
+        Err(error) => reply(Err(error)),
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 #[derive(Deserialize)]
 struct Target {
@@ -268,9 +311,13 @@ pub async fn serve(
         web: token(),
     };
     let (controls, schedule) = Controls::open(app.core.store())?;
+    #[cfg(target_os = "linux")]
+    let identity_service = Arc::new(crate::identity::Identity::open(app.core.store(), port)?);
     let gate = Gate {
         endpoint: endpoint.clone(),
         controls,
+        #[cfg(target_os = "linux")]
+        identity: identity_service.clone(),
     };
     // The local listener is bound. Set the mode before any peer can read
     // its first snapshot; a short-lived CLI host never enters this path.
@@ -287,6 +334,13 @@ pub async fn serve(
         .route("/api/v1/library", post(library))
         .route("/internal", post(cli))
         .route_layer(middleware::from_fn_with_state(gate, authorized));
+    #[cfg(target_os = "linux")]
+    let api = api
+        .route(
+            "/api/v1/identity",
+            post(identity).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .layer(Extension(identity_service));
     let mut router = api
         .route(
             "/gateway/:id/*path",
@@ -305,6 +359,11 @@ pub async fn serve(
         None => default_web(&std::env::current_exe()?),
     };
     if web.is_dir() {
+        let root = web.canonicalize()?;
+        ensure!(
+            !app.core.store().home().starts_with(&root),
+            "The Web build must not expose the private home"
+        );
         ensure!(
             web.join("index.html").is_file(),
             "web directory is missing index.html"

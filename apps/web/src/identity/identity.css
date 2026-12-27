@@ -1,0 +1,18 @@
+.identity-login { width: 100%; min-width: 0; }
+.identity-form, .identity-keys, .identity-confirm { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+.identity-legacy { border-top: 1px solid var(--line); padding-top: 14px; }
+.identity-legacy summary { color: var(--muted); font-size: 13px; }
+.identity-legacy[open] summary { margin-bottom: 14px; }
+.identity-open.btn { height: 34px; }
+.identity-status, .identity-key { display: flex; align-items: center; gap: 12px; }
+.identity-status { background: #f4f6fc; border-radius: 10px; padding: 12px; flex-wrap: wrap; }
+.identity-status .stack, .identity-key .stack { flex: 1; }
+.identity-key { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.identity-key svg { color: var(--indigo); }
+.identity-key small { flex-shrink: 0; }
+.modal form.identity-add { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 12px; align-items: end; }
+.identity-add .btn { height: 38px; }
+@media (max-width: 720px) {
+  .identity-open.btn { padding: 0 6px; border: none; box-shadow: none; }
+  .identity-open span { display: none; }
+}

@@ -136,9 +136,12 @@ class NodeRecovery(unittest.TestCase):
                  "CREATE TABLE events(body TEXT); INSERT INTO events VALUES ('plugin row');")
         cold_wal(self.home / "host.sqlite3", self.root / "h.db", """
             INSERT OR REPLACE INTO kv VALUES('console.devices.v1','[{"synthetic":"obsolete"}]');
+            INSERT OR REPLACE INTO kv VALUES('console.identity.v1','{"synthetic":"revoked"}');
+            INSERT OR REPLACE INTO kv VALUES('console.bootstrap.v1','{"synthetic":"expired"}');
             INSERT OR REPLACE INTO kv VALUES('from-wal','"committed"');
         """)
         private(self.home / "endpoint.json", b"old-endpoint-access-token")
+        private(self.home / "bootstrap.txt", b"expired-bootstrap")
         private(self.home / "host.lock", b"old lock metadata")
         private(self.home / "rollouts.json", b'{"synthetic":"rollout"}')
         private(self.home / ".recovery-receipt", b"obsolete recovery receipt")
@@ -171,12 +174,15 @@ class NodeRecovery(unittest.TestCase):
         self.assertEqual((copy / "host.lock").read_bytes(), b"")
         self.assertTrue((copy / "data/sample-quota/empty").is_dir())
         self.assertFalse((copy / "endpoint.json").exists())
+        self.assertFalse((copy / "bootstrap.txt").exists())
+        with closing(sqlite3.connect(copy / "host.sqlite3")) as recovered:
+            self.assertEqual(recovered.execute("SELECT k FROM kv WHERE k LIKE 'console.%'").fetchall(), [])
         self.assertFalse((copy / "data/pricing/rates.lock").exists())
         self.assertFalse((copy / "data/accounts/vault.key").exists())
         self.assertFalse((copy / "data/sample-quota/journal.db-shm").exists())
         restored = digest_tree(copy)
         for name, expected in original.items():
-            if name.as_posix() in ("host.lock", "endpoint.json", ".recovery-receipt",
+            if name.as_posix() in ("host.lock", "endpoint.json", "bootstrap.txt", ".recovery-receipt",
                                     "data/pricing/rates.lock", "data/sample-quota/journal.db-shm"):
                 continue
             if not name.as_posix().startswith("host.sqlite3"):

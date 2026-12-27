@@ -38,6 +38,8 @@ pub enum Principal {
     Cli,
     Temporary,
     Device(String),
+    #[cfg(target_os = "linux")]
+    Admin(crate::identity::Admin),
 }
 impl Principal {
     fn id(&self) -> Option<&str> {

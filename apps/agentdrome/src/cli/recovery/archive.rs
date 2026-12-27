@@ -25,6 +25,7 @@ fn transient(path: &str) -> bool {
     matches!(
         path,
         "endpoint.json"
+            | "bootstrap.txt"
             | "host.lock"
             | RECEIPT
             | "data/pricing/rates.lock"

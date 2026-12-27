@@ -1,16 +1,17 @@
-import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Check,
   ChevronDown,
-  KeyRound,
   Menu,
   Monitor,
   RefreshCw,
   Search,
   Server,
+  ShieldCheck,
 } from 'lucide-react'
 import {
+  adminProof,
   apiClient,
   deviceKey,
   forgetToken,
@@ -21,6 +22,9 @@ import {
   takeToken,
   type Api,
 } from './api'
+import { Account } from './identity/Account'
+import { AdminConnection, IdentitySession, useIdentity } from './identity/Identity'
+import { Login } from './identity/SignIn'
 import { consoleDiscovery } from './native/actions'
 import type { Host, Request } from './contracts'
 import { Workspace, useDashboard } from './dashboard'
@@ -34,41 +38,6 @@ import { NotificationListener } from './Notifications'
 import { Badge, Brand, Modal, Notice, Pending, time } from './ui'
 
 const ActionDialog = lazy(() => import('./ActionDialog').then(({ ActionDialog }) => ({ default: ActionDialog })))
-
-function Login({ connect, expired }: { connect: (token: string) => void; expired: boolean }) {
-  function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const token = String(new FormData(e.currentTarget).get('token') ?? '').trim()
-    if (token) connect(token)
-  }
-  return (
-    <main className="login">
-      <form className="login-form" method="post" onSubmit={submit}>
-        <Brand />
-        <h1>连接控制台</h1>
-        <p className="muted">
-          用本机的临时链接登录，或粘贴访问令牌。要在重启后自动登录，可在本机设置中记住此浏览器。
-        </p>
-        {expired && <Notice>令牌无效或已过期，请重新连接。</Notice>}
-        <label className="field">
-          <span>访问令牌</span>
-          <input
-            name="token"
-            type="password"
-            required
-            autoComplete="off"
-            autoFocus
-            placeholder="粘贴本机访问令牌"
-          />
-        </label>
-        <button className="btn primary w-full" type="submit">
-          <KeyRound size={16} />
-          连接 Agentdrome
-        </button>
-      </form>
-    </main>
-  )
-}
 
 function SwitchNode({ onClose }: { onClose: () => void }) {
   const {
@@ -113,7 +82,7 @@ function SwitchNode({ onClose }: { onClose: () => void }) {
   )
 }
 
-type Overlay = 'organize' | 'menu' | 'commands' | 'switch' | null
+type Overlay = 'organize' | 'menu' | 'commands' | 'switch' | 'identity' | null
 
 // A faulty third-party result must leave navigation and plugin controls usable.
 class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -139,6 +108,8 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
     snapshot: { node },
   } = useDashboard()
   const client = useQueryClient()
+  const { admin } = useIdentity()
+  const connect = useContext(AdminConnection)
   const [refreshing, setRefreshing] = useState(false)
   const nav = useNavigation()
   const { current, missing } = nav
@@ -191,6 +162,10 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
             <span>快速操作</span>
             <kbd>Ctrl K</kbd>
           </button>
+          <button className="btn identity-open" aria-label="登录与权限" title="登录与权限"
+            onClick={() => setOverlay('identity')}>
+            <ShieldCheck size={16} /><span>{admin ? '管理员' : '登录与权限'}</span>
+          </button>
         </header>
         <main className="content">
           <div className="page-title">
@@ -222,6 +197,7 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
           </PageBoundary>
         </main>
       </div>
+      {overlay === 'identity' && <Account close={close} connect={connect} logout={logout} />}
       {overlay === 'organize' && (
         <NavigationEditor catalog={nav.menu} initial={nav.layout} close={close} save={nav.save} />
       )}
@@ -339,10 +315,15 @@ function Session({ token, exit }: { token: string; exit: (expired: boolean) => v
       }),
   )
   const [api] = useState(() => apiClient(token, () => exit(true)))
-  return (
-    <QueryClientProvider client={client}>
+  const content = (
+    <>
       <NotificationListener api={api} />
       <Console api={api} logout={() => exit(false)} />
+    </>
+  )
+  return (
+    <QueryClientProvider client={client}>
+      {adminProof(token) ? <IdentitySession api={api} exit={exit}>{content}</IdentitySession> : content}
     </QueryClientProvider>
   )
 }
@@ -351,6 +332,7 @@ export function App() {
   const [session, setSession] = useState(() => ({ token: takeToken(), id: 0 }))
   const { token } = session
   const [expired, setExpired] = useState(false)
+  const [uncertainLogout, setUncertainLogout] = useState<number>()
   function connect(value: string) {
     saveToken(value)
     setSession((old) => ({ token: value, id: old.id + 1 }))
@@ -358,7 +340,8 @@ export function App() {
   }
   useEffect(() => {
     function refreshToken() {
-      if (!new URLSearchParams(location.hash.slice(1)).has('token')) return
+      const fragment = new URLSearchParams(location.hash.slice(1))
+      if (!fragment.has('token') && !fragment.has('bootstrap')) return
       const next = takeToken()
       setSession((old) => ({ token: next, id: old.id + 1 }))
       setExpired(false)
@@ -375,7 +358,7 @@ export function App() {
       window.removeEventListener('storage', deviceChanged)
     }
   }, [token])
-  if (!token) return <Login connect={connect} expired={expired} />
+  if (!token) return <Login connect={connect} expired={expired} uncertainLogout={session.id === uncertainLogout} />
   function changeLogin(proof: string) {
     if (storedToken() !== token) throw new Error('当前登录已变化。')
     if (proof) rememberToken(proof)
@@ -386,32 +369,43 @@ export function App() {
     setSession((old) => ({ token: proof, id: old.id + 1 }))
     setExpired(false)
   }
+  function exit(failed: boolean) {
+    if (storedToken() !== token) return
+    if (adminProof(token)) {
+      // An independent remembered-browser grant must never take over this tab
+      // after an administrator session expires or is explicitly closed.
+      saveToken('')
+      setSession((old) => ({ token: '', id: old.id + 1 }))
+      setExpired(failed)
+      if (!failed) {
+        void apiClient(token, () => {}).identity({ action: 'logout' }, AbortSignal.timeout(8000))
+          .catch(() => setUncertainLogout(session.id + 1))
+      }
+      return
+    }
+    const proof = rememberedToken()
+    // A tab may still contain a temporary credential from a previous
+    // host process. Restore the browser grant only after the 401.
+    if (failed && proof && proof !== token) {
+      saveToken('')
+      const restored = storedToken() === proof ? proof : ''
+      setSession((old) => ({ token: restored, id: old.id + 1 }))
+      setExpired(!restored)
+      return
+    }
+    changeLogin('')
+    if (!failed && proof) {
+      forgetToken(proof)
+      // Always disconnect locally, including when the service is offline.
+      void revokeRemembered(proof).catch(() => {})
+    }
+    setExpired(failed)
+  }
   return (
-    <BrowserLogin.Provider value={changeLogin}>
-      <Session
-        key={session.id}
-        token={token}
-        exit={(failed) => {
-          if (storedToken() !== token) return
-          const proof = rememberedToken()
-          // A tab may still contain a temporary credential from a previous
-          // host process. Restore the browser grant only after the 401.
-          if (failed && proof && proof !== token) {
-            saveToken('')
-            const restored = storedToken() === proof ? proof : ''
-            setSession((old) => ({ token: restored, id: old.id + 1 }))
-            setExpired(!restored)
-            return
-          }
-          changeLogin('')
-          if (!failed && proof) {
-            forgetToken(proof)
-            // Always disconnect locally, including when the service is offline.
-            void revokeRemembered(proof).catch(() => {})
-          }
-          setExpired(failed)
-        }}
-      />
-    </BrowserLogin.Provider>
+    <AdminConnection.Provider value={connect}>
+      <BrowserLogin.Provider value={changeLogin}>
+        <Session key={session.id} token={token} exit={exit} />
+      </BrowserLogin.Provider>
+    </AdminConnection.Provider>
   )
 }

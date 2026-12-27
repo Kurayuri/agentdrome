@@ -6,6 +6,12 @@ import { projectAction, record } from './contracts'
 export const tokenKey = 'agentdrome.token'
 export const deviceKey = 'agentdrome.device'
 
+// This is only a transport hint. Administrator status comes from the host,
+// after it verifies both the session proof and the matching HttpOnly cookie.
+export function adminProof(token: string) {
+  return /^admin\.[0-9a-f]{32}\.[0-9a-f]{64}$/.test(token)
+}
+
 // A device proof is tied to this origin. It only works alongside the
 // matching HttpOnly cookie issued after a confirmed opt-in.
 export function deviceId(token: string) {
@@ -65,12 +71,16 @@ export function takeToken() {
   const fragment = new URLSearchParams(url.hash.slice(1))
   // Query strings reach the server. Remove accidental query credentials,
   // never accept them, and consume a fragment before any authenticated fetch.
-  if (fragment.has('token') || url.searchParams.has('token')) {
+  if (fragment.has('token') || url.searchParams.has('token') ||
+      fragment.has('bootstrap') || url.searchParams.has('bootstrap')) {
     url.searchParams.delete('token')
-    if (fragment.has('token')) url.hash = ''
+    url.searchParams.delete('bootstrap')
+    if (fragment.has('token') || fragment.has('bootstrap')) url.hash = ''
     history.replaceState(null, '', url)
   }
-  if (fragment.has('token')) saveToken(fragment.get('token')?.trim() ?? '')
+  // Administrator proofs never travel in links, even in URL fragments.
+  const supplied = fragment.get('token')?.trim()
+  if (supplied !== undefined && !supplied.startsWith('admin.')) saveToken(supplied)
   return storedToken()
 }
 
@@ -91,6 +101,7 @@ const errorLabels: Record<string, string> = {
   ambiguous: '多个插件提供此能力，请在目标节点选择实现。',
   busy: '节点正忙，请稍后再试。',
   outcome_unknown: '未收到执行结果。',
+  reauthentication_required: '请使用当前通行密钥再次验证身份。',
 }
 
 export function apiClient(token: string, expire: () => void) {
@@ -98,19 +109,22 @@ export function apiClient(token: string, expire: () => void) {
     let response: Response
     // Match the CLI. A confirmation can wait for the write lock, then run
     // preview and apply under separate plugin deadlines.
-    const confirming = path === 'confirm' || (path === 'library' && body?.action === 'confirm')
+    const confirming = path === 'confirm' || (path === 'library' && body?.action === 'confirm') ||
+      (path === 'management' && record(body?.command) && body.command.type === 'confirm')
     const deadline = AbortSignal.timeout(confirming ? 345_000 : 115_000)
     try {
       response = await fetch('/api/v1/' + path, {
         method: body ? 'POST' : 'GET',
         body: body ? JSON.stringify(body) : undefined,
         headers: {
-          Authorization: 'Bearer ' + token,
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
           ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
         mode: 'same-origin',
         referrerPolicy: 'no-referrer',
-        credentials: path === 'local' || path === 'library' || deviceId(token) ? 'same-origin' : 'omit',
+        credentials: ['local', 'library', 'identity'].includes(path) || deviceId(token) || adminProof(token)
+          ? 'same-origin' : 'omit',
+        keepalive: path === 'identity' && body?.action === 'logout',
         redirect: 'error',
         cache: 'no-store',
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
@@ -130,7 +144,7 @@ export function apiClient(token: string, expire: () => void) {
       throw new ApiError(
         Object.hasOwn(errorLabels, error?.code)
           ? errorLabels[error.code]
-          : path !== 'library' && typeof error?.message === 'string'
+          : !['library', 'identity', 'management'].includes(path) && typeof error?.message === 'string'
             ? error.message
             : '请求失败 (' + response.status + ')',
         error?.code ?? 'http',
@@ -173,6 +187,8 @@ export function apiClient(token: string, expire: () => void) {
     )
   }
   return {
+    identity: (body: Fields, signal?: AbortSignal) => request<Fields>('identity', body, signal),
+    management: <T>(body: Fields, signal?: AbortSignal) => request<T>('management', body, signal),
     library: (access: string, command: LibraryCommand, signal: AbortSignal) =>
       request<LibraryReply>('library', { access, ...command }, signal),
     local: (input: Fields, signal?: AbortSignal) => request<Reply>('local', input, signal),
