@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { appName, findAction, type Action, type Fields, type Host } from './contracts'
 import { useDashboard, useRead } from './dashboard'
+import { TopologyView } from './custom-views/TopologyView'
 import { Badge, DataState, Notice, Panel, Table, time, translate } from './ui'
 
 type Grant = { id: string; expires_at?: number; status: 'active' | 'expiring' | 'expired' }
@@ -201,6 +202,7 @@ function Topology() {
       title="中心授权"
       extra={
         <div className="flex flex-wrap gap-2">
+          <TopologyView data={query.isSuccess && !query.isPaused ? query.data : null} updated={query.dataUpdatedAt} />
           {controls.map(
             ({ mode, label, show }) =>
               show && (
