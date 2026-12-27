@@ -10,7 +10,23 @@ HERE = Path(__file__).resolve().parent
 FILES = ("agentdrome_taskbar.py", "desktop_api.py", "desktop_connect.py", "desktop_dashboard.py",
          "desktop_labels.py", "desktop_look.py", "desktop_model.py", "desktop_remote.py", "desktop_wire.py",
          "desktop_wsl.py", "desktop_windows.py", "desktop_win32.py", "desktop_macos.py", "desktop_appkit.py")
-GUIDE = """# Agentdrome 桌面摘要
+
+
+def native_example(windows):
+    """Keep serve, local reads and opt-in sharing on the same example node in both archives."""
+    if windows:
+        home = r'"$env:LOCALAPPDATA\Agentdrome-Lab"'
+        launcher = r"py -3 -I .\apps\desktop\agentdrome-desktop"
+    else:
+        home = '"$HOME/Library/Application Support/Agentdrome-Lab"'
+        launcher = "python3 -I ./apps/desktop/agentdrome-desktop"
+    command = f"{launcher} --home {home}"
+    return home, f"""    {command} --once
+    {command} --tray
+    {command} --share 8765 --minutes 60"""
+
+
+GUIDE = f"""# Agentdrome 桌面摘要
 
 适用于 Windows、macOS 和 Linux，需安装带 Tcl/Tk 的 Python 3.10 或更高版本。
 此包只有只读小窗。连接已开启的共享摘要时无需 WSL、节点程序或本机控制台令牌。
@@ -29,9 +45,31 @@ macOS 或 Linux
 python3 -I ./agentdrome_taskbar.py
 ```
 
-在已有的中心或节点发行包根目录，通过交互终端运行
-`./apps/desktop/agentdrome-desktop --share 8765 --minutes 60`。
+选择「本机节点」时，指定可信的完整节点程序绝对路径（Windows 为 agentdrome.exe，
+macOS 或 Linux 为 agentdrome），数据目录选启动 serve 时的 --home。仅诊断版本不提供服务。
+留空会查找默认目录，无法自动定位自定义目录。如已拿到临时摘要码，直接跳到「连接共享摘要」。
+
+## 在分享端开启摘要
+
+请在已运行的中心或节点发行包根目录打开交互终端。独立小窗包不含分享脚本。
+Windows 和 macOS 示例沿用节点包的 Agentdrome-Lab 目录。若自定义了目录，请将
+`--home` 改为与 serve 相同的绝对路径。先用第一行核对本机摘要，再按需选择第二行
+打开本机托盘，或用第三行临时分享。仅用共享摘要时无需启动本机托盘。
+
+Windows PowerShell
+
+{native_example(True)[1]}
+
+macOS
+
+{native_example(False)[1]}
+
+Linux 使用默认数据目录时，在节点包根目录运行
+`./apps/desktop/agentdrome-desktop --share 8765 --minutes 60`。自定义目录需追加 `--home /absolute/path`。
 仅在中心需要合并各节点会话用量时添加 `--all-nodes`。摘要桥只监听 127.0.0.1。
+
+## 连接共享摘要
+
 在查看端使用现有可信的 SSH 本地转发，例如
 `ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host`。
 在小窗中选择「共享摘要」，输入 http://127.0.0.1:18765 与终端显示的 ads1_ 摘要码。
@@ -43,11 +81,8 @@ Windows 和 macOS 可在命令行添加 `--tray`，关闭窗口后从系统托�
 再加 `--notify` 即可启用本次运行的断线提示。只有「本机节点」可从菜单打开本机看板，
 地址不含登录凭据。共享摘要和 WSL 连接不提供此入口。托盘不可用时继续显示普通小窗。
 
-可选「本机节点」只适用于已在本机运行、具备完整节点服务的 Agentdrome。
-请选可信可执行文件的绝对路径。仅诊断版本不提供服务。
 小窗不会启动或停止宿主。F5 或 Ctrl+R 刷新，Ctrl+Q 退出。
 Windows 任务栏标题与缩略图可能显示今日用量。日期按来源机器计算。
-完整说明参见 Agentdrome 发行包中的 docs/framework/desktop.md。
 """
 
 

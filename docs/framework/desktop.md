@@ -18,11 +18,33 @@ python3 -I ./agentdrome_taskbar.py --tray
 
 加 `--notify` 可选择接收本次运行的通用断线提示。未加 `--tray` 时用普通小窗。状态栏不可用时保留普通窗口，按「退出」仅结束小窗。
 
+### 连接原生节点包中的试用节点
+
+如果按节点包 `README.zh-CN.md` 启动了 `Agentdrome-Lab`，保留 `serve` 窗口，另开终端进入**完整节点包根目录**。先用第一行检查本机摘要，第二行直接打开本机托盘或菜单栏。只有要给其他查看端授权时才运行第三行。使用其他数据目录时，三行的 `--home` 都要改成与 `serve` 相同的绝对路径。
+
+Windows PowerShell
+
+```powershell
+py -3 -I .\apps\desktop\agentdrome-desktop --home "$env:LOCALAPPDATA\Agentdrome-Lab" --once
+py -3 -I .\apps\desktop\agentdrome-desktop --home "$env:LOCALAPPDATA\Agentdrome-Lab" --tray
+py -3 -I .\apps\desktop\agentdrome-desktop --home "$env:LOCALAPPDATA\Agentdrome-Lab" --share 8765 --minutes 60
+```
+
+macOS
+
+```sh
+python3 -I ./apps/desktop/agentdrome-desktop --home "$HOME/Library/Application Support/Agentdrome-Lab" --once
+python3 -I ./apps/desktop/agentdrome-desktop --home "$HOME/Library/Application Support/Agentdrome-Lab" --tray
+python3 -I ./apps/desktop/agentdrome-desktop --home "$HOME/Library/Application Support/Agentdrome-Lab" --share 8765 --minutes 60
+```
+
+若已打开独立小窗，选「本机节点」，分别选择完整节点包中的 `agentdrome.exe` 或 `agentdrome` 以及上述数据目录。留空时会查找默认目录，可能找不到试用节点或连接到其他节点。完整节点入口 `agentdrome-desktop --help` 会列出分享选项。独立小窗只负责查看，连接本机或共享摘要均无需 WSL。
+
 ## 从 Windows 或 macOS 查看中心
 
 ### 第一步，在中心分享
 
-先启动 [Agentdrome 宿主](quickstart.md)。在中心的发行包根目录打开交互终端，选择以下一条命令。保留这个终端，按 Ctrl+C 即可撤销本次分享。
+先启动 [Agentdrome 宿主](quickstart.md)。如果已经在上一步开启分享，可直接使用该终端显示的临时摘要码。以下命令适用于 Linux 中心默认数据目录，在中心的发行包根目录打开交互终端，选择一条命令。保留这个终端，按 Ctrl+C 即可撤销本次分享。
 
 ```sh
 # 仅此机器的会话用量
