@@ -1,6 +1,10 @@
+import { lazy, Suspense } from 'react'
 import './suites.css'
 import { appName, type Diagnostics, type Suite, type SuiteMember } from './contracts'
-import { Badge, Table } from './ui'
+import { Badge, Pending, Table } from './ui'
+import type { ScriptRetry } from './management/plugins/diagnostics-model'
+
+const RuntimeDiagnostics = lazy(() => import('./management/plugins/diagnostics'))
 
 const join = (items?: string[]) => items?.length ? items.join('、') : '无'
 const views: Record<string,string> = {
@@ -52,9 +56,12 @@ const problemLabels:Record<string,string> = {
   missing_global_owner:'全局绑定缺失', ambiguous:'实现冲突', diagnostic_limit:'检查范围受限',
 }
 
-export function PluginReport({ data }: { data: Diagnostics }) {
-  return <div aria-live="polite">
-      <p className="panel-note">已核对 {data.checked} 个插件，{data.issues.length} 项提示。可选模块按需启用。</p>
+export function PluginReport({ data, retry }: { data: Diagnostics; retry?: ScriptRetry }) {
+  return <div>
+      <p className="panel-note" aria-live="polite">已核对 {data.checked} 个插件，{data.issues.length} 项提示。可选模块按需启用。</p>
+      {data.metrics || data.scripts ? <Suspense fallback={<Pending />}>
+        <RuntimeDiagnostics data={data} retry={retry} />
+      </Suspense> : <p className="panel-note">当前目标仅返回登记检查结果，未提供运行诊断。</p>}
       {data.issues.map((item,i)=><div className="offer" key={i}>
         <span className="stack">
           <strong>{problemLabels[item.code] ?? item.code} · {[item.plugin,item.capability,appName(item.app || ''),item.instance].filter(Boolean).join(' / ')}</strong>

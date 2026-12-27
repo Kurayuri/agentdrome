@@ -108,8 +108,43 @@ export interface Suite {
   members: SuiteMember[]
 }
 
+export interface ExecutionCounts {
+  runtime: 'builtin' | 'process_v1' | 'cordis'
+  plugin: string | null
+  calls: number
+  active: number
+  succeeded: number
+  failed: number
+  restarts: number
+  average_us: number
+  last_error: string | null
+  errors: Record<string, number>
+}
+
+export interface ScriptStatus {
+  plugin: string
+  generation: number
+  state: 'starting' | 'ready' | 'waiting_runtime' | 'waiting_service' | 'backoff' | 'paused'
+  attempts: number
+  retry_in_ms: number | null
+  last_error: string | null
+  retryable: boolean
+  scopes: number
+}
+
 export interface Diagnostics {
   checked: number
+  metrics?: {
+    runtimes: ExecutionCounts[]
+    plugins: ExecutionCounts[]
+    omitted_calls: number
+    omitted_restarts: number
+  }
+  scripts?: {
+    mode: 'cli' | 'service' | 'stopped'
+    generation: number
+    plugins: ScriptStatus[]
+  }
   issues: {
     code: string
     app?: string

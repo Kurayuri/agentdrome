@@ -6,6 +6,7 @@ import { useIdentity } from '../identity/Identity'
 import { Modal, Notice, Pending, time, translate } from '../ui'
 import { useControl, type Action, type Operation } from './control'
 import { packageChange, validPlan } from './plugins/packages-model'
+import { retryPlan, states } from './plugins/diagnostics-model'
 
 const LedgerReview = lazy(() => import('./ledger/LedgerReview').then(({ LedgerReview }) => ({ default: LedgerReview })))
 const PackageReview = lazy(() => import('./plugins/packages-review').then(({ PackageReview }) => ({ default: PackageReview })))
@@ -142,7 +143,9 @@ export function Review({ draft, close }: {
   const { operation, ticket, action } = draft
   const bundle = packageChange(action.id)
   const plan = bundle && validPlan(draft.review, node.id, action.id) ? draft.review : undefined
-  const blocked = draft.review.safe === false || (bundle && !plan)
+  const retry = action.id === 'plugins.retry'
+  const restart = retry && action.risk === 'privileged' && retryPlan(draft.review) ? draft.review : undefined
+  const blocked = draft.review.safe === false || (bundle && !plan) || (retry && !restart)
   const verify = !blocked && action.risk === 'privileged' && !identity.verified
   useEffect(() => {
     const timer = window.setTimeout(() => setExpired(true),
@@ -195,6 +198,11 @@ export function Review({ draft, close }: {
           <div className="management-changes">
             {action.id.startsWith('ledger.') ? <LedgerReview id={action.id} review={draft.review} /> :
               bundle ? plan ? <PackageReview report={plan} /> : <Notice>目录包预演不完整或目标不符。</Notice> :
+              retry ? restart ? <section>
+                <strong>重新启动脚本 {restart.id}</strong>
+                <p>登记表第 {restart.generation} 代 · {states[restart.state]} · 已自动重试 {restart.attempts} 次</p>
+                <small>将以目标服务账户重新加载仍获授权的组件。不会重发中断的调用。</small>
+              </section> : <Notice>缺少可重试脚本的有效状态，请重新检查。</Notice> :
               <Details value={draft.review} />}
           </div>
           {blocked && <Notice>目标检查未通过，无法执行。请查看差异并取消本次预演。</Notice>}
