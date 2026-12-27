@@ -35,7 +35,7 @@ Linux 数据目录依次采用 `--home`、`AGENTDROME_HOME`、绝对路径 `$XDG
 | 查询 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 用量 | [可选采集器与支持格式](plugins/usage/README.md)，启用后定时同步和获授权的中心可以发起采集 |
 | 在写入客户端前查看差异和冲突 | [工作区组合](plugins/projects/README.md) · [MCP](plugins/mcp/README.md) · [技能和提示词](plugins/resources/README.md) |
 | 阅读、迁移和续跑 Codex 会话 | [本机阅读器](plugins/reader/README.md) · [离线迁移](plugins/session-migration/README.md)，导出和恢复副本均须按明文保护 |
-| 试算策略、查看本机状态 | [合成样本离线对照](plugins/routing/SIMULATION.md) · [Linux 桌面摘要与 Windows 任务栏 WSL 小窗](docs/framework/desktop.md) |
+| 试算策略、查看节点与中心 | [合成样本离线对照](plugins/routing/SIMULATION.md) · [Windows 与 macOS 小窗、Linux 托盘和通知](docs/framework/desktop.md) |
 | 核对 Windows 或 macOS 安装条件 | [只读目录诊断和构建验收范围](docs/framework/platforms.md) |
 | 验证新增原生客户端 | [适配契约和独立示例](docs/framework/native-adapters.md) |
 | 原生诊断和版本管理 | [Linux 诊断](docs/framework/native-diagnostics.md) · [分批升级](docs/framework/node-rollout.md) · [停机加密恢复](docs/framework/node-recovery.md) |

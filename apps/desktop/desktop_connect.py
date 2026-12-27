@@ -7,6 +7,7 @@ import re
 import sys
 
 from desktop_api import default_binary, default_home, refresh
+from desktop_look import CARD, icon, palette
 from desktop_model import require
 from desktop_remote import address, read, valid_code
 from desktop_wire import Probe, encode
@@ -19,6 +20,10 @@ class Source:
         self.label = label
         self.args = args
         self._code = code
+
+    @property
+    def shared(self):
+        return self._code is not None
 
     def __call__(self):
         return Probe(self.args, code=self._code)
@@ -95,6 +100,8 @@ def settings(argv=None):
 def once(parser, args):
     if args.server:
         if args.code_stdin:
+            if sys.stdin.isatty():
+                parser.error("请使用输入管道，或去掉 --code-stdin 以隐藏输入")
             code = sys.stdin.buffer.readline(64).rstrip(b"\r\n")
             if not code.isascii():
                 parser.error("摘要码格式不正确")
@@ -118,21 +125,30 @@ def once(parser, args):
 
 def choose(root, server=None):
     """The address and grant are entered together. Neither is persisted."""
+    import tkinter as tk
     from tkinter import ttk, filedialog, simpledialog
 
     class Connect(simpledialog.Dialog):
         def body(self, panel):
-            panel.configure(padx=14, pady=12)
+            palette(self)
+            panel.configure(padx=20, pady=12, background=CARD)
+            self.mark = icon(tk, root)
+            self.iconphoto(True, self.mark)
+            header = ttk.Frame(panel)
+            header.pack(fill="x", pady=(4, 14))
+            ttk.Label(header, text="  Agentdrome", image=self.mark, compound="left",
+                      font="TkHeadingFont").pack(side="left")
+            ttk.Label(header, text="连接只读小窗", style="Key.Card.TLabel").pack(side="right")
             tabs = self.tabs = ttk.Notebook(panel)
             tabs.pack(fill="both", expand=True)
             for remote, label in ((True, "共享摘要"), (False, "本机节点")):
-                frame = ttk.Frame(tabs, padding=14)
+                frame = ttk.Frame(tabs, padding=(12, 16, 12, 12))
                 tabs.add(frame, text=label)
                 frame.columnconfigure(0, weight=1)
                 if remote:
-                    self.url = self.field(frame, 0, "HTTPS 地址或 SSH 本机转发地址", server or "")
+                    self.url = self.field(frame, 0, "HTTPS 地址或 http://127.0.0.1:转发端口", server or "")
                     self.code = self.field(frame, 2, "临时摘要码", "", show="●")
-                    hint = "确认访问地址可信。请使用 ads1_ 摘要码，不要粘贴控制台令牌。"
+                    hint = "请确认地址可信，仅使用 ads1_ 开头的摘要码。\n关闭小窗后不会保存地址和摘要码。"
                 else:
                     local = default_binary()
                     self.binary = self.field(frame, 0, "可信的 agentdrome 可执行文件",
@@ -143,16 +159,15 @@ def choose(root, server=None):
                         ttk.Button(frame, text="选择", width=6,
                                    command=lambda f=field, b=browse: self.select(f, b)).grid(row=row, column=1)
                     hint = "只读取已启动的宿主。仅有平台诊断程序时，请使用共享摘要。"
-                ttk.Label(frame, text=hint, wraplength="285p", foreground="#526177").grid(
+                ttk.Label(frame, text=hint, wraplength="275p", style="Key.Card.TLabel").grid(
                     row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
-            self.error = ttk.Label(panel, foreground="#962d1d")
-            self.error.pack(anchor="w", pady=(8, 0))
+            self.error = ttk.Label(panel, style="Note.TLabel")
             return self.code if server else self.url
 
         @staticmethod
         def field(frame, row, label, value, **kwargs):
             ttk.Label(frame, text=label).grid(row=row, column=0, columnspan=2, sticky="w")
-            field = ttk.Entry(frame, width=42, **kwargs)
+            field = ttk.Entry(frame, width=40, exportselection=False, **kwargs)
             field.insert(0, value)
             field.grid(row=row + 1, column=0, sticky="ew", pady=(5, 10), padx=(0, 5))
             return field
@@ -163,9 +178,9 @@ def choose(root, server=None):
                 field.insert(0, selected)
 
         def buttonbox(self):
-            panel = ttk.Frame(self, padding=(14, 0, 14, 12))
+            panel = ttk.Frame(self, padding=(20, 0, 20, 16))
             panel.pack(fill="x")
-            ttk.Button(panel, text="连接", command=self.ok).pack(side="right")
+            ttk.Button(panel, text="连接", style="Main.TButton", command=self.ok).pack(side="right")
             ttk.Button(panel, text="取消", command=self.cancel).pack(side="right", padx=8)
             self.bind("<Return>", self.ok)
             self.bind("<Escape>", self.cancel)
@@ -177,7 +192,12 @@ def choose(root, server=None):
                                if remote else local_source(self.binary.get(), self.home.get()))
             except (ValueError, OSError):
                 self.error.configure(text="请核对分享地址和摘要码" if remote else "请核对本机程序和目录的绝对路径")
+                self.error.pack(anchor="w", pady=(8, 0))
                 return False
             return True
+
+        def cancel(self, event=None):
+            self.code.delete(0, "end")
+            super().cancel(event)
 
     return Connect(root, title="连接 Agentdrome").result
