@@ -25,6 +25,7 @@ import { verifySimulation } from './simulation-browser.mjs'
 import { verifyMaintenance } from './maintenance-browser.mjs'
 import { seedFleetHistory, verifyFleetHistory } from './fleet-browser.mjs'
 import { verifyReader } from './reader/browser.mjs'
+import { verifyDelegation } from './delegation-browser.mjs'
 
 const web = resolve(import.meta.dirname, '..')
 const target = resolve(web, '../../target')
@@ -694,6 +695,8 @@ async function verify() {
   await verifyProjects({ page, hub, nav, button, modal, field, preview, confirm, capture, verifyMobileTables })
   checkpoint('Compare offline routing choices, quotas and costs against the CLI')
   await verifySimulation({ page, hub, nav, button, capture, verifyMobileTables })
+  checkpoint('Confirm and revoke a synthetic short-term delegation via generic controls')
+  await verifyDelegation({ page, hub, exe, nav, quick, preview, confirm, field, capture })
   assert.equal(errors.length, 0, 'Unexpected browser errors')
 }
 
