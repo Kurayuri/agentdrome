@@ -156,7 +156,10 @@ function Invoke-AgentdromeService {
             # Do not register or change a target while a separate instance owns
             # its data. Opening an existing file does not create a new node.
             $lock = [IO.File]::Open([IO.Path]::Combine($directory,'host.lock'), 'Open', 'Read', 'None')
-            if ($current) { $currentVersion = Assert-AgentdromePackage $current.Root $Sid $current.Manifest }
+            if ($current) {
+                $currentPackage = Assert-AgentdromePackage $current.Root $Sid $current.Manifest
+                $currentVersion = $currentPackage.Version
+            }
         }
         if ($Action -in 'Install','Upgrade','Rollback') {
             if (!$Release -or !$ManifestSha256) { throw 'Specify -Release and -ManifestSha256.' }
@@ -167,7 +170,8 @@ function Invoke-AgentdromeService {
                 throw 'Keep the package separate from the data directory.'
             }
             $target = $ManifestSha256.ToLowerInvariant()
-            $targetVersion = Assert-AgentdromePackage $root $Sid $target
+            $targetPackage = Assert-AgentdromePackage $root $Sid $target
+            $targetVersion = $targetPackage.Version
             if ($Action -eq 'Install') {
                 $arguments = New-AgentdromeArguments $directory $Port $PeerListen
                 $next = New-AgentdromeTaskPlan $name $Sid $root $arguments $target
@@ -184,6 +188,9 @@ function Invoke-AgentdromeService {
                 } else {
                     if ($targetVersion -lt $currentVersion) { throw 'Refusing a downgrade. Use Rollback for a verified earlier installation.' }
                     if ($current.Previous -eq $target) { throw 'Use Rollback to return to the prior package.' }
+                    if (!$currentPackage.Plugins.IsSubsetOf($targetPackage.Plugins)) {
+                        throw 'The upgrade is missing installed plugins.'
+                    }
                     $next = New-AgentdromeTaskPlan $name $Sid $root $current.Arguments $target $current.Manifest $cold
                 }
             }

@@ -182,9 +182,10 @@ function Start-ScheduledTask { $script:fakeTask.State = 'Running'; $script:write
 function Stop-ScheduledTask { $script:fakeTask.State = 'Ready'; $script:writes += 1 }
 function Unregister-ScheduledTask { $script:fakeTask = $null; $script:writes += 1 }
 
-function New-ExampleRelease([string] $Root, [string] $Version) {
-    $lines = foreach ($rel in 'README.zh-CN.md','agentdrome.exe','agentdrome-sample.exe','web/index.html',
-        'scripts/windows-service.ps1','scripts/windows/files.ps1','scripts/windows/tasks.ps1') {
+function New-ExampleRelease([string] $Root, [string] $Version, [string[]] $Plugins = @('agentdrome-sample.exe')) {
+    $members = @('README.zh-CN.md','agentdrome.exe','web/index.html',
+        'scripts/windows-service.ps1','scripts/windows/files.ps1','scripts/windows/tasks.ps1') + $Plugins
+    $lines = foreach ($rel in $members) {
         $file = [IO.Path]::Combine($Root, $rel)
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
         $content = if ($rel -eq 'README.zh-CN.md') {
@@ -225,7 +226,10 @@ try {
     [IO.File]::WriteAllText($db, 'before')
     [IO.File]::WriteAllText($lock, '')
     $first = New-ExampleRelease ([IO.Path]::Combine($temp, 'first package')) '0.2.0'
-    $second = New-ExampleRelease ([IO.Path]::Combine($temp, 'next package')) '0.2.1'
+    # Windows resolves the same plugin name irrespective of case. A new plugin
+    # may also be added and need not be present when returning to the old build.
+    $plugins = @('Agentdrome-SAMPLE.EXE','agentdrome-added.exe')
+    $second = New-ExampleRelease ([IO.Path]::Combine($temp, 'next package')) '0.2.1' -Plugins $plugins
     $inputs = @{ DataDirectory=$data; Sid='S-1-5-21-101' }
     $install = $first.Clone()
     $install.Port = 17840
@@ -261,6 +265,8 @@ try {
 
     $older = New-ExampleRelease ([IO.Path]::Combine($temp, 'older package')) '0.1.0'
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @older } 'downgrade'
+    $incomplete = New-ExampleRelease ([IO.Path]::Combine($temp, 'missing plugin')) '0.2.1' -Plugins @('tools/agentdrome-sample.exe')
+    Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @incomplete } 'missing installed plugins'
     $extra = [IO.Path]::Combine($second.Release,'unknown.exe')
     [IO.File]::WriteAllText($extra,'extra')
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @second } 'unlisted'
@@ -275,18 +281,24 @@ try {
     Assert-ReleasedReaders $duplicate
     [IO.File]::WriteAllText($manifest, $original)
     $preview = Invoke-AgentdromeService @inputs -Action Upgrade @second
+    Assert-True ($preview.Plan.CurrentVersion -ceq '0.2.0' -and $preview.Plan.TargetVersion -ceq '0.2.1') 'upgrade versions'
     $exe = [IO.Path]::Combine($second.Release,'agentdrome.exe')
     [IO.File]::AppendAllText($exe,'new bytes')
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @second -Apply -Expect $preview.PlanSha256 } 'manifest disagree'
     Assert-ReleasedReaders $second
     Write-Output 'PASS package readers released after success and rejected title, manifest and file'
-    $second = New-ExampleRelease $second.Release '0.2.1'
+    $second = New-ExampleRelease $second.Release '0.2.1' -Plugins $plugins
     [IO.File]::WriteAllText($db,'changed')
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @second -Apply -Expect $preview.PlanSha256 } 'Preview changed'
     [IO.File]::WriteAllText($db,'before')
     Invoke-VerifiedChange $inputs Upgrade $second Disabled
     Assert-True ($script:fakeTask.Actions[0].Arguments -ceq $previousArgs) 'unchanged listeners'
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Upgrade @first } 'Use Rollback'
+    [IO.File]::AppendAllText($exe,'damaged')
+    Assert-Rejected { Invoke-AgentdromeService @inputs -Action Rollback @first } 'manifest disagree'
+    $restored = New-ExampleRelease $second.Release '0.2.1' -Plugins $plugins
+    Assert-True ($restored.ManifestSha256 -ceq $second.ManifestSha256) 'restore current release before rollback'
+    Write-Output 'PASS root plugin continuity, case-insensitive upgrade and intact releases for rollback'
     [IO.File]::WriteAllText($db,'after')
     Assert-Rejected { Invoke-AgentdromeService @inputs -Action Rollback @first } 'state has changed'
     [IO.File]::WriteAllText($db,'before')
