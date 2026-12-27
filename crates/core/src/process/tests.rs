@@ -128,15 +128,13 @@ async fn events_keep_the_session_alive_until_the_final_frame() {
     assert_eq!(result, json!({"jsonrpc":"2.0","id":"b","result":[3,4]}));
 }
 
-#[tokio::test]
-async fn cancelling_a_pending_read_terminates_the_process() {
-    let dir = tempfile::tempdir().unwrap();
+async fn running(home: &Path, body: &str) -> (Session, PathBuf) {
     let session = launch(
-        dir.path(),
-        r#"
-        printf '{"jsonrpc":"2.0","method":"host.emit","params":%d}\n' "$$"
-        exec sleep 30
-    "#,
+        home,
+        &format!(
+            r#"printf '{{"jsonrpc":"2.0","method":"host.emit","params":%d}}\n' "$$"
+{body}"#
+        ),
     )
     .await;
     let Event::Emit(session, pid) = session.next().await.unwrap() else {
@@ -144,16 +142,93 @@ async fn cancelling_a_pending_read_terminates_the_process() {
     };
     let proc = Path::new("/proc").join(pid.as_u64().unwrap().to_string());
     assert!(proc.exists());
-    assert!(
-        timeout(Duration::from_millis(10), session.next())
-            .await
-            .is_err()
-    );
+    (session, proc)
+}
+
+async fn reaped(proc: &Path) {
     timeout(Duration::from_secs(3), async {
         while proc.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("timed out invocation left a child running");
+    .expect("invocation left an unreaped child");
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_read_terminates_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, proc) = running(dir.path(), "exec sleep 30").await;
+    assert!(
+        timeout(Duration::from_millis(10), session.next())
+            .await
+            .is_err()
+    );
+    reaped(&proc).await;
+}
+
+#[tokio::test]
+async fn cancellation_after_stdin_eof_still_reaps_the_pending_final_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, proc) = running(
+        dir.path(),
+        r#"
+        echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+        if read -r line; then exit 2; fi
+        echo closed > "$AGENTDROME_HOME/eof"
+        exec sleep 30
+    "#,
+    )
+    .await;
+    let mut wait = Box::pin(session.next());
+    let eof = dir.path().join("eof");
+    tokio::select! {
+        _ = &mut wait => panic!("child exited before cancellation"),
+        _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("stdin was not closed"),
+        _ = async {
+            while !eof.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    drop(wait);
+    reaped(&proc).await;
+    assert_eq!(
+        fs::read_to_string(dir.path().join("runs")).unwrap(),
+        "run\n"
+    );
+}
+
+#[tokio::test]
+async fn rejecting_a_protocol_error_closes_the_worker_without_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, proc) = running(dir.path(), "echo invalid\nexec sleep 30").await;
+    let Err(error) = session.next().await else {
+        panic!("accepted invalid frame")
+    };
+    assert_eq!(error.code, "plugin_protocol");
+    reaped(&proc).await;
+    assert_eq!(
+        fs::read_to_string(dir.path().join("runs")).unwrap(),
+        "run\n"
+    );
+}
+
+#[tokio::test]
+async fn a_session_can_be_dropped_outside_the_runtime_that_launched_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, proc) = running(dir.path(), "exec sleep 30").await;
+    std::thread::spawn(move || drop(session)).join().unwrap();
+    reaped(&proc).await;
+}
+
+#[tokio::test]
+async fn collecting_the_exit_status_disarms_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = script(dir.path(), "exit 26");
+    let mut process = Process::spawn(&exe, dir.path(), "example", &[]).unwrap();
+    process.send(json!({})).await.unwrap();
+    let status = process.child.wait().await.unwrap();
+    assert_eq!(status.code(), Some(26));
+    assert!(process.child.process.is_none());
 }

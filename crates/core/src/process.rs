@@ -7,10 +7,15 @@ use crate::{
 };
 use agentdrome_contracts::{Call, Fault, MAX_FRAME, Manifest, Outcome};
 use serde_json::{Value, json};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::Path,
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    runtime::Handle,
     time::timeout,
 };
 
@@ -18,9 +23,42 @@ use tokio::{
 mod tests;
 
 pub(crate) struct Process {
-    child: tokio::process::Child,
+    child: OwnedChild,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+}
+
+// Keep ownership across cancellation of a read, a callback, or the final
+// wait itself. The protocol can still close stdin separately before waiting.
+struct OwnedChild {
+    process: Option<Child>,
+    runtime: Handle,
+}
+
+impl OwnedChild {
+    async fn wait(&mut self) -> Outcome<ExitStatus> {
+        let child = self.process.as_mut().ok_or_else(wire)?;
+        let status = child.wait().await.map_err(|_| wire())?;
+        self.process = None;
+        Ok(status)
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.process.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // kill_on_drop alone leaves reaping to another SIGCHLD delivery.
+        // Terminate immediately, then keep the owned child until wait returns.
+        let _ = child.start_kill();
+        self.runtime.spawn(async move {
+            let _ = timeout(Duration::from_secs(2), child.wait()).await;
+        });
+    }
 }
 
 fn wire() -> Fault {
@@ -118,9 +156,15 @@ impl Process {
     fn from_spawn(result: std::io::Result<tokio::process::Child>) -> Outcome<Self> {
         let mut child = result
             .map_err(|_| Fault::new("plugin_unavailable", "Cannot start plugin executable"))?;
+        let input = child.stdin.take();
+        let output = child.stdout.take();
+        let child = OwnedChild {
+            process: Some(child),
+            runtime: Handle::current(),
+        };
         Ok(Self {
-            input: child.stdin.take().ok_or_else(wire)?,
-            output: BufReader::new(child.stdout.take().ok_or_else(wire)?),
+            input: input.ok_or_else(wire)?,
+            output: BufReader::new(output.ok_or_else(wire)?),
             child,
         })
     }
@@ -182,7 +226,7 @@ impl Process {
 
     async fn finish(mut self, frame: Value) -> Outcome<Value> {
         drop(self.input);
-        let status = self.child.wait().await.map_err(|_| wire())?;
+        let status = self.child.wait().await?;
         if !status.success()
             || frame["id"] != 1
             || frame.get("method").is_some()
