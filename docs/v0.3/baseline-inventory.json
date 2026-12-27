@@ -1,0 +1,386 @@
+{
+  "archive": "agentdrome-0.2.1-x86_64-unknown-linux-gnu.tar.gz",
+  "archive_bytes": 74359427,
+  "archive_sha256": "896c81757a9de52ee3a59e44e92cd7a4c36a34804e9bb1126dbcf24444b2ee62",
+  "installed_bytes": 168135207,
+  "installed_files": 174,
+  "lock_sha256": {
+    "Cargo.lock": "75797cde4704272d39f075912b85297c408b85f94d5e24f33f3debbb3b375e41",
+    "apps/web/package-lock.json": "f75fbf80c1ad3347e71253c7faa189be680b168b90184bfc773e1a5ad1bebaf3"
+  },
+  "manifests_sha256": "8241656a0742b104c6be1f6d478dfe85f072264c4f9eaf7e9b6d56887c9cd43b",
+  "platform": {
+    "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+    "kernel": "5.15.0-138-generic",
+    "libc": "glibc 2.35",
+    "node": "v24.18.0",
+    "npm": "12.0.2",
+    "python": "3.10.12",
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+  },
+  "profile": "release",
+  "programs": {
+    "agentdrome": {
+      "bytes": 22150776,
+      "sha256": "a6dbae0481f4f7b3db9e95bc1449a1ab73243ee3d9089060a22467338ed1dcb9"
+    },
+    "agentdrome-account-health": {
+      "bytes": 869256,
+      "manifest_sha256": "e21278cbfe8369d93406730f397653753443b7d7a4204650f11af9cbde0431a7",
+      "plugin": "account-health",
+      "sha256": "94eec69bb1e76d0915a5d2d27a020ba3f872de07c000d38f6f1c498866253a4d"
+    },
+    "agentdrome-account-manual": {
+      "bytes": 869240,
+      "manifest_sha256": "169a8d16176af591e2a9035a2475cd86eff4de28e9ac8eceeee3dd9e224eb307",
+      "plugin": "account-manual",
+      "sha256": "fc17f12182dc477e805cf200ef95ce26424734a4b980f0a25a93cefdebff6919"
+    },
+    "agentdrome-account-threshold": {
+      "bytes": 869256,
+      "manifest_sha256": "731d7fd18d5f011bb65c7016bb615687bc6d65f6f49460db6473c06f6cc2045b",
+      "plugin": "account-threshold",
+      "sha256": "6b660ce7f0668cadfdf065339c632eb36736e8be39da14f259ead146001b1263"
+    },
+    "agentdrome-accounts": {
+      "bytes": 3339800,
+      "manifest_sha256": "67f10624125921215644247f0c614b9a011baece6fc929323539ba165ccc3126",
+      "plugin": "accounts",
+      "sha256": "ca2dae2e4fc64e85c2626e8fa50c831634f366dbb85e66927df232bec0fd31cf"
+    },
+    "agentdrome-accounts-reauth": {
+      "bytes": 3339800,
+      "manifest_sha256": "9a96df53414749160d39df8027241e86a9023bcfafd8f6653f956cf2d8419377",
+      "plugin": "accounts-reauth",
+      "sha256": "a86d71c28730bd106813fd5baf6654852aaa5ee57825708ca6823e41c478288a"
+    },
+    "agentdrome-agy-managed": {
+      "bytes": 5538448,
+      "manifest_sha256": "ad6571326d8cc2c01075787b41e2dae444828ab682ef4dcb6b896e0d37b3acff",
+      "plugin": "agy-managed",
+      "sha256": "74159fe194c769bb410e84884305abc54606fbb119cd9b37eb48bae2456daabb"
+    },
+    "agentdrome-analysis": {
+      "bytes": 1244752,
+      "manifest_sha256": "a15b28d77e234fcdd070598f497c06eb670236b8d52eaa64dd930ae7777b2b34",
+      "plugin": "analysis",
+      "sha256": "adaf7c3f7e718094d9e9d6a7fca18c40552f45402739ef5f358961db6a31ace3"
+    },
+    "agentdrome-antigravity": {
+      "bytes": 5538448,
+      "manifest_sha256": "e4583ec5fcc49a15f4ea97a0309163aac0061694e0510327b7f99e8dd93c9015",
+      "plugin": "antigravity",
+      "sha256": "c65c9289d97a132c85d6d297802a05814002322051ea7dbc3f814dd1e0010516"
+    },
+    "agentdrome-balance": {
+      "bytes": 4188040,
+      "manifest_sha256": "a90506418af9efafeef4e8f669b48f0033a7b384bbfb5545cff1de95f0dbbd93",
+      "plugin": "balance",
+      "sha256": "266c77c4af544f34c7fb5b3c6eae1ed1cb58532049e93163b49e418b0ecf3e5c"
+    },
+    "agentdrome-callers": {
+      "bytes": 2812856,
+      "manifest_sha256": "d03242e11cf467ae64e13eb1acd689b5efabdeb9788c17f6f3ec43d5801381c3",
+      "plugin": "callers",
+      "sha256": "bc04ec43e0921bb89762de08fdcad0792102581b8750216961cdcb5c248e1c9c"
+    },
+    "agentdrome-codex": {
+      "bytes": 2809968,
+      "manifest_sha256": "05b58f0a866f2659e29022374883cfbdee1fb0f75883da603198de7c5fd15cfb",
+      "plugin": "codex",
+      "sha256": "089658f77add8238956e9aefee0242ac6e166e4f451ac2ff33cd4bb3c71fc8ff"
+    },
+    "agentdrome-codex-managed": {
+      "bytes": 2809968,
+      "manifest_sha256": "e5c9318371c55d357b4f8ec924f2c0212949ab34e169ac0261baad83a56e8476",
+      "plugin": "codex-managed",
+      "sha256": "8533ca68d4b9c7f7d262e56f433c94ca80e3cb7b0bfacf82b50f63ca11f52aec"
+    },
+    "agentdrome-delegation-demo": {
+      "bytes": 2803320,
+      "manifest_sha256": "c56349f0f4d096775312ef5e8bc627577d3d60037a074307cbb081613e09dcf4",
+      "plugin": "delegation-demo",
+      "sha256": "1003c96453a1f3d38ff11841bc417b30a5c0b887ba801e4b04ec0c3cbda9f2f5"
+    },
+    "agentdrome-display": {
+      "bytes": 766224,
+      "manifest_sha256": "399066aab922840cfa5824ab56ff269c503a38a212d06d09ee3bc1417b8f55e1",
+      "plugin": "display",
+      "sha256": "f0b0d435b8e8db27a3b6b158b970ae5b6e513dca651354d5bc08fb63d0d23434"
+    },
+    "agentdrome-extra-usage": {
+      "bytes": 3132184,
+      "manifest_sha256": "92d1b143ae1517d590fbd3ec841f992bd292f9dd1c5e18edfe8fb57a4423bff8",
+      "plugin": "extra-usage",
+      "sha256": "23021aa3ce4a9ddee7f867a2fad54d420bdea5cd992a7154765843127ca886d7"
+    },
+    "agentdrome-filter-events": {
+      "bytes": 774832,
+      "manifest_sha256": "89309c5abe235997e7bc1ec4d90ea03a54dd0d600a16668a8c8791aaa77af8ee",
+      "plugin": "filter-events",
+      "sha256": "d321c89c315c9c75451698ec33a7a3b2e85820eeeea2aa934169d4afd1da8387"
+    },
+    "agentdrome-filter-metadata": {
+      "bytes": 774832,
+      "manifest_sha256": "137f8a77072a3853ae0a840ee7de8214b348d48c8adafd45f55674b4f3d84937",
+      "plugin": "filter-metadata",
+      "sha256": "2e8020682a4fbabffcc9c8f061df4a7281acd8a97ec282d0fcf8fd49b2d3a774"
+    },
+    "agentdrome-filter-store": {
+      "bytes": 774832,
+      "manifest_sha256": "d5b6b36f0e9eed7faad141e5cbc3b58b67e0330b7e01c107c7f2d0dc3beea132",
+      "plugin": "filter-store",
+      "sha256": "e24a470e33152598d5207fc147cc121e0de49f75052cfc82e71ed79a5f9f3ef4"
+    },
+    "agentdrome-gateway": {
+      "bytes": 4387832,
+      "manifest_sha256": "a3450b77fa1dff6e5fcf6f1fbc1502077cb648029be813f5893278112b96187c",
+      "plugin": "gateway",
+      "sha256": "cb01c9df0dae0be8bdc04e32159e7c5e0dafe7b7d7489efd6443635512426156"
+    },
+    "agentdrome-importer": {
+      "bytes": 3360568,
+      "manifest_sha256": "14388be0d665aec12d6d12b8cee54b1a97ad9252a3fe72ae4e914f55aa3767bb",
+      "plugin": "importer",
+      "sha256": "0ee684474011cee67542bfe50fccca942f39faaa3013a350205f75593a1bdfdb"
+    },
+    "agentdrome-kicker": {
+      "bytes": 769168,
+      "manifest_sha256": "3b6474e72cdeb6e52c47655f5581906be40c37944fe99b5ee13e695f1f2bf7ec",
+      "plugin": "kicker",
+      "sha256": "4b70f1703b2e37c0047c654cbb113a20283f1393313417e2717a6192d17c3c02"
+    },
+    "agentdrome-litellm": {
+      "bytes": 6315368,
+      "manifest_sha256": "47d9eac1be5094035f8fa7c9659f5b0479765dcff6fb97b20d322a019c528782",
+      "plugin": "litellm",
+      "sha256": "e614fc545d18c322715dceab5a58378997fa4a16b09a8411ca1431a20ad3be74"
+    },
+    "agentdrome-lmfpd": {
+      "bytes": 770616,
+      "manifest_sha256": "2e60cdfd9957dc37b7e693b550736a37c378ba01ac0b02e513b0a8f2e8169967",
+      "plugin": "lmfpd",
+      "sha256": "35b567fdb7cf2d1890cc6fe9c70305d41b8f1a58e21f66540282cec576338542"
+    },
+    "agentdrome-mcp": {
+      "bytes": 1617224,
+      "manifest_sha256": "3516f24fc51ccb9ee746f93a833f39c39874a8c1fa5901c569ab7dd7fa3fef2b",
+      "plugin": "mcp",
+      "sha256": "2be03283dc20c7291a5dbab198ff2efc08dfcb663e1f977ca43db4eb6c9f7425"
+    },
+    "agentdrome-model-rules": {
+      "bytes": 766224,
+      "manifest_sha256": "64dbf03a8421c6323f7bfbc4e5ff9cea7a81c044c56555e700f11d89b55929dd",
+      "plugin": "model-rules",
+      "sha256": "c94b54b3f273a0d4199a7d42609a350842607889a87b8b236797145f555d6aa4"
+    },
+    "agentdrome-models": {
+      "bytes": 6228568,
+      "manifest_sha256": "3a28edf72cdf8479aaf3288a84331b4c3b7419b541ed176dad3354c649d40ee4",
+      "plugin": "models",
+      "sha256": "1633c0b21bc7243a951286417396dd63cb40a52316bdf348bb874455af79b020"
+    },
+    "agentdrome-presets": {
+      "bytes": 955808,
+      "manifest_sha256": "c4fcf231e3ee6dd37514d758bcc2ebf06fe9ab5937561297f0aaa82c5ac580a6",
+      "plugin": "presets",
+      "sha256": "cc4f961342ca3678add7a4fdef3a28787223e143d2639a95837eb2071f6c3b58"
+    },
+    "agentdrome-price-fallback": {
+      "bytes": 6315368,
+      "manifest_sha256": "8c95cf875f7f582e10dea34f9c473f59fdbbdaf9100ac0fb4ab17289fbce24c1",
+      "plugin": "price-fallback",
+      "sha256": "349c9e116b61dd59aa94369a245022f3abd95e6d16c58b271fadda3e4c792c5a"
+    },
+    "agentdrome-price-rules": {
+      "bytes": 6315368,
+      "manifest_sha256": "b903805064cf889815eda93bfcfdb1a615c6bf8cfbb8c5fdfb997cb294152663",
+      "plugin": "price-rules",
+      "sha256": "451c6feab77c6a9c2544c57dd1c863dc53cedf5cbe461d1eee89441adf567c67"
+    },
+    "agentdrome-pricing": {
+      "bytes": 6315368,
+      "manifest_sha256": "5376680ea9e1fc5c099fc34db31167694cf030cc506f8138edd12a169fd99255",
+      "plugin": "pricing",
+      "sha256": "78826de09010e3984ef9ccdb339be9d9c69605404c214e31c2d58a49c1b0e970"
+    },
+    "agentdrome-projects": {
+      "bytes": 1226832,
+      "manifest_sha256": "ee25841a98f09031bd077de2defe02962d84bd79f2c8421046aab91e317cf5d3",
+      "plugin": "projects",
+      "sha256": "a2ba4dead3e02ebd6878d0900abdd4b5ba2a7c9bfc060a0aa249aaf07996b84c"
+    },
+    "agentdrome-providers": {
+      "bytes": 3455704,
+      "manifest_sha256": "6e8c69265d72df4f27733010229f258d57a4fe094fc25b2e054af3ed1200c78f",
+      "plugin": "providers",
+      "sha256": "a7fedebc77f455e373e9ae0db7652399310a49c67bc0c184ed39d200d1198e25"
+    },
+    "agentdrome-providers-alt": {
+      "bytes": 3455704,
+      "manifest_sha256": "52c86fe53e742a1d798fe9ea8b593529f612fd3127dadf8b49b5815eeada5862",
+      "plugin": "providers-alt",
+      "sha256": "e7ee3074bb8e878cbc9d16f41f6a7f33aa770eece3506b050ffcb80652226d60"
+    },
+    "agentdrome-proxy": {
+      "bytes": 3008088,
+      "manifest_sha256": "0db6ac7635585550175db3dbbc72944ed99188c5aaf738c3634548dc32c7434c",
+      "plugin": "proxy",
+      "sha256": "effab5fc2c418a92081fbbbb26407b59d717998822f59b7e2fdc7d59dc3836d3"
+    },
+    "agentdrome-quota": {
+      "bytes": 1143968,
+      "manifest_sha256": "771177a4625294c69357ba6dd28573ea2cc55619bb7c0565eadbee7b92cae6a7",
+      "plugin": "quota",
+      "sha256": "d011ae599f927ac6017e991c6362b2a147a478de800ab272436d0299be1b5769"
+    },
+    "agentdrome-reader": {
+      "bytes": 1448840,
+      "manifest_sha256": "a429b2a6cbc620482e95c84b15b3c9e9ffee9118cc182e42669ecae70aa4c4d2",
+      "plugin": "reader",
+      "sha256": "2b7de0b06a67d068c7da517391465a72d4e716376b3d96a57f841a80f7e41cb5"
+    },
+    "agentdrome-resources": {
+      "bytes": 1177672,
+      "manifest_sha256": "5beba37883bddec52d4c9b16671ae39741758119bf3d311d4977282fa887ca46",
+      "plugin": "resources",
+      "sha256": "0ae07778f038d15804bdd3343b202de3fee3d015d695988cce7673c7cc3a9a56"
+    },
+    "agentdrome-routing-fixed": {
+      "bytes": 846952,
+      "manifest_sha256": "736f8b7cc54688570a3eb4a557a19185b20a9612fc187556d539ef48005f38e5",
+      "plugin": "routing-fixed",
+      "sha256": "dff77fa49484d28f7cbaa5ba9f09e2e7ab9b4948955bfc27ac91f7da0d867536"
+    },
+    "agentdrome-routing-ordered": {
+      "bytes": 846952,
+      "manifest_sha256": "86be7f770fa91a2e003f034e50f714461cf70f43f8df692c23c82c12838176c4",
+      "plugin": "routing-ordered",
+      "sha256": "48788efe3edfd89dcab0167d3e1900c4e842f35f54b91795f9cb5f46f7376894"
+    },
+    "agentdrome-routing-weighted": {
+      "bytes": 846952,
+      "manifest_sha256": "c6a40e6f998c21b8811034bed5f02cb85118080d3384b9bab36621c6ef9c3e20",
+      "plugin": "routing-weighted",
+      "sha256": "2a7db4c511ab55f7ed1e15695bf912b9a226517e1dc462c8f489eb8778f834a2"
+    },
+    "agentdrome-session-migration": {
+      "bytes": 3327992,
+      "manifest_sha256": "cf8b39b31d6ed3123685347f9ee628381edcd9889444bff996ae6fda8c2ee686",
+      "plugin": "session-migration",
+      "sha256": "c339fa68ccc3a0ecbd0cbb82064b835a8598b1adc42a41e9de7394d886980057"
+    },
+    "agentdrome-simulation": {
+      "bytes": 1151104,
+      "manifest_sha256": "9fa186c8f78d08cac63d41c10303ba63477d19107b5eceb93e77bbb27eea73a9",
+      "plugin": "simulation",
+      "sha256": "e336b269f9fe8c0dc96e8fc7beb1056310b72caa65bc0ae145a29006eaf67864"
+    },
+    "agentdrome-sync": {
+      "bytes": 3690200,
+      "manifest_sha256": "662aa4c57090914d9d594ac0f4666befce7c06e8e17e930c594363a16e1091cf",
+      "plugin": "sync",
+      "sha256": "079cc8cd14afd85de28f414cdc3411b7bc87a095f4c6d43a509097846500db09"
+    },
+    "agentdrome-sync-alt": {
+      "bytes": 3690200,
+      "manifest_sha256": "9a8ce6a9f03ff3279c043267eb12aa1e72478083fe06daff184f959670ad0a9e",
+      "plugin": "sync-alt",
+      "sha256": "fd1aa08a3f867ec40d7d88d7585d12738ab6de20849d8081efd5cdedb0c6f663"
+    },
+    "agentdrome-telemetry": {
+      "bytes": 4299480,
+      "manifest_sha256": "77fad5c2f646ae23b60a817bc7a3def5be580cc9bc21b9b46ab1c4f1b8b0a564",
+      "plugin": "telemetry",
+      "sha256": "f3716dc141b52abd680bc82d5fff8d1f448b21c8f1d52efb91fc72ce63b2d81e"
+    },
+    "agentdrome-usage": {
+      "bytes": 3544344,
+      "manifest_sha256": "25b97fa26b197c46817a21d0981579f899e28c68a56c726671e6bc7fe48c6049",
+      "plugin": "usage",
+      "sha256": "87e0779d494ce0ccc5272c556c4626f9059c67ce74bee0af115bbc0de3008d45"
+    },
+    "agentdrome-usage-claude": {
+      "bytes": 3132664,
+      "manifest_sha256": "ddf81263622dd0fd69b6f21cc0222ff5c7ad80d0248c10423e50bdb89df0ba0b",
+      "plugin": "usage-claude",
+      "sha256": "5762f607af3bf4cdbac49ff75ddd756881215781e628911d9d49aa40a9aa1721"
+    },
+    "agentdrome-usage-gemini": {
+      "bytes": 3132664,
+      "manifest_sha256": "9e4ebd76c1be3987290a379dde4dc2e438e2383bcf04a94db9c9c901b64efac0",
+      "plugin": "usage-gemini",
+      "sha256": "a41fb86298249070e7d0c630926c1e47716ae72691bc419a808a5b8f43885fa6"
+    },
+    "agentdrome-usage-grokbuild": {
+      "bytes": 3132664,
+      "manifest_sha256": "6725485233c1d123ee14ecad27cf78f2ba09157d38c4a729420273ca04f9ebf1",
+      "plugin": "usage-grokbuild",
+      "sha256": "1c646310ee927822a788509960d0ec46164bed75c98f06b4fc81737a5c465da1"
+    },
+    "agentdrome-usage-opencode": {
+      "bytes": 3132664,
+      "manifest_sha256": "0aef3261d6a50dfacbf24369922789ede210d314b953fdbbbdb5cf47c8795d50",
+      "plugin": "usage-opencode",
+      "sha256": "5ac98dbc8052c1237ed953ae1a64012e8d9bd08840b6080694a07f3be7847627"
+    },
+    "agentdrome-usage-pi": {
+      "bytes": 3132664,
+      "manifest_sha256": "4d29ccaa9422250d1985ea10822d595ccb1403fb7fc8d4ee7954b2f3751f2ddb",
+      "plugin": "usage-pi",
+      "sha256": "e8e2ebf95f3e17fa6935b4ac6d2b45a2329b4895084e66b11b8f5dbd3b2e97ff"
+    },
+    "agentdrome-usage-rescan": {
+      "bytes": 3544344,
+      "manifest_sha256": "2702ddc64e1f2d6aab9a19eb8b8158f9afba30556f03c4d95fafd8fd4ab10888",
+      "plugin": "usage-rescan",
+      "sha256": "dadaa191214779276c2e8d255ab00de0cc38cf2888620a0c0e435b1f52456b86"
+    },
+    "examples/alternate-telemetry/plugin.py": {
+      "bytes": 27428,
+      "manifest_sha256": "046d957c3d520a9664ba0872880b087adeb760d8123db6560e4a9983ea835d41",
+      "plugin": "alternate-telemetry",
+      "sha256": "ab344dcd79e3aec1b5c2b881853f9a5dc749f711533358a287167c3a857833ff"
+    },
+    "examples/minimal/agentdrome-example-rust": {
+      "bytes": 699904,
+      "manifest_sha256": "9f1ff2c1df39697b8773e9a9416385615d25a45849ad8835b68ab77dc0f31c74",
+      "plugin": "minimal-rust",
+      "sha256": "de86240d1cd8abea2cb5ee3bfb822b4588bbd884a52047e2534831e93196eb40"
+    },
+    "examples/minimal/python.py": {
+      "bytes": 1804,
+      "manifest_sha256": "09b7c86e01d7203538eab132fe97c983cd1aae7178c95e26030d39b3d17b111c",
+      "plugin": "minimal-python",
+      "sha256": "c93464c4d80ef4d8a6eb6d4f7085f6d68e08ef80ac0330b268820401789aefcc"
+    },
+    "examples/sample-dashboard/plugin.py": {
+      "bytes": 3749,
+      "manifest_sha256": "b46b9bc5e736c2813d7b548057b6a653bb2f16e1d2a216b33f376133e5c05ae6",
+      "plugin": "sample-dashboard",
+      "sha256": "e0534073dec7cf44b1e00bf9fdf531ed69152a5b28ff81b7d01045dc94ff3a68"
+    },
+    "examples/sample-quota/plugin.py": {
+      "bytes": 1833,
+      "manifest_sha256": "bceac05495f4dbfab488928bd6631b9b694905bc8bafe6a9649f86afbef6836b",
+      "plugin": "sample-quota",
+      "sha256": "6193a3fe38ce07738535af8865fda9191f5ee03ba084930a5cabbe50d904738f"
+    },
+    "examples/sample-usage/plugin.py": {
+      "bytes": 2197,
+      "manifest_sha256": "3a96868d7fc9a08ba2ffc5efecb6ca100d5781d5a3875561ab0e3c9b19ba4a8a",
+      "plugin": "sample-usage",
+      "sha256": "4d5d050e00bbe49bac486071de3eb1554c55b56ff67607a0d3e1c8b92de54869"
+    },
+    "examples/topology-view/plugin.py": {
+      "bytes": 1719,
+      "manifest_sha256": "7ee270b66e53cf927d9d09c47bfa1803f3caeb726eacbcff27135c461e3b4c8f",
+      "plugin": "topology-view",
+      "sha256": "2ac9464cfe4c02ae93481901b724b357506f590d32bb3741265bd5c17599358c"
+    }
+  },
+  "revision": "4858d152741377ecb0a2848079aef5c6b915d66b",
+  "sha256sums_sha256": "a81213194551c9651d545e5a26fe8f261f0926ca5258af3ec3ce12016866ecae",
+  "source_tree": "51a2839a3dbb4879d2e789f7c8a4cdaf10464e2a",
+  "target": "x86_64-unknown-linux-gnu"
+}

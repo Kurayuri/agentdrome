@@ -1,0 +1,258 @@
+{
+  "routing.compare": {
+    "app": "codex",
+    "input": {
+      "version": 1,
+      "protocol": "responses",
+      "model": "demo",
+      "fixed": "10000000-0000-4000-a000-000000000001",
+      "now": 1000,
+      "authorized": [
+        {
+          "id": "10000000-0000-4000-a000-000000000001",
+          "revision": 1
+        },
+        {
+          "id": "10000000-0000-4000-a000-000000000002",
+          "revision": 1
+        },
+        {
+          "id": "10000000-0000-4000-a000-000000000003",
+          "revision": 1
+        }
+      ],
+      "candidates": [
+        {
+          "id": "10000000-0000-4000-a000-000000000001",
+          "revision": 1,
+          "health": "healthy",
+          "protocol": "responses",
+          "model": "demo",
+          "failures": 3,
+          "last_failure_at": 999
+        },
+        {
+          "id": "10000000-0000-4000-a000-000000000002",
+          "revision": 1,
+          "health": "healthy",
+          "protocol": "responses",
+          "model": "demo",
+          "quota_percent": 0
+        },
+        {
+          "id": "10000000-0000-4000-a000-000000000003",
+          "revision": 1,
+          "health": "healthy",
+          "protocol": "responses",
+          "model": "demo",
+          "weight": 4
+        }
+      ],
+      "allow_retry": true
+    },
+    "expected": {
+      "network": false,
+      "policies": [
+        {
+          "candidates": [
+            {
+              "id": "10000000-0000-4000-a000-000000000001",
+              "reason": "fixed",
+              "revision": 1
+            }
+          ],
+          "decision": "send",
+          "excluded": [
+            {
+              "id": "10000000-0000-4000-a000-000000000002",
+              "reason": "not_fixed",
+              "revision": 1
+            },
+            {
+              "id": "10000000-0000-4000-a000-000000000003",
+              "reason": "not_fixed",
+              "revision": 1
+            }
+          ],
+          "policy": "fixed",
+          "reason": "fixed",
+          "version": 1
+        },
+        {
+          "candidates": [
+            {
+              "id": "10000000-0000-4000-a000-000000000002",
+              "reason": "healthy_order",
+              "revision": 1
+            },
+            {
+              "id": "10000000-0000-4000-a000-000000000003",
+              "reason": "healthy_order",
+              "revision": 1
+            }
+          ],
+          "decision": "send",
+          "excluded": [
+            {
+              "id": "10000000-0000-4000-a000-000000000001",
+              "reason": "circuit_open",
+              "revision": 1
+            }
+          ],
+          "policy": "ordered",
+          "reason": "healthy_order",
+          "version": 1
+        },
+        {
+          "candidates": [
+            {
+              "id": "10000000-0000-4000-a000-000000000003",
+              "reason": "effective_weight",
+              "revision": 1
+            }
+          ],
+          "decision": "send",
+          "excluded": [
+            {
+              "id": "10000000-0000-4000-a000-000000000001",
+              "reason": "circuit_open",
+              "revision": 1
+            },
+            {
+              "id": "10000000-0000-4000-a000-000000000002",
+              "reason": "quota_exhausted",
+              "revision": 1
+            }
+          ],
+          "policy": "weighted",
+          "reason": "effective_weight",
+          "version": 1
+        }
+      ],
+      "version": 1
+    }
+  },
+  "kicker.check": {
+    "app": "codex",
+    "input": {
+      "now": 1000,
+      "observed_at": 950,
+      "previous": [],
+      "metrics": [
+        {
+          "key": "codex.primary",
+          "label": "unreviewed private text",
+          "percent": 0,
+          "reset_at": 5000,
+          "unit": null,
+          "used": null,
+          "remaining": null,
+          "total": null
+        },
+        {
+          "key": "codex.secondary",
+          "label": "Weekly",
+          "percent": 1.5,
+          "reset_at": 9000
+        }
+      ]
+    },
+    "expected": {
+      "candidates": [
+        {
+          "key": "codex.primary",
+          "reset_at": 5000
+        }
+      ],
+      "network": false,
+      "status": "ok",
+      "windows": [
+        {
+          "key": "codex.primary",
+          "reset_at": 5000
+        },
+        {
+          "key": "codex.secondary",
+          "reset_at": 9000
+        }
+      ]
+    }
+  },
+  "lmfpd.inspect": {
+    "app": "codex",
+    "input": {
+      "requested_model": "test-a",
+      "expected_models": [],
+      "report": {
+        "schema": "fpd-detection-v1",
+        "request": {
+          "model": "test-a",
+          "count": 1
+        },
+        "rounds": [
+          {
+            "samples": [
+              {
+                "state": "complete",
+                "output": "unreviewed private text"
+              }
+            ],
+            "analysis": {
+              "prediction": "test-b",
+              "probability": 0.9,
+              "probability_status": "reference_calibrated",
+              "used_outputs": 1,
+              "evidence": {
+                "reason": "unreviewed private text"
+              },
+              "results": [
+                {
+                  "model": "test-b",
+                  "probability": 0.9,
+                  "score": 12.4
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "expected": {
+      "network": false,
+      "not_model_rounds": 0,
+      "predicted_model": "test-b",
+      "probability": 0.9,
+      "reason": "model_mismatch",
+      "requested_model": "test-a",
+      "scored_rounds": 1,
+      "status": "mismatch",
+      "total_rounds": 1,
+      "winner_votes": 1
+    }
+  },
+  "example.double": {
+    "input": {
+      "value": 21
+    },
+    "expected": {
+      "doubled": 42
+    }
+  },
+  "telemetry.summary": {
+    "input": {
+      "app": "codex"
+    },
+    "expected": {
+      "requests": 3,
+      "input": 45,
+      "output": 11,
+      "cache_read": 4,
+      "cache_write": 3,
+      "recorded_usd": "0",
+      "estimated_usd": "0.0000505",
+      "cost_usd": "0.0000505",
+      "unknown_requests": 1,
+      "unknown_token_requests": 0
+    }
+  }
+}

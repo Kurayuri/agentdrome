@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Freeze the exact pre-v0.3 Linux release (R01), without using working-tree binaries."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+REVISION = "4858d152741377ecb0a2848079aef5c6b915d66b"
+TARGET = "x86_64-unknown-linux-gnu"
+RELEASE = f"agentdrome-0.2.1-{TARGET}"
+
+
+def output(*command):
+    return subprocess.check_output(command, cwd=ROOT, text=True).strip()
+
+
+def digest(path):
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def v1_manifest(executable):
+    with tempfile.TemporaryDirectory() as home:
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+               "AGENTDROME_HOME": home, "AGENTDROME_PLUGIN_DATA": home,
+               "AGENTDROME_HOST": home + "/absent"}
+        request = b'{"jsonrpc":"2.0","id":1,"method":"manifest","params":{}}\n'
+        raw = subprocess.check_output([executable], input=request, timeout=10, env=env, cwd=home)
+        frame = json.loads(raw)
+        if (frame["id"], frame["jsonrpc"], frame["result"]["protocol"]) != (1, "2.0", 1):
+            raise ValueError(f"Unexpected manifest from {executable.name}")
+        return frame["result"]
+
+
+def inventory(release):
+    programs = {}
+    manifests = {}
+    paths = [release / "agentdrome", *sorted(release.glob("agentdrome-*")),
+             release / "examples/minimal/agentdrome-example-rust",
+             release / "examples/minimal/python.py", *sorted((release / "examples").glob("*/plugin.py"))]
+    for program in paths:
+        name = program.relative_to(release).as_posix()
+        row = {"sha256": digest(program), "bytes": program.stat().st_size}
+        if name != "agentdrome":
+            manifest = v1_manifest(program)
+            if manifest["id"] in manifests:
+                raise ValueError("Duplicate plugin ID in the archived release")
+            manifests[manifest["id"]] = manifest
+            data = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+            row.update(plugin=manifest["id"], manifest_sha256=hashlib.sha256(data).hexdigest())
+        programs[name] = row
+    return programs, manifests
+
+
+def package(framework, project, directory):
+    # Use the pinned version's remapping, file selection and tar normalization.
+    # The separate R01 replay consumes this extraction.
+    archive = directory / (RELEASE + ".tar.gz")
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        raw = Path(temp) / RELEASE
+        raw.mkdir()
+        framework["bundle_programs"](project["packages"], Path(project["target_directory"]) / "release", raw)
+        shutil.copytree(framework["WEB"] / "dist", raw / "web")
+        framework["bundle_guides"](raw)
+        lines = [f"{digest(file)}  {file.relative_to(raw)}\n"
+                 for file in sorted(raw.rglob("*")) if file.is_file()]
+        (raw / "SHA256SUMS").write_text("".join(lines))
+        framework["archive"](raw, archive)
+    with tarfile.open(archive) as tar:
+        tar.extractall(directory, filter="data")
+    release = directory / RELEASE
+    subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=release, check=True)
+    return release, archive
+
+
+def record(directory, source, archive, release):
+    programs, manifests = inventory(release)
+    (directory / "manifests.json").write_text(json.dumps(manifests, sort_keys=True, indent=2) + "\n")
+    files = [path for path in release.rglob("*") if path.is_file()]
+    summary = {
+        "revision": REVISION, "source_tree": output("git", "rev-parse", REVISION + "^{tree}"),
+        "profile": "release", "target": TARGET,
+        "platform": {"kernel": platform.release(), "libc": " ".join(platform.libc_ver()),
+                     "rustc": output("rustc", "--version"), "cargo": output("cargo", "--version"),
+                     "node": output("node", "--version"), "npm": output("npm", "--version"),
+                     "python": platform.python_version()},
+        "lock_sha256": {name: digest(source / name) for name in ["Cargo.lock", "apps/web/package-lock.json"]},
+        "archive": archive.name, "archive_bytes": archive.stat().st_size, "archive_sha256": digest(archive),
+        "installed_bytes": sum(f.stat().st_size for f in files), "installed_files": len(files),
+        "sha256sums_sha256": digest(release / "SHA256SUMS"),
+        "manifests_sha256": digest(directory / "manifests.json"),
+        "programs": programs,
+    }
+    (directory / "inventory.json").write_text(json.dumps(summary, sort_keys=True, indent=2) + "\n")
+    print(f"{archive.name} {summary['archive_sha256']}")
+    print(f"{len(programs)} programs, {len(manifests)} plugin manifests, {len(files)} installed files")
+
+
+def freeze(directory):
+    if sys.platform != "linux" or f"host: {TARGET}" not in output("rustc", "-vV").splitlines():
+        raise SystemExit(f"R01 requires {TARGET}")
+    if not hasattr(tarfile, "data_filter"):
+        raise SystemExit("Use Python with tarfile.data_filter support")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    source = directory / "src"
+    with tempfile.TemporaryFile() as handle:
+        subprocess.run(["git", "archive", "--format=tar", REVISION], cwd=ROOT, stdout=handle, check=True)
+        handle.seek(0)
+        with tarfile.open(fileobj=handle) as tar:
+            tar.extractall(source, filter="data")
+    os.environ.update(CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(source / "target"),
+                      npm_config_offline="true")
+    framework = runpy.run_path(str(source / "scripts/framework"))
+    project = framework["metadata"]()
+    framework["architecture"](project)
+    framework["build"](True)
+    release, archive = package(framework, project, directory)
+    record(directory, source, archive, release)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "target/v03-baseline",
+                        help="new directory for the checkout, release and inventory")
+    destination = parser.parse_args().output.resolve()
+    if destination.exists():
+        parser.error("Use --output with a new directory, existing builds are kept intact")
+    freeze(destination)
