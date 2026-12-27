@@ -7,9 +7,11 @@ import { Modal, Notice, Pending, time, translate } from '../ui'
 import { useControl, type Action, type Operation } from './control'
 import { packageChange, validPlan } from './plugins/packages-model'
 import { retryPlan, states } from './plugins/diagnostics-model'
+import { extractImpact } from './plugins/impact-model'
 
 const LedgerReview = lazy(() => import('./ledger/LedgerReview').then(({ LedgerReview }) => ({ default: LedgerReview })))
 const PackageReview = lazy(() => import('./plugins/packages-review').then(({ PackageReview }) => ({ default: PackageReview })))
+const ImpactPreview = lazy(() => import('./plugins/impact'))
 
 interface Receipt {
   operation: Operation
@@ -145,7 +147,8 @@ export function Review({ draft, close }: {
   const plan = bundle && validPlan(draft.review, node.id, action.id) ? draft.review : undefined
   const retry = action.id === 'plugins.retry'
   const restart = retry && action.risk === 'privileged' && retryPlan(draft.review) ? draft.review : undefined
-  const blocked = draft.review.safe === false || (bundle && !plan) || (retry && !restart)
+  const impact = extractImpact(action.id, draft.review, node.id, operation.scope)
+  const blocked = draft.review.safe === false || (bundle && !plan) || (retry && !restart) || !!impact.invalid
   const verify = !blocked && action.risk === 'privileged' && !identity.verified
   useEffect(() => {
     const timer = window.setTimeout(() => setExpired(true),
@@ -203,7 +206,10 @@ export function Review({ draft, close }: {
                 <p>登记表第 {restart.generation} 代 · {states[restart.state]} · 已自动重试 {restart.attempts} 次</p>
                 <small>将以目标服务账户重新加载仍获授权的组件。不会重发中断的调用。</small>
               </section> : <Notice>缺少可重试脚本的有效状态，请重新检查。</Notice> :
-              <Details value={draft.review} />}
+              <Details value={impact.details} />}
+            {impact.invalid && <Notice>影响报告与目标或操作范围不符，或格式不完整。</Notice>}
+            {impact.missing && <Notice>目标未提供能力影响预览。请先核对依赖和现有绑定。</Notice>}
+            {impact.report && <ImpactPreview report={impact.report} />}
           </div>
           {blocked && <Notice>目标检查未通过，无法执行。请查看差异并取消本次预演。</Notice>}
           {verify && !expired && <Notice>此操作需要管理员再次验证身份。验证后仍需确认执行。</Notice>}

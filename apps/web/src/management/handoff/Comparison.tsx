@@ -3,6 +3,8 @@ import { Notice } from '../../ui'
 import { useAccess } from '../useAccess'
 import { useIdentity } from '../../identity/Identity'
 import { managementError } from '../review'
+import { validImpact } from '../plugins/impact-model'
+import ImpactPreview from '../plugins/impact'
 import { keyOf, type Receipt, type Snapshot, type Store } from './model'
 
 const counters: Record<string, string> = {
@@ -56,7 +58,7 @@ function Summary({ data }: { data: Snapshot }) {
 export function Comparison({ store, target, done }: {
   store: Store; target: string; done: (result: Receipt) => void
 }) {
-  const { query, preview, allowed } = useAccess(store.app ?? '')
+  const { query, preview, allowed, node } = useAccess(store.app ?? '')
   const identity = useIdentity()
   const [data, setData] = useState<Snapshot>()
   const [overwrite, setOverwrite] = useState(false)
@@ -83,7 +85,9 @@ export function Comparison({ store, target, done }: {
       setBusy(false)
     }
   }
-  const ready = data && data.schema_compatible && !data.incompatible.length && !data.missing_required_grants.length &&
+  const impact = validImpact(data?.impact, node.id, store.app ? { app: store.app } : undefined) ? data?.impact : undefined
+  const invalid = data?.impact !== undefined && !impact
+  const ready = data && !invalid && data.schema_compatible && !data.incompatible.length && !data.missing_required_grants.length &&
     (!data.overwrite_required || overwrite) && (!data.reauthorization_required || reenter)
   return <>
     <button className="btn justify-self-start" disabled={busy || identity.busy} onClick={() => void compare()}>
@@ -93,6 +97,9 @@ export function Comparison({ store, target, done }: {
     {data && !identity.verified && <Notice>请重新核对快照并再次验证身份。</Notice>}
     {data && identity.verified && <>
       <Summary data={data} />
+      {impact && <ImpactPreview report={impact} />}
+      {invalid && <Notice>影响报告与当前目标或应用不符，或格式不完整。请重新核对。</Notice>}
+      {data.impact === undefined && <Notice>目标未提供能力影响预览。请先核对相关依赖与绑定。</Notice>}
       {data.overwrite_required && <label>
         <input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)} />
         我已备份并同意替换目标的 {data.destination_records} 条记录。即使回读失败，目标数据也可能已被替换。

@@ -47,6 +47,7 @@ export type Snapshot = {
   incompatible: string[]
   group: string[]
   plan_sha256: string
+  impact?: unknown
 }
 
 export interface Receipt extends Snapshot {
