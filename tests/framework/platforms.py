@@ -209,15 +209,18 @@ class Diagnostics(unittest.TestCase):
 
     @unittest.skipUnless(SYSTEM == "windows", "Windows directory junctions")
     def test_windows_inspection_stops_at_a_junction(self):
-        # /D ignores user AutoRun commands. Only literal names under our
-        # temporary working directory are passed to the command interpreter.
         target = self.root / "target"
         target.mkdir()
-        cmd = Path(self.env["SystemRoot"]) / "System32/cmd.exe"
-        subprocess.run([cmd, "/D", "/C", "mklink", "/J", "junction", "target"],
-                       cwd=self.root, env=self.env, capture_output=True, check=True, timeout=15)
         junction = self.root / "junction"
+        powershell = Path(self.env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        # Resolve both ends without relying on the spawned process' current directory.
+        command = ("$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
+                   "-Path $env:AD_TEST_LINK -Target $env:AD_TEST_TARGET | Out-Null")
+        subprocess.run([powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+                       env=dict(os.environ, AD_TEST_LINK=str(junction), AD_TEST_TARGET=str(target)),
+                       stdout=subprocess.DEVNULL, check=True, timeout=30)
         try:
+            self.assertTrue(junction.samefile(target))
             for path in (junction, junction / "child"):
                 report = self.report("--inspect-state", "--home", path)
                 self.assertEqual(report["status"], "blocked")

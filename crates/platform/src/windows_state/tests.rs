@@ -114,16 +114,22 @@ fn junctions_are_not_valid_ancestors_or_plugin_directories() -> Result<()> {
     drop(prepare(&home)?);
     let other = home.join("target");
     fs::create_dir(&other)?;
-    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
-    let status = Command::new(cmd)
-        .args(["/d", "/c", "mklink", "/J", "junction", "target"])
-        .current_dir(&home)
+    let junction = home.join("junction");
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let status = Command::new(powershell)
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+        .arg("$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:AD_TEST_LINK -Target $env:AD_TEST_TARGET | Out-Null")
+        .env("AD_TEST_LINK", &junction)
+        .env("AD_TEST_TARGET", &other)
         .output()?;
     assert!(
         status.status.success(),
-        "could not create local test junction"
+        "could not create local test junction ({}): {}",
+        status.status,
+        String::from_utf8_lossy(&status.stderr)
     );
-    let junction = home.join("junction");
+    assert_eq!(junction.canonicalize()?, other.canonicalize()?);
     assert!(prepare(&home).is_err());
     assert!(prepare(&junction.join("new")).is_err());
     assert!(!other.join("new").exists());
