@@ -1,5 +1,5 @@
 use crate::demo::{APP, MAX_TTL, MIN_TTL, PROFILE, USAGE};
-use agentdrome_plugin_sdk::{Capability, Effect, Manifest, Visibility};
+use agentdrome_plugin_sdk::{Capability, Effect, Manifest, NavigationEntry, Visibility};
 use serde_json::{Value, json};
 
 fn fields(properties: Value) -> Value {
@@ -51,6 +51,9 @@ pub fn manifest() -> Manifest {
         APP, "短期委托演练",
         "仅用于本机离线演练。仅有虚构账号，不接触真实登录、用量、网络或模型。",
     )
+    .navigation(NavigationEntry::new("demo", "短期委托演练", "identity", "key", 40,
+        &["delegation.status", "delegation.issue", "delegation.exercise", "delegation.revoke",
+          "delegation.simulate", "delegation.audit"]))
     .app(APP)
     .instance("default")
     .capability(local("delegation.status","演练 · 委托状态",Effect::Read)
