@@ -4,6 +4,7 @@ import { open, realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import cordis from '@deepseek-ai/cordis/package.json' with { type: 'json' }
+import { Calls, validGeneration } from './calls.mjs'
 import { check, Fault, fields, validId } from './protocol.mjs'
 import { mountScope } from './scope.mjs'
 
@@ -12,9 +13,7 @@ const address = ['app', 'instance', 'generation']
 function scopeKey(params, extra = []) {
   fields(params, [...address, ...extra])
   const { app, instance, generation } = params
-  check((app === '' || validId(app)) && validId(instance)
-    && typeof generation === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(generation)
-    && BigInt(generation) <= 0xffff_ffff_ffff_ffffn)
+  check((app === '' || validId(app)) && validId(instance) && validGeneration(generation))
   return app + ':' + instance
 }
 
@@ -27,7 +26,7 @@ async function entryURL(entry, digest) {
     const file = await open(entry, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const meta = await file.stat()
-      check(meta.isFile() && meta.nlink === 1, 'entry_mismatch')
+      check(meta.isFile() && meta.nlink === 1 && meta.size <= 8 * 1024 * 1024, 'entry_mismatch')
       const hash = createHash('sha256')
       for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
       check(hash.digest('hex') === digest, 'entry_mismatch')
@@ -41,43 +40,50 @@ async function entryURL(entry, digest) {
 }
 
 export class Runtime {
+  calls = new Calls()
   #identity
   #entry
   #scopes = new Map()
   #retired = new Map()
+  #changing = new Set()
 
-  async request(method, params) {
+  async request(method, params, enqueue) {
     if (method === 'hello') return this.#hello(params)
     check(this.#identity, 'invalid_state')
-    switch (method) {
-      case 'mount': return this.#mount(params)
-      case 'invoke': {
-        const key = scopeKey(params, ['capability', 'input'])
-        check(validId(params.capability))
-        return this.#current(key, params.generation).invoke(params.capability, params.input)
-      }
-      case 'unmount': {
-        const key = scopeKey(params)
-        const scope = this.#current(key, params.generation)
-        this.#scopes.delete(key)
-        this.#retired.set(key, BigInt(params.generation))
-        await scope.close()
-        return { status: 'disposed', plugin: this.#identity.plugin, ...params }
-      }
-      default: throw new Fault('method_not_found')
+    if (method === 'invoke') {
+      const key = scopeKey(params, ['capability', 'input', 'call_id', 'phase', 'remaining_ms', 'services'])
+      check(validId(params.capability))
+      return this.calls.invoke(params, this.#current(key, params.generation), enqueue)
+    }
+    check(method === 'mount' || method === 'unmount', 'method_not_found')
+    const key = scopeKey(params, method === 'mount' ? ['entry', 'capabilities'] : [])
+    check(!this.#changing.has(key), 'busy')
+    this.#changing.add(key)
+    try {
+      if (method === 'mount') return await this.#mount(key, params)
+      const scope = this.#current(key, params.generation)
+      this.#scopes.delete(key)
+      this.#retired.set(key, BigInt(params.generation))
+      await this.calls.stop(scope)
+      await scope.close()
+      return { status: 'disposed', plugin: this.#identity.plugin, ...params }
+    } finally {
+      this.#changing.delete(key)
     }
   }
 
   #hello(params) {
     check(!this.#identity, 'invalid_state')
-    fields(params, ['protocol', 'plugin', 'sha256', 'mode'])
-    const { plugin, sha256, mode } = params
+    fields(params, ['protocol', 'plugin', 'sha256', 'mode', 'features'])
+    const { plugin, sha256, mode, features } = params
     const nodeMajor = Number(process.versions.node.split('.')[0])
-    check(params.protocol === 1 && nodeMajor === 24 && cordis.version === '4.3.0', 'incompatible_runtime')
+    check(params.protocol === 1 && nodeMajor === 24 && cordis.version === '4.3.0'
+      && Array.isArray(features) && features.length === 2 && features[0] === 'call'
+      && features[1] === 'cancel', 'incompatible_runtime')
     check(validId(plugin) && typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
       && ['service', 'cli'].includes(mode), 'identity_mismatch')
     this.#identity = Object.freeze({ plugin, sha256, mode })
-    return { protocol: 1, node_major: nodeMajor, cordis: cordis.version, ...this.#identity }
+    return { protocol: 1, node_major: nodeMajor, cordis: cordis.version, features, ...this.#identity }
   }
 
   #current(key, generation) {
@@ -86,11 +92,12 @@ export class Runtime {
     return scope
   }
 
-  async #mount(params) {
-    const key = scopeKey(params, ['entry', 'capabilities'])
+  async #mount(key, params) {
     const { app, instance, generation, capabilities } = params
     const { plugin, sha256, mode } = this.#identity
     check(!this.#scopes.has(key), 'invalid_state')
+    // Never forget an old generation to make room for an unbounded new key.
+    check(this.#retired.has(key) || this.#scopes.size + this.#retired.size < 4096, 'busy')
     check(BigInt(generation) > (this.#retired.get(key) ?? -1n), 'stale_generation')
     check(Array.isArray(capabilities) && capabilities.length > 0 && capabilities.length <= 256
       && capabilities.every(id => validId(id) && !id.startsWith('plugin.'))

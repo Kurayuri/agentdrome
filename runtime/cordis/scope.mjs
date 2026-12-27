@@ -1,5 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
-import { check, Fault } from './protocol.mjs'
+import { check, Fault, validId } from './protocol.mjs'
 
 // isolate() alone shares the event bus. An application/instance owns a full
 // root, and a disposable plugin fiber below it. The root's dispose() restarts it.
@@ -34,14 +34,16 @@ export async function mountScope(apply, metadata, capabilities) {
     apply: async ctx => {
       const ad = Object.freeze({
         ...metadata,
-        handle(capability, handler) {
+        capabilities: Object.freeze([...capabilities]),
+        handle(capability, handler, { inject = [] } = {}) {
           check(accepting && declared.has(capability) && !handlers.has(capability)
-            && typeof handler === 'function', 'capability_mismatch')
+            && typeof handler === 'function' && Array.isArray(inject) && inject.length <= 256
+            && inject.every(validId) && new Set(inject).size === inject.length, 'capability_mismatch')
           const key = 'ad:handler:' + handlers.size
           const fiber = ctx.inject([], async child => {
             child.provide(key, handler)
           })
-          handlers.set(capability, { key, handler, fiber })
+          handlers.set(capability, { key, handler, fiber, inject: [...inject] })
         },
       })
       try {
@@ -80,11 +82,13 @@ export async function mountScope(apply, metadata, capabilities) {
     throw new Fault('startup_failed')
   }
 
-  async function invoke(capability, input) {
+  async function invoke(capability, input, request) {
     const record = handlers.get(capability)
     check(!closing && record && root.get(record.key, true) === record.handler, 'capability_mismatch')
-    const { fiber, handler } = record
-    const call = Object.freeze({ ...metadata, capability, signal: fiber.signal })
+    const { fiber, handler, inject } = record
+    check(inject.every(id => Object.hasOwn(request.services, id)), 'invoke_failed')
+    const signal = AbortSignal.any([fiber.signal, request.signal])
+    const call = Object.freeze({ ...metadata, capability, ...request, signal })
     try {
       return await fiber.task(() => handler(input, call))
     } catch {

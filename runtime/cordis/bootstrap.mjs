@@ -15,6 +15,22 @@ function redact(_, encoding, callback) {
 }
 process.stdout.write = process.stderr.write = redact
 
+// A disconnected host cannot provide callback replies or clean up a wedged
+// plugin. Give cooperative handlers and effects a bounded grace period.
+let closing
+function shutdown() {
+  closing ??= setTimeout(() => process.exit(1), 2000)
+}
+function disconnect() {
+  shutdown()
+  process.stdin.destroy(new Error('Cordis channel closed'))
+}
+process.stdin.once('end', shutdown)
+process.stdin.once('close', shutdown)
+process.stdout.on('error', disconnect)
+process.on('uncaughtException', disconnect)
+process.on('unhandledRejection', disconnect)
+
 const send = frame => new Promise((resolve, reject) => {
   write(frame, error => error ? reject(error) : resolve())
 })
@@ -25,6 +41,7 @@ try {
 } catch {
   status = 1
 } finally {
+  shutdown()
   try {
     await runtime.close()
   } catch {

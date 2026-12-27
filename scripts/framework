@@ -93,6 +93,7 @@ def cordis_tests(binary, *, packaged, require_node):
     selected = ["--node", node] if node else []
     flags = ["--require-node"] if require_node or packaged else []
     run(*PY, tests / "cordis_assets.py", "-v", *selected, *flags)
+    run(*PY, tests / "cordis_bridge.py", "-v", *selected, *flags)
     run(*PY, tests / "cordis_sdk.py", "-v", *selected, *flags)
     run(*PY, tests / "cordis_distribution.py", "--bin", binary, "-v", *flags,
         *(["--release"] if packaged else []))

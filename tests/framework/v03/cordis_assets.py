@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from cordis_pipe import FEATURES, exchange, frame, invoke_params
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -98,16 +101,36 @@ class Assets(Isolated):
             copy["build"](self.output)
         self.assertFalse(self.output.exists())
 
+    def test_only_the_builder_can_replace_a_pinned_previous_layout(self):
+        API["build"](self.output)
+        # A self-consistent smaller tree is not enough. Exercise the layout
+        # pin independently of repository history in unpacked source releases.
+        old = API["checksums"](API["assets"]())
+        del old["calls.mjs"]
+        (self.output / "calls.mjs").unlink()
+        inventory = API["encode"](old)
+        (self.output / "SHA256SUMS").write_bytes(inventory)
+        with self.assertRaises(ValueError):
+            API["build"](self.output)
+        pin = hashlib.sha256(inventory).hexdigest()
+        with patch.dict(API["build"].__globals__, PREVIOUS_LAYOUTS={pin}):
+            with self.assertRaises(ValueError):
+                API["verify"](self.output)
+            bootstrap = self.output / "bootstrap.mjs"
+            original = bootstrap.read_bytes()
+            bootstrap.write_bytes(original + b" ")
+            with self.assertRaises(ValueError):
+                API["build"](self.output)
+            bootstrap.write_bytes(original)
+            API["build"](self.output)
+        self.assertIn("calls.mjs", API["verify"](self.output))
+
 
 ADDRESS = {"app": "demo", "instance": "default", "generation": "1"}
 
 
-def frame(index, method, params):
-    return json.dumps({"jsonrpc": "2.0", "id": index, "method": method, "params": params}).encode() + b"\n"
-
-
 def invoke(target=ADDRESS, value=None, capability="test.read"):
-    return "invoke", dict(target, capability=capability, input=value)
+    return "invoke", invoke_params(target, capability, value)
 
 
 def node24():
@@ -135,19 +158,13 @@ class Bridge(Isolated):
     def hello(self, source, mode="service"):
         self.entry.write_text(source)
         sha = hashlib.sha256(self.entry.read_bytes()).hexdigest()
-        return "hello", {"plugin": "test", "protocol": 1, "sha256": sha, "mode": mode}
+        return "hello", {"plugin": "test", "protocol": 1, "sha256": sha, "mode": mode, "features": FEATURES}
 
     def mount(self, target=ADDRESS, **extra):
         return "mount", {**target, "entry": str(self.entry), "capabilities": ["test.read"], **extra}
 
     def exchange(self, *calls, tail=b"", status=0):
-        data = b"".join(frame(i, *call) for i, call in enumerate(calls, 1)) + tail
-        child = subprocess.run([self.node, self.output / "bootstrap.mjs"], cwd=self.directory,
-                               input=data, env={}, capture_output=True, timeout=8)
-        self.assertEqual(child.returncode, status, child.stderr[:200])
-        self.assertNotIn(b"synthetic-private", child.stdout + child.stderr)
-        self.assertTrue(child.stdout.endswith(b"\n"))
-        replies = [json.loads(row) for row in child.stdout.split(b"\n")[:-1]]
+        replies = exchange(self.node, self.output, self.directory, calls, tail, status)
         self.assertEqual([row["id"] for row in replies],
                          [*range(1, len(calls) + 1), *([None] if tail else [])])
         for reply in replies:

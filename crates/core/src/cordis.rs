@@ -18,6 +18,18 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+/// Created by the host executor after resolving an exact local service.
+/// Call metadata is checked here and never forwarded as an opaque object.
+pub(crate) struct CordisCall<'a> {
+    pub plugin: &'a CordisPlugin,
+    pub call: &'a agentdrome_contracts::Call,
+    pub generation: u64,
+    pub id: uuid::Uuid,
+    pub deadline: tokio::time::Instant,
+    pub services: &'a [String],
+    pub lease: Option<crate::registry::Lease>,
+}
+
 /// Identity fixed by the host's trusted installation record. The entry is a
 /// single prebuilt ESM file, never a package name, URL or command line.
 #[derive(Clone, PartialEq, Eq)]

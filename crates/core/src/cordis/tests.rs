@@ -1,4 +1,9 @@
 //! Linux process tests use only temporary homes and a synthetic ESM component.
+mod duplex;
+mod partial;
+mod peer;
+mod sdk;
+
 use super::*;
 use ring::digest::{SHA256, digest};
 use serde_json::json;
@@ -67,12 +72,16 @@ impl Fixture {
     }
 
     fn plugin(&self, id: &str) -> CordisPlugin {
+        self.script(id, SCRIPT)
+    }
+
+    fn script(&self, id: &str, script: &str) -> CordisPlugin {
         let entry = self.root.path().join(format!("{id}.mjs"));
-        fs::write(&entry, SCRIPT).unwrap();
+        fs::write(&entry, script).unwrap();
         CordisPlugin {
             entry,
             id: id.to_owned(),
-            sha256: hex::encode(digest(&SHA256, SCRIPT.as_bytes())),
+            sha256: hex::encode(digest(&SHA256, script.as_bytes())),
         }
     }
 

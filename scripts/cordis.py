@@ -15,13 +15,18 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "runtime/cordis"
 SUMS = "SHA256SUMS"
-FILES = ("bootstrap.mjs", "protocol.mjs", "runtime.mjs", "scope.mjs",
+FILES = ("bootstrap.mjs", "calls.mjs", "protocol.mjs", "runtime.mjs", "scope.mjs",
          "package.json", "package-lock.json", "NOTICES.md")
 PACKAGES = {
     "@deepseek-ai/cordis": "4.3.0",
     "@deepseek-ai/cosmokit": "1.11.0",
     "@standard-schema/spec": "1.1.0",
 }
+# Only the builder may replace an older, fully verified file layout. Pin the
+# inventory itself, then check every entry and reject extras before staging.
+PREVIOUS_LAYOUTS = frozenset({
+    "f685da57fab02a1429cb721d57b676af53df111c9a91d2c162c0cb7a45d58483",  # J01
+})
 
 
 def archive(name):
@@ -143,7 +148,11 @@ def build(destination):
     if folder.is_symlink() or folder.resolve() != folder:
         raise ValueError("Refusing a linked Cordis runtime destination")
     if folder.exists() and any(folder.iterdir()):
-        if snapshot(folder, expected) == expected:
+        previous = read(folder / SUMS)
+        layout = expected
+        if hashlib.sha256(previous).hexdigest() in PREVIOUS_LAYOUTS:
+            layout = {row[66:]: row[:64] for row in previous.decode("ascii").splitlines()}
+        if snapshot(folder, layout) == expected:
             return folder / SUMS
     folder.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".cordis-") as temp:

@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from cordis_pipe import FEATURES, exchange, invoke_params
+
 
 ROOT = Path(__file__).resolve().parents[3]
 WORK = ROOT / "target/v03-cordis-sdk"
@@ -72,7 +74,7 @@ class Runtime(Isolated):
         self.entry = self.directory / "plugin.mjs"
         shutil.copyfile(PACKAGE / "plugin.mjs", self.entry)
 
-    def test_real_j01_without_any_proxy_or_compiler(self):
+    def test_real_bridge_without_any_proxy_or_compiler(self):
         manifest = json.loads((PACKAGE / "manifest.json").read_bytes())
         sha = hashlib.sha256(self.entry.read_bytes()).hexdigest()
         address = dict(app="demo", instance="default", generation="9")
@@ -80,17 +82,14 @@ class Runtime(Isolated):
         for mode in ["cli", "service"]:
             with self.subTest(mode=mode):
                 requests = [
-                    ("hello", dict(protocol=1, mode=mode, sha256=sha, plugin=manifest["id"])),
+                    ("hello", dict(protocol=1, mode=mode, sha256=sha, plugin=manifest["id"], features=FEATURES)),
                     ("mount", dict(address, entry=str(self.entry), capabilities=caps)),
-                    ("invoke", dict(address, capability="brief.show", input={})),
-                    ("invoke", dict(address, capability="brief.help", input={})),
+                    ("invoke", invoke_params(address, "brief.show", {})),
+                    ("invoke", invoke_params(address, "brief.help", {})),
                     ("unmount", address),
-                    ("invoke", dict(address, capability="brief.help", input={})),
+                    ("invoke", invoke_params(address, "brief.help", {})),
                 ]
-                wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
-                               for i, (method, params) in enumerate(requests, 1))
-                child = self.run_node(self.runtime / "bootstrap.mjs", data=wire.encode())
-                replies = [json.loads(line) for line in child.stdout.splitlines()]
+                replies = exchange(self.node, self.runtime, self.directory, requests)
                 self.assertEqual([r["id"] for r in replies], list(range(1, len(requests) + 1)))
                 self.assertEqual(replies[0]["result"]["cordis"], "4.3.0")
                 self.assertEqual(replies[1]["result"]["status"], "ready")

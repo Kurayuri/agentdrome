@@ -1,5 +1,7 @@
 //! Serialize lifecycle changes within a plugin, independently of other
 //! plugins. Calls share the process but hold only their own activation gate.
+mod invoke;
+
 use super::{
     CordisPlugin, CordisScope,
     bridge::{Bridge, protocol},
@@ -24,7 +26,6 @@ use tokio::{
 };
 
 const START: Duration = Duration::from_secs(5);
-const INVOKE: Duration = Duration::from_secs(90);
 const DISPOSE: Duration = Duration::from_secs(2);
 
 impl CordisScope {
@@ -55,8 +56,12 @@ fn stale() -> Fault {
 }
 
 struct Activation {
+    plugin: CordisPlugin,
     scope: CordisScope,
     gate: RwLock<()>,
+    draining: AtomicBool,
+    bridge: Arc<Bridge>,
+    disposal: Mutex<()>,
 }
 
 struct Worker {
@@ -69,8 +74,8 @@ impl Worker {
     async fn start(runtime: &Runtime, plugin: &CordisPlugin, mode: &str) -> Outcome<Self> {
         let (command, snapshot) = runtime.prepare(plugin).await?;
         let bridge = Arc::new(Bridge::start(command, snapshot)?);
-        let mut hello =
-            json!({"plugin":plugin.id, "sha256":plugin.sha256, "protocol":1, "mode":mode});
+        let mut hello = json!({"plugin":plugin.id, "sha256":plugin.sha256, "protocol":1, "mode":mode,
+                "features":["call", "cancel"]});
         let reply = bridge.request("hello", hello.clone(), START).await;
         hello["node_major"] = json!(24);
         hello["cordis"] = json!(super::CordisSupervisor::VERSION);
@@ -103,17 +108,14 @@ impl Worker {
         Ok(())
     }
 
-    async fn dispose(&self, activation: &Activation) -> Outcome<()> {
+    async fn dispose(bridge: &Bridge, activation: &Activation) -> Outcome<()> {
         let _drained = timeout(DISPOSE, activation.gate.write())
             .await
             .map_err(|_| deadline())?;
         let mut expected = activation.scope.address();
-        let reply = self
-            .bridge
-            .request("unmount", expected.clone(), DISPOSE)
-            .await?;
+        let reply = bridge.request("unmount", expected.clone(), DISPOSE).await?;
         expected["status"] = json!("disposed");
-        expected["plugin"] = json!(self.plugin.id);
+        expected["plugin"] = json!(activation.plugin.id);
         if reply != expected {
             return Err(protocol());
         }
@@ -162,8 +164,12 @@ impl Slot {
             return Err(error);
         }
         let activation = Arc::new(Activation {
+            plugin: plugin.clone(),
             scope,
             gate: RwLock::new(()),
+            draining: AtomicBool::new(false),
+            bridge: worker.bridge.clone(),
+            disposal: Mutex::new(()),
         });
         worker
             .active
@@ -176,8 +182,9 @@ impl Slot {
     }
 
     async fn unmount(&self, activation: &Arc<Activation>) -> Outcome<()> {
-        let mut state = self.state.lock().await;
-        let Some(worker) = state.as_mut() else {
+        let _dispose = activation.disposal.lock().await;
+        let state = self.state.lock().await;
+        let Some(worker) = state.as_ref() else {
             return Ok(());
         };
         let key = activation.scope.key();
@@ -188,7 +195,22 @@ impl Slot {
         {
             return Ok(());
         }
-        let result = worker.dispose(activation).await;
+        // Stop admission, then release the slot before waiting for a call
+        // which may in turn need to enter another scope on this worker.
+        activation.draining.store(true, Ordering::Release);
+        drop(state);
+        let result = Worker::dispose(&activation.bridge, activation).await;
+        let mut state = self.state.lock().await;
+        // Shutdown or another failed disposal may have retired this worker
+        // while its lifecycle lock was released. Never touch its successor.
+        let Some(worker) = state.as_mut().filter(|worker| {
+            worker
+                .active
+                .get(&key)
+                .is_some_and(|a| Arc::ptr_eq(a, activation))
+        }) else {
+            return result;
+        };
         worker.active.remove(&key);
         if result.is_err() {
             // No evidence of disposal. Leave no timer alive in this process.
@@ -226,34 +248,6 @@ impl Slot {
 pub struct CordisService {
     slot: Arc<Slot>,
     activation: Arc<Activation>,
-}
-
-impl CordisService {
-    pub async fn invoke(&self, capability: &str, input: Value) -> Outcome<Value> {
-        let scope = &self.activation.scope;
-        check_capability(scope, capability)?;
-        let state = self.slot.state.lock().await;
-        let worker = state.as_ref().ok_or_else(stale)?;
-        if self.slot.closed.load(Ordering::Acquire)
-            || !worker
-                .active
-                .get(&scope.key())
-                .is_some_and(|a| Arc::ptr_eq(a, &self.activation))
-        {
-            return Err(stale());
-        }
-        let _active = self.activation.gate.read().await;
-        let bridge = worker.bridge.clone();
-        drop(state);
-        let mut params = scope.address();
-        params["input"] = input;
-        params["capability"] = json!(capability);
-        bridge.request("invoke", params, INVOKE).await
-    }
-
-    pub async fn unmount(&self) -> Outcome<()> {
-        self.slot.unmount(&self.activation).await
-    }
 }
 
 impl Drop for CordisService {
