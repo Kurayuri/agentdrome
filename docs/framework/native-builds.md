@@ -19,3 +19,31 @@ GitHub Actions 的 `Windows and macOS native builds` 在 `ci/agentdrome-native` 
 4. 运行两个打包格式的失败保护测试。再用 `scripts/check-platforms diagnostics --target <目标> --output-dir dist/native --smoke` 单独构建 release 诊断程序。脚本从归档回读程序，在当前系统验证目录选择、只读检查和节点命令限制。任一步失败都不会上传该平台的压缩包。
 
 两台运行器互不阻塞。一个平台的通过结果只覆盖该平台的测试，不代表另一个平台，也不能证明真实客户端登录、服务升级或断线恢复已经可用。本机复现步骤见[平台诊断](platforms.md)。在 macOS 选择祖先目录没有组写或其他用户写权限的独立临时目录，避免 `/tmp` 等共享位置影响目录检查。
+
+## 从完整源码打包节点
+
+这条路径要求目标系统和工具链均为目标架构，且源码包含对应服务管理脚本与节点后端。脚本先用 Cargo 的当次构建结果挑选宿主和可用插件，再通过 Node.js 24 的 npm 安装锁定依赖并构建控制台。离线复现之前应先填充 Cargo、npm 缓存。Python 需要提供 `tarfile.data_filter`，建议使用 3.13。
+
+在 Windows x64 开发者终端中执行以下命令。
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+python -B scripts/check-platforms package --target x86_64-pc-windows-msvc --output-dir dist/native
+```
+
+在 Apple Silicon 主机的私有测试账户下执行以下命令。
+
+```sh
+umask 077
+export TMPDIR="$(mktemp -d "$HOME/agentdrome.XXXXXXXX")"
+cargo fetch --locked --target aarch64-apple-darwin
+python3 -B scripts/check-platforms package --target aarch64-apple-darwin --output-dir dist/native
+```
+
+脚本检查各个二进制文件的格式、目标架构与构建目录残留，排除仅适用 Linux 的插件和示例程序。打包后分别校验并运行解压副本，覆盖前台宿主启动、静态网页与本机 API、桌面摘要、两种合成会话采集、中心离线时节点重启以及重新连接后的去重投递。全部验证通过后才把以下文件放入输出目录。
+
+- `agentdrome-<版本>-<目标>.zip` 或 `.tar.gz`，包含主程序、插件、Web、桌面辅助脚本、用户服务管理脚本与使用说明。
+- 追加 `.sha256` 的归档摘要，用于解压前校验归档。
+- 追加 `.manifest.sha256` 的包内清单摘要，用于核对 `SHA256SUMS` 本身。升级时请从可信渠道独立获取该值。
+
+只读诊断包单独构建并运行，必须拒绝初始化节点。通用节点验收不访问真实原生客户端，也不操作系统的实际常驻服务或用户账号。
