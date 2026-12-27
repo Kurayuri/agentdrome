@@ -104,7 +104,19 @@ impl Executor<'_> {
                 // Plugin text may echo arbitrary input. Only the local
                 // distribution may explain a top-level refusal verbatim.
                 if error.code == "plugin_error" && context.parent.is_some() {
-                    Fault::new("plugin_error", "Dependency failed")
+                    let message = (context.trusted_caller
+                        && context.plugin.is_distribution()
+                        && context.call.node == context.call.local_node)
+                        .then(|| {
+                            self.grants.reviewed_message(
+                                context.plugin.id(),
+                                &context.call.capability,
+                                &error.message,
+                            )
+                        })
+                        .flatten()
+                        .unwrap_or("Dependency failed");
+                    Fault::new("plugin_error", message)
                 } else if error.code == "plugin_error" && !context.plugin.is_distribution() {
                     Fault::new("plugin_error", "Plugin refused request")
                 } else {

@@ -157,7 +157,13 @@ const CALLERS: &[&str] = &[
 ];
 
 pub fn grants(new_home: bool) -> Grants {
-    let grants = state::policy(Grants::default());
+    let grants = state::policy(Grants::default())
+        .diagnostic(
+            "providers",
+            "provider.get",
+            "账号未就绪，请先在本机补录密钥",
+        )
+        .diagnostic("providers", "provider.get", "找不到供应商或节点授权已取消");
     #[cfg(target_os = "linux")]
     let grants = grants
         .scoped(crate::library::MIGRATION)

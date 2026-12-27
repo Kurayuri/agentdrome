@@ -15,6 +15,7 @@ pub(super) struct Context<'a> {
     pub path: Vec<String>,
     pub id: Uuid,
     pub parent: Option<Uuid>,
+    pub trusted_caller: bool,
 }
 
 impl<'a> Context<'a> {
@@ -29,6 +30,7 @@ impl<'a> Context<'a> {
             path: vec![call.capability.clone()],
             id: Uuid::new_v4(),
             parent: None,
+            trusted_caller: false,
         }
     }
 
@@ -55,6 +57,7 @@ impl<'a> Context<'a> {
             path,
             id: Uuid::new_v4(),
             parent: Some(self.id),
+            trusted_caller: self.plugin.is_distribution(),
         })
     }
 

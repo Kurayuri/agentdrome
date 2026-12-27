@@ -52,6 +52,7 @@ pub struct Grants {
     pub(crate) protected_global: Vec<&'static [&'static str]>,
     pub(crate) deadlines: Vec<(&'static str, &'static str, u64)>,
     pub(crate) stream_callbacks: std::collections::BTreeMap<&'static str, (&'static str, usize)>,
+    diagnostics: Vec<(&'static str, &'static str, &'static str)>,
     interactive: Vec<(&'static str, &'static str)>,
     parallel: Vec<(&'static str, &'static str, usize)>,
     pub(crate) calls: Vec<(String, String)>,
@@ -77,6 +78,29 @@ impl Grants {
 
     pub(crate) fn can_automate(&self, provider: &str, capability: &str) -> bool {
         !self.interactive.contains(&(provider, capability))
+    }
+
+    /// Only exact, release-reviewed literals can cross a local dependency
+    /// boundary. Never forward a plugin's interpolated diagnostic.
+    pub fn diagnostic(
+        mut self,
+        provider: &'static str,
+        capability: &'static str,
+        message: &'static str,
+    ) -> Self {
+        self.diagnostics.push((provider, capability, message));
+        self
+    }
+
+    pub(crate) fn reviewed_message(
+        &self,
+        provider: &str,
+        capability: &str,
+        message: &str,
+    ) -> Option<&'static str> {
+        self.diagnostics.iter().find_map(|&(id, cap, text)| {
+            (id == provider && cap == capability && text == message).then_some(text)
+        })
     }
 
     /// A target has durable local data owned by this entire implementation.
@@ -239,5 +263,26 @@ impl Grants {
     fn scoped_group(mut self, members: &'static [&'static str], scope: Scope) -> Self {
         self.groups.push(Group { members, scope });
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewed_messages_are_literals_specific_to_one_provider_and_service() {
+        let policy = Grants::default().diagnostic("example", "sample.read", "record missing");
+        let message = |id, cap, text| policy.reviewed_message(id, cap, text);
+        assert_eq!(
+            message("example", "sample.read", "record missing"),
+            Some("record missing")
+        );
+        assert_eq!(
+            message("example", "sample.read", "record missing: private"),
+            None
+        );
+        assert_eq!(message("example", "sample.other", "record missing"), None);
+        assert_eq!(message("other", "sample.read", "record missing"), None);
     }
 }
