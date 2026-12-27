@@ -16,18 +16,18 @@ from desktop_wire import Probe, encode
 class Source:
     """Start a bounded single-use reader. Never put a grant in argv or the environment."""
 
-    def __init__(self, label, args, code=None, *, native=False):
+    def __init__(self, label, args, code=None, *, native=None):
         self.label = label
         self.args = args
         self._code = code
-        self._native = native
+        self.native = native if code is None else None
 
     @property
     def shared(self):
         return self._code is not None
 
     def __call__(self):
-        return Probe(self.args, code=self._code, native=self._native)
+        return Probe(self.args, code=self._code, native=self.native is not None)
 
 
 def native_paths(binary, home):
@@ -55,7 +55,7 @@ def local_source(binary, home):
     args = reader_args() + ("--bin", str(binary))
     if home is not None:
         args += ("--home", str(home))
-    return Source("本机", args, native=True)
+    return Source("本机", args, native=(binary, home))
 
 
 def remote_source(server, code):
@@ -76,8 +76,14 @@ def settings(argv=None):
     parser.add_argument("--home", help="本机或 WSL 运行中宿主的数据绝对目录")
     parser.add_argument("--interval", type=int, default=60, help="刷新间隔，15 至 60 秒")
     parser.add_argument("--once", action="store_true", help="输出一次本机或共享摘要 JSON 并退出")
+    parser.add_argument("--tray", action="store_true", help="启用 Windows 通知区域或 macOS 菜单栏")
+    parser.add_argument("--notify", action="store_true", help="允许托盘在断线时发送通用通知")
     parser.add_argument("--code-stdin", action="store_true", help="仅限 --once --server，从标准输入读取摘要码")
     args = parser.parse_args(argv)
+    if args.notify and not args.tray:
+        parser.error("--notify 需同时开启 --tray")
+    if args.tray and (args.once or sys.platform not in ("win32", "darwin")):
+        parser.error("--tray 需要 Windows 或 macOS 图形桌面，不能与 --once 同用")
     if not 15 <= args.interval <= 60:
         parser.error("刷新间隔需在 15 至 60 秒之间")
     if (args.distribution is None) != (args.release is None):

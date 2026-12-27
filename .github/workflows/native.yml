@@ -56,6 +56,12 @@ jobs:
           "TEMP=$temp", "TMP=$temp", "TMPDIR=$temp" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Exercise standalone desktop summaries without a node or WSL
         run: python -I -B tests/framework/desktop_remote.py -v
+      - name: Exercise a Windows notification message loop without displaying an icon
+        if: runner.os == 'Windows'
+        run: python -I -B tests/framework/desktop_windows.py -v
+      - name: Verify macOS menu actions and the Foundation bridge
+        if: runner.os == 'macOS'
+        run: python -I -B tests/framework/macos/desktop.py -v
       - name: Package the standalone desktop client
         run: python -B apps/desktop/package_desktop.py --output-dir dist/native
       - name: Upload desktop ZIP and SHA-256

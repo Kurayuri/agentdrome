@@ -7,7 +7,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/desktop"))
+APP = Path(__file__).resolve().parents[2] / "apps/desktop"
+if "--bin" in sys.argv:
+    index = sys.argv.index("--bin")
+    package = Path(sys.argv[index + 1]).resolve().parent
+    del sys.argv[index:index + 2]
+    if (package / "web").is_dir():
+        APP = package / "apps/desktop"
+sys.path.insert(0, str(APP))
 from desktop_model import Report
 import desktop_win32 as win
 import desktop_windows as client
