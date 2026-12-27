@@ -8,6 +8,7 @@ import platform
 import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 
 from support import ROOT
@@ -105,11 +106,36 @@ def describe(build):
     return result
 
 
+def measurement_inputs():
+    """Record the helpers that actually control sampling, state and the mock stream."""
+    framework = Path(__file__).resolve().parents[1]
+    modules = set()
+    for loaded in tuple(sys.modules.values()):
+        filename = getattr(loaded, "__file__", None)
+        if isinstance(filename, str) and filename.endswith(".py"):
+            file = Path(filename).resolve()
+            if file.is_relative_to(framework):
+                modules.add(file)
+    modules.update(ROOT / name for name in (
+        "examples/minimal/python.py", "packages/cordis-sdk/build.mjs",
+        "packages/cordis-sdk/index.d.mts", "packages/cordis-sdk/index.mjs",
+        "packages/cordis-sdk/manifest.mjs", "packages/cordis-sdk/package.json",
+        "apps/web/package-lock.json", "apps/web/node_modules/typescript/lib/typescript.js",
+    ))
+    return {str(file.relative_to(ROOT)): digest(file) for file in sorted(modules)}
+
+
 def environment(node, root):
     version = subprocess.check_output([node, "--version"], env={"HOME": str(root)}, text=True).strip()
     if not version.startswith("v24."):
         raise ValueError("AGENTDROME_NODE_BIN must be a local Node.js 24 executable")
+    # support.Host uses the restricted PATH below for /usr/bin/env python3.
+    # Its v1 interpreter can differ from the driver selected by the shell.
+    python = Path(shutil.which("python3", path="/usr/bin:/bin")).resolve(strict=True)
+    interpreter = subprocess.check_output([python, "--version"], text=True).strip()
     return dict(kernel=platform.release(), machine=platform.machine(), python=platform.python_version(),
+                python_sha256=digest(Path(sys.executable)), python_v1=interpreter,
+                python_v1_sha256=digest(python), inputs=measurement_inputs(),
                 libc=platform.libc_ver(), node=version, node_sha256=digest(node),
                 cpu=next(row.split(":", 1)[1].strip() for row in Path("/proc/cpuinfo").read_text().splitlines()
                          if row.startswith("model name")), affinity=sorted(os.sched_getaffinity(0)),

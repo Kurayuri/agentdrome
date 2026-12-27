@@ -29,6 +29,10 @@ python3 -B tests/framework/v03/benchmark.py --dev-bin target/debug/agentdrome \
   --cold 1 --warm 2 --output "$out/smoke.json"
 ```
 
+## 复核输入
+
+报告的 `environment.inputs` 记录实测过程中加载的测试代码、Python 进程示例、TypeScript SDK、编译器和依赖锁的 SHA-256。计时驱动和 v1 示例可能分别使用两个 Python 解释器，`python` 与 `python_v1` 分开记录版本和程序摘要。运行结束后重新核对整份环境记录，内容变化会阻止输出。复核时同时保留对应提交和源代码归档摘要。
+
 ## 计时边界
 
 正式报告每条路径至少 20 个冷样本、100 个热样本。可通过 `--cold` 和 `--warm` 增加次数。使用单调高精度时钟，保留 `samples_ns` 原始纳秒值。P50 和 P95 取排序后第 `ceil(n × p)` 项，以毫秒显示，保留三位小数。不剔除慢样本。冷启动使用新进程，保留已初始化的临时节点和系统文件缓存。
