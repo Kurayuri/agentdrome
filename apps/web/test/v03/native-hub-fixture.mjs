@@ -77,16 +77,26 @@ function certificate(dir) {
   return { cert: readFileSync(join(dir, 'leaf.pem')), key: readFileSync(join(dir, 'leaf.key')) }
 }
 
+// Storage metadata uses the Castagnoli polynomial and big-endian bytes.
+// Keep this test independent of tools omitted from the source archive.
+function storageChecksum(bytes) {
+  let crc = 0xffffffff
+  for (const byte of bytes) {
+    crc ^= byte
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0x82f63b78 : 0)
+  }
+  const value = Buffer.alloc(4)
+  value.writeUInt32BE(~crc >>> 0)
+  return value.toString('base64')
+}
+
 // Ordinary local ELF files supply real architecture, size and checksums.
 // No fixture binary is ever launched by this scenario.
 function release(version, generation, binary) {
   const arch = { x64: 'x64', arm64: 'arm64' }[process.arch]
   assert(arch)
   const bytes = readFileSync(binary)
-  const crc32c = execFileSync('python3', ['-B', '-c', [
-    'import sys,base64,pathlib', 'from scripts.agentctl.agy_update import crc32c',
-    'print(base64.b64encode(crc32c(pathlib.Path(sys.argv[1]))).decode())',
-  ].join('\n'), binary], { cwd: root, encoding: 'utf8' }).trim()
+  const crc32c = storageChecksum(bytes)
   const object = 'antigravity-hub/' + version + '-99/unsigned/language_server-linux-' + arch
   return {
     version, bytes, sha256: createHash('sha256').update(bytes).digest('hex'),
