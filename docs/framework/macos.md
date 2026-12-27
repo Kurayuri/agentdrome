@@ -1,6 +1,6 @@
-# macOS 私有目录与账号库
+# macOS 节点与桌面摘要
 
-本页说明 macOS 构建的本机存储后端。请用 `agentdrome platform --json` 核对当前程序开放的能力。诊断包仅用于检查，不能启动服务或管理账号。其他平台的路径、旧目录选择和构建范围见[平台说明](platforms.md)。
+请用 `agentdrome platform --json` 核对当前程序开放的能力。诊断包仅用于检查，不能启动服务或管理账号。其他平台的路径、旧目录选择和构建范围见[平台说明](platforms.md)。
 
 ## 数据目录
 
@@ -75,3 +75,17 @@ python3 -I -B "$SERVICE" rollback --home "$STATE" --sha256 "$PIN"
 ```
 
 `python3 -I -B tests/framework/macos/service.py -v` 在临时目录模拟服务管理器。用例覆盖带空格和中文的路径、启动时的新端点、预览失效、服务归属、文件与权限变化、升级和回退。它不操作本机的 launchd。登录后自动启动、系统后台项目审批以及原生签名更新仍需在实际桌面会话核对。
+
+## 菜单栏与本次运行的提醒
+
+从[独立桌面包](desktop.md)解压目录执行下面的命令。完整节点包可在其 `apps/desktop` 目录执行相同命令。使用带 Aqua Tk 的 Python 3.10 或更新版本。共享摘要仅需地址和临时摘要码，请在连接窗口输入。
+
+```sh
+python3 -I -B ./agentdrome_taskbar.py --tray
+```
+
+- 顶部菜单栏的 **AD** 入口可显示小窗、刷新摘要、退出小窗。菜单只显示连接状态。小窗仍可查看用量。仅连接本机且摘要可读时可打开本机看板。共享摘要没有看板入口。
+- 点窗口的关闭按钮会隐藏小窗。用菜单中的「显示摘要」或单击 Dock 中的应用图标恢复。菜单栏拥挤时，系统[可能临时隐藏入口](https://developer.apple.com/documentation/appkit/nsstatusitem/isvisible)。如果无法使用菜单栏，会保留普通小窗和原来的关闭行为。退出小窗不会停止节点。
+- 需要提醒时在命令末尾加 `--notify`。仅限本次运行。摘要断连、摘要或授权过期分别提醒一次，恢复连接后再次出现才重新提醒。系统通过 [AppleScript 通知](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html)接收固定文字，没有账号、节点、地址、用量或访问码。是否显示由 macOS 通知设置决定。通知命令失败或超时后，小窗仍能继续刷新。
+
+研发检查可运行 `python3 -I -B tests/framework/macos/desktop.py -v`。模拟菜单和通知验证了动作、状态过期、关闭与重新连接时的清理。macOS 还检查 AppKit 接口及 Foundation 中的动作队列。这些测试不会在用户桌面创建真实状态项或发送系统通知。菜单栏点击、Dock 恢复和系统通知投递仍需在登录后的桌面实测。
