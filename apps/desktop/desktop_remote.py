@@ -56,7 +56,9 @@ def read(url, code):
         response = client.getresponse()
         if response.status in (401, 403):
             return Report("expired", 0)
-        if response.status in (429, 503):
+        if response.status == 429:
+            return Report("rate_limited", 0)
+        if response.status == 503:
             return Report("unavailable", 0)
         headers = response.headers
         require(response.status == 200 and headers.get_content_type() == "application/json"

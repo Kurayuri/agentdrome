@@ -10,6 +10,7 @@ LABELS = {
     "checking": "读取中", "online": "在线", "partial": "部分缺失",
     "stale": "摘要过期", "expired": "授权失效", "offline": "服务离线",
     "invalid": "摘要无效", "timeout": "读取超时", "unavailable": "暂不可用",
+    "rate_limited": "刷新限流",
 }
 NOTICES = {
     "offline": 'display notification "摘要暂时无法连接，请检查小窗。" with title "Agentdrome"',
@@ -26,7 +27,7 @@ class Notifications:
         self.pending = self.process = None
 
     def update(self, status):
-        if not self.enabled or status == "checking":
+        if not self.enabled or status in ("checking", "rate_limited"):
             return
         if status in ("online", "partial"):
             self.alerted.clear()

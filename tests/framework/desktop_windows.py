@@ -112,7 +112,13 @@ class WindowTests(unittest.TestCase):
                 tray = self.tray(notify=notify)
                 self.events.put("ready")
                 tray._poll()
-                for status in ("offline", "online", "partial", "offline", "timeout", "expired",
+                tray.update(Report("offline", 0))
+                tray.update(Report("online", 0))
+                tray.update(Report("rate_limited", 0))
+                tray.update(Report("rate_limited", 0))
+                self.shell.disconnected.assert_not_called()
+                self.assertTrue(tray.connected)
+                for status in ("online", "partial", "offline", "rate_limited", "timeout", "expired",
                                "partial", "invalid", "offline"):
                     tray.update(Report(status, 0))
                 self.assertEqual(self.shell.disconnected.call_count, 2 if notify else 0)

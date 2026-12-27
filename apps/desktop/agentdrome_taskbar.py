@@ -1,6 +1,7 @@
 """Cross-platform desktop summary. Windows can also read an explicit WSL host."""
 from datetime import datetime
 from pathlib import Path
+import random
 import sys
 import time
 
@@ -12,12 +13,13 @@ from desktop_look import icon, palette
 from desktop_model import Report
 from desktop_connect import Source, choose, local_source, once, settings
 from desktop_dashboard import Dashboard
-from desktop_wire import SharedReport, fresh
+from desktop_wire import MIN_PERIOD, SharedReport, fresh
 
 
 STATES = {
     "checking": ("读取中", "正在读取所选摘要"),
     "unavailable": ("暂不可用", "请等待几秒再刷新，或检查程序路径"),
+    "rate_limited": ("刷新限流", "请等待下次自动刷新"),
     "offline": ("服务离线", "请检查宿主和连接地址"),
     "timeout": ("读取超时", "未及时收到摘要，请稍后刷新"),
     "expired": ("授权失效", "请选择「连接」重新授权"),
@@ -53,6 +55,7 @@ class Taskbar:
         self.expires = None
         self.probe = None
         self.next_read = 0
+        self.retrying = False
         self.mark = icon(tk, root)
         root.iconphoto(True, self.mark)
         root.resizable(False, False)
@@ -171,6 +174,7 @@ class Taskbar:
             row.configure(text=data[key])
         if report.status == "expired" and self.shared:
             self.start = None
+            self.retrying = False
             self.expires = None
             if self.probe is not None:
                 self.probe.close()
@@ -182,13 +186,37 @@ class Taskbar:
     def refresh(self):
         if self.probe is not None or self.start is None:
             return
+        if self.expires is not None and self.expires <= time.time():
+            self.show(Report("expired", 0))
+            return
+        if (self.retrying or self.report.status == "rate_limited") and time.monotonic() < self.next_read:
+            return
         try:
             self.probe = self.start()
         except OSError:
-            self.show(Report("unavailable", 0))
-            self.next_read = time.monotonic() + self.interval
+            self.complete(Report("unavailable", 0))
             return
         self.button.configure(state="disabled", text="读取中")
+        if self.retrying:
+            self.note.configure(text="正在重试")
+
+    def complete(self, result):
+        self.probe = None
+        limited = self.shared and result.status == "rate_limited"
+        # One staggered retry per refresh, on the existing timer. Closing or
+        # replacing this connection cannot leave a delayed reader behind.
+        self.retrying = limited and not self.retrying
+        delay = MIN_PERIOD + random.randrange(4) if self.retrying else self.interval
+        self.next_read = time.monotonic() + delay
+        self.button.configure(state="disabled" if limited else "normal", text="等待中" if limited else "刷新")
+        if not self.retrying or not self.report.connected:
+            self.show(result)
+        elif self.tray is not None:
+            self.tray.update(result)
+        if self.retrying:
+            # The ordinary freshness and expiry checks still clear the previous sample.
+            self.badge.configure(text="刷新限流", background="#fff0c8", foreground="#804900")
+            self.note.configure(text=f"将在 {delay} 秒后重试")
 
     def tick(self):
         now = int(time.time())
@@ -200,10 +228,7 @@ class Taskbar:
             if time.monotonic() >= self.next_read:
                 self.refresh()
         elif (result := self.probe.poll()) is not None:
-            self.probe = None
-            self.button.configure(state="normal", text="刷新")
-            self.next_read = time.monotonic() + self.interval
-            self.show(result)
+            self.complete(result)
         if self.dashboard.failed.is_set():
             self.dashboard.failed.clear()
             self.reveal()
@@ -216,6 +241,7 @@ class Taskbar:
 
     def close(self):
         self.start = None
+        self.retrying = False
         self.dashboard.close()
         if self.tray is not None:
             self.tray.close()
