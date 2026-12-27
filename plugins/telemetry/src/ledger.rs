@@ -9,7 +9,7 @@ use anyhow::{Result, ensure};
 pub use identity::{public_id, stored_id};
 pub use revision::replayed;
 use revision::{Change, classify};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -313,7 +313,10 @@ pub fn init(db: &Connection) -> Result<()> {
     // The database file becomes visible to readers before the first ingest.
     // No other connection may observe only half of the reporting schema.
     retention::register(db)?;
-    let tx = db.unchecked_transaction()?;
+    // Even an existing schema writes metadata. Reserve the writer before
+    // inspecting it so concurrent collectors queue instead of upgrading two
+    // read transactions to writes, which can fail immediately with SQLITE_BUSY.
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     // Before v3 all daily rows represented covering legacy rollups.
     if tx
         .prepare(

@@ -15,7 +15,7 @@ GitHub Actions 的 `Windows and macOS native builds` 在 `ci/agentdrome-native` 
 
 1. 选择当前平台的 stable Rust、Python 3.13 和本机系统工具链。使用 `cargo fetch --locked --target <目标>` 取得锁定依赖，之后的 Cargo 命令均离线。
 2. 通过 `scripts/check-platforms check` 检查全工作区，包括测试代码。
-3. 运行平台、账号与适配器库单元测试、Codex 和 Antigravity 的 `portable` 集成测试，以及模拟服务管理测试。测试使用合成数据，无须原生客户端或真实账号。macOS 还会单独创建和删除临时钥匙串，检查读写与锁定后的拒绝。该项要求恰好一项测试通过，筛选结果为空时也会失败。
+3. 运行平台、账号与适配器库单元测试、Codex 和 Antigravity 的 `portable` 集成测试，以及模拟服务管理测试。两平台都用六个独立连接并发写入用量和配额，核对新账本首次入账、再次打开和重复投递。macOS 还会单独创建和删除临时钥匙串，检查读写与锁定后的拒绝。并发账本和临时钥匙串分别要求恰好一项测试通过，筛选结果为空时也会失败。测试使用合成数据，无须原生客户端或真实账号。
 4. 运行两个打包格式的失败保护测试。再用 `scripts/check-platforms diagnostics --target <目标> --output-dir dist/native --smoke` 单独构建 release 诊断程序。脚本从归档回读程序，在当前系统验证目录选择、只读检查和节点命令限制。未通过不上传诊断包。
 5. 通过 `scripts/check-platforms package` 一次链接工作区默认的 release 二进制目标，逐个核对文件格式和目标架构。先用整套程序和插件运行平台测试，再打包包含默认实例适配器的节点。节点包的解压副本未通过实际运行检查时，不上传该节点包。CI 关闭跨模块链接优化以减少重复链接的构建开销。
 

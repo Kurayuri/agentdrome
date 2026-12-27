@@ -84,6 +84,14 @@ jobs:
         run: >-
           cargo test --locked --offline --target ${{ matrix.target }}
           --lib -p agentdrome-platform -p agentdrome-accounts -p agentdrome-agent-adapter
+      - name: Check concurrent usage and quota writes on new and existing ledgers
+        shell: bash
+        run: |
+          cargo test --locked --offline --color never --target ${{ matrix.target }} \
+            -p agentdrome-telemetry --bin agentdrome-telemetry -- \
+            --exact tests::concurrent_usage_and_quota_writers_open_a_new_or_existing_ledger \
+            | tee ledger-test.log
+          grep -F "test result: ok. 1 passed; 0 failed" ledger-test.log
       - name: Test Codex and Antigravity with isolated client fixtures
         run: >-
           cargo test --locked --offline --target ${{ matrix.target }}

@@ -49,6 +49,7 @@ cargo fetch --locked
 | `tests/framework/network.py` | 一中心双节点的授权、确认与账本隔离，真宿主双向 TLS、离线写入和补传、撤权、合成流响应和账本恢复 |
 | `crates/transport/src/wire/tests.rs` | 共享连接上的突发分块顺序、消费停顿、单流取消、并发控制、断线结果与帧大小限制 |
 | `tests/framework/telemetry.py` | 首次批量入账和增量复查、账本双向替换、目标回读不一致、切换期间读取、旧中心队列、历史去重和定价 |
+| `tests/framework/schedule_isolation.py`、`plugins/telemetry/src/tests/mod.rs` | 阻塞一个用量来源时，同一应用的配额及另一应用的用量仍可独立入账。六个连接同时打开全新或已有的账本，核对首批写入和重复投递。 |
 | `plugins/sync/tests/isolated.py` | 本机批次计量、独立进度、响应等级定价、会话与网关分账 |
 | `examples/alternate-telemetry/test_roundtrip.py` | Rust 与 Python 账本多页双向搬迁和并发写入 |
 | `apps/web/test/browser.mjs` | 在两个独立宿主上用 Chromium 实际操作节点、账号、插件、路由、网关计量以及 360px 和 390px 宽度的字段重排 |
