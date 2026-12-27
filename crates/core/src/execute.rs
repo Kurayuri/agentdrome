@@ -161,9 +161,12 @@ impl Executor<'_> {
         let _activity = self.lifecycle.enter(
             key,
             generation,
-            context.generation,
+            self.registry,
+            self.grants,
             &context.path[..context.path.len() - 1],
         )?;
+        // Publication may have withdrawn a grant while admission waited.
+        context.check(self.registry)?;
         let mut session = verified
             .backend()
             .invoke(Launch {

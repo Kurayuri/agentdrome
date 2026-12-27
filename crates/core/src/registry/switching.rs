@@ -4,7 +4,10 @@
 use super::{Registry, bad};
 use crate::{
     Core, Grants,
-    lifecycle::{Drain, ServiceKey},
+    lifecycle::{
+        Drain, ServiceKey,
+        graph::{Address, Projection},
+    },
 };
 use agentdrome_contracts::{Fault, Invoke, Outcome};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
@@ -18,9 +21,38 @@ enum Candidate {
 
 impl Candidate {
     fn affects(&self, old: &Registry, grants: &Grants, key: &ServiceKey) -> bool {
-        if matches!(self, Self::Program(id) if id == &key.plugin) {
-            return true;
+        match self {
+            Self::Routes(next) => old.selection_changed(next, grants, key),
+            Self::Program(id) => {
+                id == &key.plugin
+                    || old.any_required(grants, key, |_, view| {
+                        view.selected.as_ref().is_some_and(|k| &k.plugin == id)
+                    })
+            }
         }
+    }
+}
+
+impl Registry {
+    /// Compare the same closure both while draining a candidate and when
+    /// admitting a call that pinned its snapshot before a publication.
+    pub(crate) fn selection_changed(
+        &self,
+        next: &Registry,
+        grants: &Grants,
+        key: &ServiceKey,
+    ) -> bool {
+        self.any_required(grants, key, |addr, before| {
+            next.projection(grants, addr) != *before
+        })
+    }
+
+    fn any_required(
+        &self,
+        grants: &Grants,
+        key: &ServiceKey,
+        differs: impl Fn(&Address, &Projection) -> bool,
+    ) -> bool {
         let mut stack = vec![key.address()];
         let mut visited = BTreeSet::new();
         while let Some(addr) = stack.pop() {
@@ -30,18 +62,9 @@ impl Candidate {
             if visited.len() > 4096 {
                 return true;
             }
-            let view = old.projection(grants, &addr);
-            match self {
-                Self::Routes(next) => {
-                    if next.projection(grants, &addr) != view {
-                        return true;
-                    }
-                }
-                Self::Program(id) => {
-                    if view.selected.as_ref().is_some_and(|k| &k.plugin == id) {
-                        return true;
-                    }
-                }
+            let view = self.projection(grants, &addr);
+            if differs(&addr, &view) {
+                return true;
             }
             stack.extend(view.dependencies);
         }

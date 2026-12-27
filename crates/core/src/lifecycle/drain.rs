@@ -2,7 +2,7 @@
 //! outside the mutation and publication locks so an unrelated invocation, a
 //! callback or an urgent withdrawal can still make progress while it drains.
 use super::{Activity, Counts, Lifecycle, ServiceKey};
-use crate::registry::Registry;
+use crate::{Grants, registry::Registry};
 use agentdrome_contracts::{Fault, Outcome};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Notify, time::timeout};
@@ -72,23 +72,23 @@ impl Lifecycle {
         &self,
         key: ServiceKey,
         generation: u64,
-        epoch: u64,
+        pinned: &Registry,
+        grants: &Grants,
         ancestors: &[String],
     ) -> Outcome<Activity<'_>> {
         let mut calls = self.calls.lock().unwrap();
         // The registry can be pinned long before validation finishes. Do not
         // let a stale root slip through after the barrier has been removed.
-        if let Some(current) = calls.superseded(epoch) {
-            // A pre-existing caller pinned to an unaffected route can still
-            // finish its callbacks. A late optional callback cannot start
-            // work on an implementation which has already been replaced.
-            if ancestors.is_empty()
-                || !current
-                    .resolve(&key.address().request(), key.version)
-                    .is_ok_and(|s| s.provider.id() == key.plugin)
-            {
-                return Err(stale());
-            }
+        // An unrelated publication does not invalidate a root. Conversely a
+        // late optional callback may target the same provider after one of
+        // its mandatory dependencies changed. The lease still guards grants.
+        if let Some(current) = calls.superseded(pinned.generation)
+            && (!current
+                .resolve(&key.address().request(), key.version)
+                .is_ok_and(|s| s.provider.id() == key.plugin)
+                || pinned.selection_changed(current, grants, &key))
+        {
+            return Err(stale());
         }
         if calls.draining(&key)
             && !calls.counts.keys().any(|parent| {

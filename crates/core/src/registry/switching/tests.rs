@@ -229,7 +229,6 @@ async fn optional_callback_cannot_borrow_another_calls_drain_or_reenter_a_retire
     let home = &temp.path().join("state");
     let core = open(home).await?;
     let snapshot = core.registry.pin().await;
-    let epoch = snapshot.generation;
     let request = Invoke::new("data.query", json!({})).app("demo");
     let key = ServiceKey::for_request(&core.node.id, &request, "first", 1);
     let generation = core.lifecycle.observe(&snapshot, &core.grants, &key);
@@ -240,7 +239,7 @@ async fn optional_callback_cannot_borrow_another_calls_drain_or_reenter_a_retire
     let unrelated = ["brief.help".to_owned()];
     let attempt = || {
         core.lifecycle
-            .enter(key.clone(), generation, epoch, &unrelated)
+            .enter(key.clone(), generation, &snapshot, &core.grants, &unrelated)
     };
     assert_eq!(attempt().err().unwrap().code, "busy");
     fs::write(home.join("release"), "")?;
@@ -249,7 +248,7 @@ async fn optional_callback_cannot_borrow_another_calls_drain_or_reenter_a_retire
     assert_eq!(attempt().err().unwrap().code, "conflict");
     assert_eq!(
         core.lifecycle
-            .enter(key.clone(), generation, epoch, &[])
+            .enter(key.clone(), generation, &snapshot, &core.grants, &[])
             .err()
             .unwrap()
             .code,
@@ -257,7 +256,10 @@ async fn optional_callback_cannot_borrow_another_calls_drain_or_reenter_a_retire
     );
     let mut other = key.clone();
     other.instance = "other".into();
-    drop(core.lifecycle.enter(other, generation, epoch, &unrelated)?);
+    drop(
+        core.lifecycle
+            .enter(other, generation, &snapshot, &core.grants, &unrelated)?,
+    );
     Ok(())
 }
 
@@ -298,4 +300,5 @@ esac
     Ok(())
 }
 
+mod admission;
 mod events;

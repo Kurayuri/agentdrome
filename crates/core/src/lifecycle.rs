@@ -120,6 +120,7 @@ impl Lifecycle {
 
     pub fn reconcile(&self, old: &Registry, new: &Arc<Registry>, grants: &Grants) {
         let mut graph = self.graph.lock().unwrap();
+        self.owners.reset_disabled(old, new);
         self.calls.lock().unwrap().published(new);
         self.publish(graph.update(new.generation, new.affected(old), |addr| {
             new.projection(grants, addr)
@@ -188,11 +189,17 @@ mod tests {
         let state = |node, version, enabled| {
             lifecycle.state(key(node, version), enabled, Availability::Ready, 2)
         };
-        let old = lifecycle.enter(key("here", 1), 1, 1, &[]).unwrap();
+        let registry = Registry::default();
+        let grants = Grants::default();
+        let old = lifecycle
+            .enter(key("here", 1), 1, &registry, &grants, &[])
+            .unwrap();
         assert_eq!(state("here", 1, false).execution, Execution::Draining);
         assert_eq!(state("other", 1, true).active, 0);
         assert_eq!(state("here", 2, true).active, 0);
-        let new = lifecycle.enter(key("here", 1), 2, 2, &[]).unwrap();
+        let new = lifecycle
+            .enter(key("here", 1), 2, &registry, &grants, &[])
+            .unwrap();
         assert_eq!(state("here", 1, true).active, 2);
         drop(old);
         assert_eq!(state("here", 1, true).active, 1);
