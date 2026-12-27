@@ -297,3 +297,5 @@ esac
     assert_eq!(audit[0].operation, audit[1].operation);
     Ok(())
 }
+
+mod events;

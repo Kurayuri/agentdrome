@@ -1,0 +1,187 @@
+//! Readiness hints for a resident host consumer. A broadcast is only a
+//! wake-up. Never deliver an old provider, a stale generation or event data.
+use super::{
+    ServiceKey,
+    graph::{Address, Change, Graph},
+    resources::Token,
+};
+use crate::{
+    Core, Grants,
+    registry::{Lease, Registry},
+};
+use agentdrome_contracts::{Effect, Fault, Invoke, Outcome};
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::broadcast;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceEvent {
+    Ready,
+    Lost,
+}
+
+struct Watch {
+    graph: Weak<Mutex<Graph>>,
+    address: Address,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(graph) = self.graph.upgrade() {
+            graph.lock().unwrap().unwatch(&self.address);
+        }
+    }
+}
+
+fn closed() -> Fault {
+    Fault::new("forbidden", "Service subscription is no longer active")
+}
+
+/// A handle never keeps the host, the issuing activation or a provider alive.
+/// Exactly one listener owns this dependency name in the consumer scope.
+pub struct ServiceEvents {
+    host: Weak<Core>,
+    token: Token,
+    caller: ServiceKey,
+    target: Address,
+    lease: Lease,
+    changes: broadcast::Receiver<Change>,
+    current: Option<(ServiceKey, u64)>,
+}
+
+impl Drop for ServiceEvents {
+    fn drop(&mut self) {
+        drop(self.token.retire());
+    }
+}
+
+fn visible(
+    registry: &Registry,
+    grants: &Grants,
+    graph: &Graph,
+    caller: &ServiceKey,
+    target: &Address,
+) -> Option<(ServiceKey, u64)> {
+    let plugin = registry.plugin(&caller.plugin).ok()?;
+    let req = target.request();
+    let service = registry.resolve(&req, target.version).ok()?;
+    if service.capability.effect != Effect::Read || !service.authorized(plugin, grants) {
+        return None;
+    }
+    let key = ServiceKey::for_request(&target.node, &req, service.provider.id(), target.version);
+    let generation = graph.generation(&key, registry.generation)?;
+    graph.ready(&key, generation).then_some((key, generation))
+}
+
+impl Core {
+    /// Subscribe on behalf of a trusted resident adapter, never a one-shot
+    /// RPC. A missing dependency can be watched, but is not announced unless
+    /// the service selected on this target is authorized for this caller.
+    pub async fn watch_service(
+        self: &Arc<Self>,
+        request: &Invoke,
+        expected: &str,
+        generation: u64,
+        dependency: &str,
+    ) -> Outcome<ServiceEvents> {
+        let resources = self
+            .service_resources(request, expected, generation)
+            .await?;
+        let registry = self.registry.read().await;
+        let caller = ServiceKey::for_request(&self.node.id, request, expected, 1);
+        let consumer = registry.plugin(expected)?;
+        if !consumer
+            .info
+            .manifest
+            .requires
+            .iter()
+            .any(|id| id == dependency)
+            || registry.host_only(dependency)
+        {
+            return Err(Fault::new("forbidden", "Service notifications unavailable"));
+        }
+        let target = caller.address().dependency(dependency);
+        if registry
+            .resolve(&target.request(), target.version)
+            .is_ok_and(|selected| {
+                selected.capability.effect != Effect::Read
+                    || !selected.authorized(consumer, &self.grants)
+            })
+        {
+            return Err(Fault::new("forbidden", "Service notifications unavailable"));
+        }
+        let life = &self.lifecycle;
+        let (changes, current, watch) = {
+            let mut graph = life.graph.lock().unwrap();
+            if !graph.ready(&caller, generation) {
+                return Err(closed());
+            }
+            life.publish(graph.observe(target.clone(), registry.generation, |addr| {
+                registry.projection(&self.grants, addr)
+            }));
+            if !graph.watch(&target, registry.generation) {
+                return Err(Fault::new("busy", "Service watch limit reached"));
+            }
+            let current = visible(&registry, &self.grants, &graph, &caller, &target);
+            let watch = Watch {
+                graph: Arc::downgrade(&life.graph),
+                address: target.clone(),
+            };
+            (life.changes.subscribe(), current, watch)
+        };
+        let token = resources.subscription(dependency, move || {
+            drop(watch);
+            Ok(())
+        })?;
+        Ok(ServiceEvents {
+            host: Arc::downgrade(self),
+            token,
+            caller,
+            target,
+            lease: registry.lease(expected),
+            changes,
+            current,
+        })
+    }
+}
+
+impl ServiceEvents {
+    pub fn active(&self) -> bool {
+        self.token.active() && self.lease.check().is_ok()
+    }
+
+    /// No initial or duplicate event. A lagged receiver consults the current
+    /// selection once. If the provider changed twice, its activation number
+    /// distinguishes a genuine recovery from a duplicate announcement.
+    pub async fn changed(&mut self) -> Outcome<ServiceEvent> {
+        loop {
+            if !self.active() {
+                return Err(closed());
+            }
+            let result = tokio::select! {
+                biased;
+                _ = self.lease.revoked() => return Err(closed()),
+                signal = self.changes.recv() => signal,
+            };
+            match result {
+                Err(broadcast::error::RecvError::Closed) => return Err(closed()),
+                Ok(change) if change.key.address() != self.target => continue,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            }
+            let host = self.host.upgrade().ok_or_else(closed)?;
+            let registry = host.registry.read().await;
+            let graph = host.lifecycle.graph.lock().unwrap();
+            if !self.active() {
+                return Err(closed());
+            }
+            let next = visible(&registry, &host.grants, &graph, &self.caller, &self.target);
+            if next != self.current {
+                self.current = next;
+                return Ok(if self.current.is_some() {
+                    ServiceEvent::Ready
+                } else {
+                    ServiceEvent::Lost
+                });
+            }
+        }
+    }
+}

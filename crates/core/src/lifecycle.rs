@@ -1,6 +1,7 @@
 //! Execution state belongs to the host, never to the persisted intent or to
 //! a cloned registry. One-shot processes only hold a slot while they run.
 mod drain;
+pub(crate) mod events;
 pub(crate) use drain::Drain;
 pub(crate) mod graph;
 mod owners;

@@ -21,6 +21,7 @@ fn service(addr: &Address, needs: &[&str]) -> Projection {
         )),
         dependencies: needs.iter().map(|id| addr.dependency(id)).collect(),
         revision: None,
+        withdrawal: 0,
         allowed: true,
     }
 }

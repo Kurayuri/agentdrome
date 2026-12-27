@@ -53,6 +53,9 @@ impl ServiceKey {
 pub(crate) struct Projection {
     pub selected: Option<ServiceKey>,
     pub revision: Option<String>,
+    // Losing an optional grant also retires resident effects. Do not
+    // restore them simply because the grant is later added back.
+    pub withdrawal: u64,
     pub dependencies: BTreeSet<Address>,
     pub allowed: bool,
 }
@@ -80,6 +83,9 @@ pub(super) struct Graph {
     // A read-only diagnostic may rotate the observation cache but must
     // never evict a resident subscription, task or worker with it.
     resident: BTreeSet<Address>,
+    // Optional dependencies are not hard edges. Hold a bounded watch on
+    // each subscribed address even while no implementation is available.
+    watches: BTreeMap<Address, usize>,
     vertices: Vertices,
     parents: Links,
     epoch: u64,
@@ -89,6 +95,22 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    pub fn watch(&mut self, address: &Address, epoch: u64) -> bool {
+        if self.epoch != epoch || !self.vertices.contains_key(address) {
+            return false;
+        }
+        *self.watches.entry(address.clone()).or_default() += 1;
+        true
+    }
+
+    pub fn unwatch(&mut self, address: &Address) {
+        let count = self.watches.get_mut(address).expect("live watch");
+        *count -= 1;
+        if *count == 0 {
+            self.watches.remove(address);
+        }
+    }
+
     pub fn retain(&mut self, key: &ServiceKey) {
         self.resident.insert(key.address());
     }
@@ -190,6 +212,7 @@ impl Graph {
         let mut next = Vertices::new();
         let mut queue = self.roots.clone();
         queue.extend(self.resident.iter().cloned());
+        queue.extend(self.watches.keys().cloned());
         let mut edges = 0usize;
         while let Some(addr) = queue.pop_front() {
             if next.contains_key(&addr) {

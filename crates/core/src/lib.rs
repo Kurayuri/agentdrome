@@ -24,6 +24,7 @@ pub use builtin::Handler as BuiltinHandler;
 pub use cordis::{CordisPlugin, CordisScope, CordisService, CordisSupervisor};
 use execute::Executor;
 pub use execute::{Stream, StreamGuard};
+pub use lifecycle::events::{ServiceEvent, ServiceEvents};
 pub use lifecycle::resources::{
     Cleanup as ServiceCleanup, Registration as ServiceResources, Token as ServiceToken,
 };

@@ -22,6 +22,12 @@ impl Registry {
         let mut view = Projection {
             selected: Some(ServiceKey::for_request(&addr.node, &req, id, addr.version)),
             revision: self.installed_digest(id).map(str::to_owned),
+            withdrawal: self
+                .revocations
+                .borrow()
+                .get(id)
+                .copied()
+                .unwrap_or_default(),
             allowed: true,
             ..Projection::default()
         };
