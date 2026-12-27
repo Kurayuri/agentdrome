@@ -6,9 +6,11 @@
 
 ## 插件框架 · 0.2
 
-Rust 宿主与独立进程插件在 Linux 上管理 Codex 与 Antigravity。各节点可离线记账和估价，重连后向原中心补传。
+Rust 宿主与独立进程插件在 Linux、Windows 和 macOS 上采集 Codex 与 Antigravity 用量。各节点可离线记账和估价，重连后向原中心补传。
 一台机器可以独立使用，也可以作为中心查看和操作多台在线节点。控制台使用回环地址，
 设备间通过独立的双向 TLS 连接通信。
+
+Windows x64 和 Apple Silicon 请看[原生包](docs/framework/native-builds.md)与[各平台能力](docs/framework/platforms.md)。可以直接运行本机节点，也可以只连接授权的摘要。Windows 无需 WSL。受管实例、项目配置和会话操作仍需 Linux。以下为 Linux 源码启动示例。
 
 ```bash
 ./scripts/framework build
@@ -35,8 +37,10 @@ Linux 数据目录依次采用 `--home`、`AGENTDROME_HOME`、绝对路径 `$XDG
 | 查询 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 用量 | [可选采集器与支持格式](plugins/usage/README.md)，启用后定时同步和获授权的中心可以发起采集 |
 | 在写入客户端前查看差异和冲突 | [工作区组合](plugins/projects/README.md) · [MCP](plugins/mcp/README.md) · [技能和提示词](plugins/resources/README.md) |
 | 阅读、迁移和续跑 Codex 会话 | [本机阅读器](plugins/reader/README.md) · [离线迁移](plugins/session-migration/README.md)，导出和恢复副本均须按明文保护 |
-| 试算策略、查看节点与中心 | [合成样本离线对照](plugins/routing/SIMULATION.md) · [Windows 与 macOS 小窗、Linux 托盘和通知](docs/framework/desktop.md) |
-| 核对 Windows 或 macOS 安装条件 | [只读目录诊断和构建验收范围](docs/framework/platforms.md) |
+| 自定义控制台 | [设置导航分组、排序、隐藏及插件入口](docs/framework/navigation.md) · [可选匿名拓扑图](examples/topology-view/README.md) |
+| 试算策略、查看节点与中心 | [合成样本离线对照](plugins/routing/SIMULATION.md) · [桌面、托盘和通知](docs/framework/desktop.md) |
+| 管理原生用户服务、离线切换版本 | [Windows 用户任务](docs/framework/windows-service.md) · [macOS 登录服务](docs/framework/macos.md) |
+| 检查短期授权边界 | [本机委托演练](plugins/delegation/README.md)，Codex 和 AGY 仍需逐机登录 |
 | 验证新增原生客户端 | [适配契约和独立示例](docs/framework/native-adapters.md) |
 | 原生诊断和版本管理 | [Linux 诊断](docs/framework/native-diagnostics.md) · [分批升级](docs/framework/node-rollout.md) · [停机加密恢复](docs/framework/node-recovery.md) |
 | 订阅窗口和模型指纹 | [离线检查](plugins/checks/README.md) · [按需授权本机探测](docs/framework/probes.md) |

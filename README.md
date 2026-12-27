@@ -6,7 +6,9 @@ English | [简体中文](README.zh-CN.md)
 
 ## Plugin framework · 0.2
 
-Manage Codex and Antigravity from one Linux machine or a fleet of paired personal devices. Each node has its own ledger, offline prices and retry queue. The Rust host discovers independent plugins for collection, quota queries, pricing and reports. You can replace a collector and check the new results against existing history before switching.
+Track Codex and Antigravity on Linux, Windows and macOS from a single node or a fleet of paired personal devices. Each node has its own ledger, offline prices and retry queue. The Rust host discovers independent plugins for collection, quota queries, pricing and reports. You can replace a collector and check the new results against existing history before switching.
+
+For Windows x64 and Apple Silicon, see [native builds](docs/framework/native-builds.md) and [platform support](docs/framework/platforms.md). Windows nodes and standalone summary windows run without WSL. Managed profiles, project configuration and session tools still require Linux. To build from source on Linux, run the following commands.
 
 ```bash
 ./scripts/framework build
@@ -33,8 +35,10 @@ and confirm the preview. For scheduled collection, open **本机设置**. Local 
 | Review a workspace change | [Project profiles](plugins/projects/README.md), [MCP](plugins/mcp/README.md), [skills and prompts](plugins/resources/README.md) |
 | Read or move Codex conversations | [Local reader](plugins/reader/README.md) and [offline migration](plugins/session-migration/README.md). Protect exports and restored copies as plaintext. |
 | Compare policies using synthetic input | [Offline simulation](plugins/routing/SIMULATION.md) |
-| Check a node or hub | [Windows and macOS summary window, Linux tray and notifications](docs/framework/desktop.md) |
-| Check a prospective Windows or macOS installation | [Read-only platform diagnostics and build coverage](docs/framework/platforms.md) |
+| Organize the console | [Navigation preferences and plugin entries](docs/framework/navigation.md), [optional device diagram](examples/topology-view/README.md) |
+| Check a node or hub | [Desktop, tray and notifications](docs/framework/desktop.md) |
+| Manage per-user services and offline upgrades | [Windows user tasks](docs/framework/windows-service.md), [macOS LaunchAgent](docs/framework/macos.md) |
+| Exercise short-lived consent with synthetic data | [Delegation demo](plugins/delegation/README.md). Sign in to Codex and AGY independently on each device. |
 | Review a new native client | [Native adapters and isolated example](docs/framework/native-adapters.md) |
 | Develop an independent plugin | [Rust and Python examples](examples/minimal/README.md) and [local catalog](docs/framework/plugins.md) |
 

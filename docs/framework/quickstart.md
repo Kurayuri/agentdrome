@@ -1,6 +1,6 @@
 # Agentdrome 0.2 · Linux 快速开始
 
-Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。预构建包面向 Linux x86_64。旧版用户先阅读[升级与恢复](upgrade-0.2.md)，尤其是中心与节点混用不同版本时的投递限制。
+Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与配额放在同一个控制台。可只使用本机 CLI，也可由中心管理多台个人设备。原生客户端仍需自行安装并登录。本文以 Linux x86_64 为例。Windows x64 和 Apple Silicon 用户请从[原生节点包](native-builds.md)和[平台差异](platforms.md)开始。旧版用户先阅读[升级与恢复](upgrade-0.2.md)，尤其是中心与节点混用不同版本时的投递限制。
 
 若只需查看 Claude Code、Gemini CLI、OpenCode、Pi 或 Grok Build 的会话用量，请先核对[各应用采集器和数据去向](../../plugins/usage/README.md)。发行包附带按应用独立启停的程序，也提供五种来源共用的组合版，默认均不安装。启用后定时同步和获授权的配对中心均可触发扫描。这些来源仅提供用量，Grok Build 按每轮每模型计数。
 
@@ -9,7 +9,7 @@ Agentdrome 把 Codex 和 Antigravity 的进程、账号、供应商、用量与�
 使用发行包时，将压缩包及同名 `.sha256` 文件放在自己的私有目录，核对后解压。保留里面的可执行文件和 web 目录。
 
 ```bash
-bundle=agentdrome-0.2.0-x86_64-unknown-linux-gnu
+bundle=agentdrome-0.2.1-x86_64-unknown-linux-gnu
 sha256sum --check "$bundle.tar.gz.sha256" && tar xzf "$bundle.tar.gz"
 cd "$bundle"
 sha256sum --check --quiet SHA256SUMS

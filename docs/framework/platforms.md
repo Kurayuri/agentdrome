@@ -1,6 +1,13 @@
 # 平台诊断与跨目标验收
 
-节点服务目前只在 Linux 启用。Windows 和 macOS 构建可运行本机目录诊断、帮助和版本查询。尚未在这两个系统验收节点启停、登录、配额、日志采集和断线恢复，不能用它们接管现有节点。
+Linux、Windows x64 和 Apple Silicon macOS 可运行完整节点包。另有两个小包。只读诊断包用于核对路径，独立桌面包可连接已授权的共享摘要。Windows 本机运行无需 WSL。
+
+| 需要完成的操作 | 选用的构建与说明 |
+| --- | --- |
+| 独立记账、配对、查看 Web 控制台 | [原生节点包和构建校验](native-builds.md)。使用普通用户解压到独立目录 |
+| 安装用户服务或离线切换版本 | [Windows 当前用户任务](windows-service.md)或 [macOS LaunchAgent](macos.md)。先预览再确认 |
+| 仅查看另一台机器的计量 | [独立桌面包](desktop.md)。仅需带 Tk 的 Python 和单独授权的共享摘要 |
+| 核对默认位置与旧目录冲突 | 完整节点包或[只读诊断包](#构建只读诊断包)均可执行下列命令 |
 
 ## 核对数据目录
 
@@ -10,7 +17,7 @@ agentdrome platform --home "/absolute/path/to/state" --json
 agentdrome platform --inspect-state --json
 ```
 
-该命令仅处理本机，拒绝 `--node`。输出含操作系统、处理器架构、`compiled` 后端清单、`host` 状态和 `state` 目录选择。`compiled` 描述宿主集成的后端，无法证明系统服务管理器已安装、客户端已登录或凭据可用。Linux 的 `private_credential_file` 表示私有密钥文件路径，当前宿主均未提供系统钥匙串后端。
+该命令仅处理本机，拒绝 `--node`。输出含操作系统、处理器架构、`compiled` 后端清单、`host` 状态和 `state` 目录选择。`compiled` 描述宿主集成的后端，无法证明系统服务管理器已安装、客户端已登录或凭据可用。Linux 的 `private_credential_file` 表示私有密钥文件路径，系统凭据由账号插件按平台实现。
 
 `--home` 优先于 `AGENTDROME_HOME`，二者均优先于默认目录。路径只在本机终端显示，可能包含用户名。诊断不创建目录、不打开节点数据库、不获取主机锁、不连接服务、不运行插件。
 
@@ -22,19 +29,24 @@ agentdrome platform --inspect-state --json
 
 Windows 和 macOS 在给出默认目录前，检查旧的 XDG 和 `HOME/.local/state/agentdrome` 位置。Windows 同时检查 `USERPROFILE` 下的旧位置。遇到已有目录、文件、悬空链接或无法确认的旧位置，`state.status` 为 `blocked`，请保留原文件，用 `--home` 明确核对所选目录。Windows 的默认目录及旧目录检查不接受 UNC、设备路径和驱动器相对路径。`candidate` 仅说明计算出了路径，不验证所有权、权限或迁移兼容性。程序不会合并、移动或覆盖旧目录。
 
-Windows 和 macOS 的 `host` 为 `unsupported_platform`。即使显式指定 `--home`，需要节点私有状态的命令也会在初始化或连接前失败。这一限制保护节点身份、私有令牌和持久授权。
+完整节点的 `host` 为 `enabled`。只有通过运行时私有目录检查才会打开已有端点或创建数据库。Windows 逐级检查本机盘、权限、重解析点和硬链接，运行期间保留祖先目录句柄。macOS 检查属主、权限、链接与扩展 ACL。下方的只读元数据检查更保守，返回 `blocked` 时先核对原因。独立诊断包的 `host` 为 `unsupported_platform`，即使给定目录也不会打开节点。
 
-Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离线会话迁移、MCP、资源管理或项目配置，也不推荐两个原生客户端套件。单独运行 Codex 与 AGY 插件时，只发布 `runtime.status` 只读诊断，返回 `unavailable` 和 `unsupported_platform`。另外五个插件在读取清单前即以 `unsupported_platform` 退出，不发布能力或申请权限。其他应用的[单应用采集器和组合版](../../plugins/usage/README.md)同样需要 Linux，在所有平台都不默认启用。
+## 原生客户端和采集范围
 
-原有的 `usage` 和 `usage-rescan` 仅在 Linux 声明 `runtime.transcripts` 依赖，用于发现受管目录。非 Linux 构建保留默认目录的解析代码，节点服务仍然关闭。
+Windows 和 macOS 自带 [Codex](../../plugins/codex/README.md) 和 [Antigravity](../../plugins/antigravity/README.md) 的默认实例适配。在启动宿主的环境中设置 `AGENTDROME_CODEX_BIN` 或 `AGENTDROME_AGY_BIN`，值须为可信的原生程序绝对路径。Windows 要求实际的 `.exe`。可以用 `AGENTDROME_CODEX_HOME` 或 `AGENTDROME_AGY_HOME` 选择已存在的配置目录。环境变更需在下次宿主启动时生效。
 
-## Windows 账号库主密钥
+- 在目标机终端使用相同程序和配置完成官方登录。本机可查询 CLI 状态、阅读登录指引、核实当前登录和确认一次配额查询。远端控制台无法代查这些能力。没有官方客户端时显示不可用，仍可独立记账。
+- 只有本机明确设置相应的 `AGENTDROME_CODEX_QUOTA=1` 或 `AGENTDROME_AGY_QUOTA=1` 并选择了程序，默认适配器才可由同步任务调用。实际定时采集仍需在「本机设置」启用配额计划。查询可能连接官方服务，不发送模型请求。
+- `usage` 与 `usage-rescan` 在三个系统上都可独立读取默认目录。只有 Linux 使用 `runtime.transcripts` 发现受管目录。官方客户端、配置目录或数据导出能力不完整时，以查询的实际状态为准。
+- 共享客户端进程控制、受管账号切换、会话阅读与迁移、MCP、资源、项目配置和[其他应用的日志采集器](../../plugins/usage/README.md)仍限 Linux。原生 CLI 子进程随请求回收，不停止已在运行的共享服务。
 
-仅 Windows 版账号插件实现了本项目账号库的 DPAPI 文件封装。诊断 CLI 不启动该插件，也不打开密钥文件。此实现不改变宿主的 `os_credential_store` 状态。macOS 的系统钥匙串仍待适配。
+## 系统凭据与状态
 
-- Windows 插件首次新建自己的账号库时，使用当前用户的 DPAPI 保护随机生成的 32 字节主密钥。仅写入带格式版本和产品用途的 `vault.key` 封装，不弹出系统认证窗口。不读取原生客户端的登录凭据。
-- 遇到旧裸文件、损坏的封装、共享的主密钥文件或 `AGENTDROME_VAULT_KEY_FILE` 外置模式，Windows 插件拒绝载入，不自动覆盖或迁移。Linux 的文件格式和外置密钥配置保持原样。
-- 使用隔离 Wine 和合成目录验证了生成、跨进程重读、损坏与不匹配的主密钥、迁移拒绝和数据保留。仍需在 Windows 实机独立验证账户与设备隔离、配置文件不可用、文件权限、停机备份与恢复。不要把复制封装文件作为跨用户迁移办法。
+`compiled` 描述宿主本身。账号库由独立插件管理，两个平台的用户服务和升级由随包脚本管理，不能仅凭宿主中的 `os_credential_store`、`user_service` 或 `node_upgrade` 判断外部组件是否存在。诊断命令不会运行这些程序或查询系统凭据。
+
+- Windows 账号插件使用当前用户 DPAPI 保护随机生成的 32 字节主密钥。只写入带格式版本和用途的 `vault.key` 封装。遇到旧裸文件、损坏的封装、共享文件或 `AGENTDROME_VAULT_KEY_FILE` 外置模式时拒绝加载，不自动迁移或覆盖。
+- macOS 账号插件使用与私有目录关联的用户钥匙串项目。更新未签名程序可能再次提示系统授权。先读[钥匙串与切换限制](macos.md)。原生 CI 使用临时测试钥匙串。
+- 以上只保护 Agentdrome 自己的账号库。不要只复制该封装到另一台机器或用户目录，也不要把原生客户端的登录数据当作可迁移授权。Linux 的私有密钥文件和外置配置保持原样。
 
 ## 验证自己启动的子进程
 
@@ -45,7 +57,7 @@ Windows 和 macOS 的默认分发不装配 Codex、AGY、会话阅读器、离�
 
 结果仅反映检查时观察到的连接，不能排除稍后退出、断开或转交。不要在检查期间复用服务端。每次接收新连接均需重新核对，业务授权仍由宿主处理。
 
-可用 `cargo test --locked --offline -p agentdrome-platform peer::` 运行隔离回归。测试只启动临时子进程，还检查错误对端、退出和断连。Linux 上已验证 Unix 流的行为。Windows GNU 构建在隔离 Wine 10 中运行过父子进程和管道测试，尚需在 Windows 上复核。macOS 只完成交叉编译检查。
+运行 `cargo test --locked --offline -p agentdrome-platform peer::` 验证临时子进程、错误对端、退出和断连。Windows 与 macOS 的原生工作流分别在对应系统执行这些用例。
 
 ## 分开记录构建与运行
 
@@ -63,13 +75,7 @@ python3 -B scripts/check-platforms build --target x86_64-pc-windows-gnu
 - `build` 先检查，再链接全部二进制并核对每个 Cargo 产物的 PE32+ 或 Mach-O 文件头及处理器类型。`--libraries` 只构建并核实工作区 Rust 库。`--rust-only` 也只构建所选包的库。
 - `smoke` 需要在对应真实系统上明确传入可信的本机程序，并保留同目录下已编译的插件。它使用临时目录和合成环境，核对目录优先级、旧目录冲突、命令拒绝、原生适配器声明和文件未被改写。会话阅读、迁移、MCP、资源、项目和额外采集器在 Linux 上须能返回清单，在其他平台上须退出且标准输出为空。此步骤不会登录客户端或采集真实数据。
 
-本轮在 Linux 隔离环境中用 Rust 1.97.1 验证了以下范围。Windows GNU 使用 MinGW 和 Rust 随附的 LLD。MSVC 目标使用 Clang 的 MSVC 目标与 Windows 兼容头文件，macOS 目标使用 Zig 的 Darwin 头文件。Zig 0.15.2 的归档按[官方索引](https://ziglang.org/download/index.json)核对摘要。兼容头文件不能替代原厂 SDK 的最终验收。
-
-| 目标 | 已验证 | 仍需验证 |
-| --- | --- | --- |
-| `x86_64-pc-windows-gnu` | 全工作区检查、二进制链接与 PE32+ x64 文件头 | Windows 本机运行及原生依赖 |
-| `x86_64-pc-windows-msvc` | 全工作区检查与 Rust 库编译 | 具备 `kernel32.lib` 等库的 Windows SDK、Visual Studio 链接和本机运行 |
-| `aarch64-apple-darwin` | 全工作区检查与 Rust 库编译 | 包含 `libiconv` 和系统框架的完整 macOS SDK、链接和本机运行 |
+跨目标检查可在 Linux 上发现接口和类型问题。Windows MSVC 与 Apple SDK 的最终链接、解包、启动与断线恢复由[原生工作流](native-builds.md)分别在目标机器执行。以对应提交的运行结果和已上传的归档为准。临时节点、模拟登录客户端和服务管理器测试不代表真实用户账号已经登录，也不代表已在任何用户桌面安装了服务。
 
 ## 构建只读诊断包
 
@@ -155,6 +161,6 @@ python3 -B scripts/check-platforms smoke --bin target/aarch64-apple-darwin/debug
 
 `--inspect-state` 配合 `--home` 或 `AGENTDROME_HOME` 显式选择路径时，从根目录下的第一个名称起逐级检查。祖先目录可由 root 或当前有效用户持有。只要组或其他用户的写入位已设置，检查就停在该处，即使设置了粘滞位也一样。这样能在访问下一级之前报告共享目录，目标尚未创建时也会生效。默认目录选择和旧状态探测仍按原有规则处理。
 
-无论显式选择还是使用默认位置，只要发现末级目录，都要单独核对它的属主和权限位。macOS 不读取扩展 ACL，始终返回 `acl_checked: false`，即使权限位为 0700 也无法确认访问范围。遇到链接会停止，无法读取元数据时返回 `inaccessible`。检查不会枚举子目录或修改权限。
+无论显式选择还是使用默认位置，只要发现末级目录，都要单独核对它的属主和权限位。只读诊断不读取扩展 ACL，始终返回 `acl_checked: false`，即使权限位为 0700 也无法确认访问范围。遇到链接会停止，无法读取元数据时返回 `inaccessible`。检查不会枚举子目录或修改权限。
 
 在 macOS 上运行 `scripts/check-platforms smoke` 时，请将 `TMPDIR` 指向祖先目录也符合上述条件的本机临时目录。合成用例覆盖共享祖先、链接和权限位。仍需在 macOS 实机上复核带扩展 ACL 的目录。
