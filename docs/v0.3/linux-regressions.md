@@ -10,6 +10,7 @@
 
 | 组别 | 运行方法和证据定位 |
 | --- | --- |
+| 独立浏览器 | 从解包的源码目录运行 [browser-regression](../../scripts/v03/browser-regression)，按[工程验收](../framework/verification.md)指定同次构建、已核验的 0.2.1 和新包。逐项记录退出码。旧版基线、四机连续操作和独立故障用例分别计数。 |
 | 主套件 | `./scripts/framework test --offline --require-node --browser` 和 `./scripts/framework package --offline --browser`。前者含 Rust 与 Vitest，后者在解包后重跑集成测试。两者都由[构建脚本](../../scripts/framework)运行顶层 Python 用例、选定的 v03 用例和 [Chromium 旅程](../../apps/web/test/browser.mjs)。按文件名和用例名查日志。 |
 | 界面 | 在已提交的待测版本运行 [`./scripts/v03/acceptance`](../../scripts/v03/acceptance)。它独立构建 Git HEAD，按矩阵行核对报告中的提交、摘要、`result=complete` 和空的 `missing`。分段运行和[旧版浏览器报告](acceptance.md)不能替代本轮记录。 |
 | 独立客户端 | [`./scripts/check-native-example --offline`](../../scripts/check-native-example) 单独构建第三应用并验收 CLI。构建 Web 后另跑 `node apps/web/test/native-example-browser.mjs`，使用示例宿主。按 [SSH Hub 离线演练](native-hub-test.md)验证安装、升级与回退。 |

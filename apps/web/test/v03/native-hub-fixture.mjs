@@ -54,6 +54,7 @@ export function runIsolated(script) {
         HOME: work, TMPDIR: work, LANG: 'C.UTF-8', PATH: process.env.PATH,
         PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), '.cache/ms-playwright'),
         AGENTDROME_TEST_BIN: bin, AGENTDROME_TEST_PLUGINS: stock,
+        AGENTDROME_TEST_PACKAGE_BUILD: process.env.AGENTDROME_TEST_PACKAGE_BUILD || '',
         AGENTDROME_TEST_WEB: resolve(process.env.AGENTDROME_TEST_WEB || join(root, 'apps/web/dist')),
       },
     })

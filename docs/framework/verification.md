@@ -81,6 +81,20 @@ node apps/web/test/v03/acceptance/publish.mjs --release --check
 
 以[操作矩阵](../v0.3/operations.md)逐行核对。使用一个中心、两个未配对节点和一台单机。首次引导后日常操作在同一中心浏览器完成。检查报告中的提交号、宿主与网页摘要、目标、预期与观察，要求 `result=complete` 且 `missing` 为空。只运行 `--only` 子集的记录用于定位问题，不能拼接成完整报告。浏览器使用虚拟通行密钥、临时签名目录和模拟上游。实际客户端登录、生产发布密钥、系统服务安装与公网链路需分开验证。
 
+### 独立浏览器回归
+
+在四机主流程之外，继续用同一份已解包程序运行独立用例。这里的每一项重新准备测试设备，可单独注入故障或验证不同权限，不计入上面的连续会话。需要保留同次编译的 `target/release` 以便核对清单。SSH Hub 测试还需要本机 `bwrap`、OpenSSL 和离线构建依赖，详见[专用测试变体](../v0.3/native-hub-test.md)。
+
+```bash
+(
+  cd "$run/$src"
+  ./scripts/v03/browser-regression --release "$run/$pkg" \
+    --baseline "$AGENTDROME_BASELINE_DIR" --output "$run/browser-regression.json"
+)
+```
+
+脚本核对并复制完整发行目录到临时路径，运行独立的 43 个用例，包括跨版本配对、真实超时、调用方再次验证、双向交接、维护模式、异常恢复和错误版本拒收。查看报告中每项的退出状态，完整通过时 `complete` 为 `true`。只排查一项时可追加 `--only updates-recovery` 等选项并选择新的输出文件。子集通过不能替代完整报告。
+
 ### 运行时与兼容性
 
 `test` 和 `package` 运行 `tests/framework/` 顶层除 `support.py` 外的 Python 脚本、同步隔离与替代账本用例，并选择 `tests/framework/v03/` 下的专项脚本。下表区分自动入口和仍需手动执行的检查。

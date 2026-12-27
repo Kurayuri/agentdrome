@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Independent Linux Chromium cases that supplement the continuous four-device journey."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+TESTS = ROOT / "apps/web/test/v03"
+HISTORY = "agentdrome-0.2.1-x86_64-unknown-linux-gnu"
+SUITES = """
+identity pairing pairing-trust pairing-operations pairing-upgrade
+operations management-navigation catalog-scopes dependencies
+login login-remote instances instances-remote projects-instance
+providers providers-remote caller-verification
+plugins plugins-content plugins-remote
+sessions sessions-access handoff handoff-stores handoff-stale handoff-failure
+automation automation-remote refresh refresh-remote refresh-optional ledger-offline
+pricing pricing-candidates pricing-verification
+services services-recovery updates updates-recovery native-hub
+""".split()
+CASES = {name: (name,) for name in SUITES}
+CASES.update({
+    "sessions-remote": ("sessions", "--remote"),
+    "caller-expiry": ("caller-verification", "--expiry"),
+    "login-timeout": ("login", "--wait-for-timeout"),
+})
+
+
+def options():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", type=Path, required=True, help="extracted and trusted 0.3.0 directory")
+    parser.add_argument("--build", type=Path, default=ROOT / "target/release",
+                        help="matching build directory with the original inventory")
+    parser.add_argument("--baseline", type=Path, default=os.environ.get("AGENTDROME_BASELINE_DIR"),
+                        help="unpacked frozen 0.2.1 directory, also accepted via AGENTDROME_BASELINE_DIR")
+    parser.add_argument("--output", type=Path, required=True, help="new result file, no browser contents")
+    parser.add_argument("--only", action="append", choices=CASES, help="one case for diagnosis, repeatable")
+    args = parser.parse_args()
+    if not __debug__ or sys.platform != "linux" or platform.machine() != "x86_64":
+        parser.error("Use Linux x86_64 with Python assertions enabled")
+    if args.output.exists() or not args.output.parent.is_dir():
+        parser.error("Choose a new output file in an existing directory")
+    if args.only and len(set(args.only)) != len(args.only):
+        parser.error("Repeated test case")
+    if "pairing-upgrade" in (args.only or CASES) and not args.baseline:
+        parser.error("Pairing upgrade requires the pinned 0.2.1 release")
+    return args
+
+
+def run(args, root):
+    # Import after parsing arguments. The original test harness resolves
+    # legacy fixture settings at import time.
+    sys.path.insert(0, str(ROOT / "tests/framework/v03"))
+    from migration_fixture import R01, release, sha
+
+    build = args.build.resolve(strict=True)
+    binary, candidate = release(args.release, root / "install")
+    assert candidate["layout"] == "archive" and (build / "agentdrome-distribution.json").is_file()
+    assert sha(build / "agentdrome") == candidate["host_sha256"], "Wrong build directory"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTDROME_")}
+    env.update(AGENTDROME_TEST_BIN=str(binary), AGENTDROME_TEST_PLUGINS=str(binary.parent),
+               AGENTDROME_TEST_PROGRAMS=str(build), AGENTDROME_TEST_PACKAGE_BUILD=str(build),
+               AGENTDROME_TEST_WEB=str(binary.parent / "web"), CARGO_NET_OFFLINE="true",
+               npm_config_offline="true")
+    report = {"candidate": candidate, "cases": [], "complete": False}
+    selected = args.only or CASES
+    if "pairing-upgrade" in selected:
+        _, report["baseline"] = release(args.baseline, root / HISTORY, R01)
+    for name in selected:
+        script, *flags = CASES[name]
+        if name == "pairing-upgrade":
+            flags.append(root)
+        print(f"[browser-regression] START {name}", flush=True)
+        start = time.monotonic()
+        result = subprocess.run(["node", TESTS / (script + ".mjs"), *flags], cwd=ROOT, env=env)
+        report["cases"].append({"name": name, "exit": result.returncode,
+                                "seconds": round(time.monotonic() - start, 2)})
+        print(f"[browser-regression] {name} exit={result.returncode}", flush=True)
+        if result.returncode < 0:
+            break
+    report["complete"] = (len(report["cases"]) == len(CASES)
+                          and all(item["exit"] == 0 for item in report["cases"]))
+    return report
+
+
+if __name__ == "__main__":
+    settings = options()
+    with tempfile.TemporaryDirectory(prefix="agentdrome-regression-") as folder:
+        report = run(settings, Path(folder))
+    with settings.output.open("x") as output:
+        json.dump(report, output, indent=2, sort_keys=True)
+        output.write("\n")
+    failed = [row["name"] for row in report["cases"] if row["exit"]]
+    if failed:
+        sys.exit("Failed browser checks: " + ", ".join(failed))
+    print("Passed", len(report["cases"]), "of", len(CASES), "independent browser cases")
