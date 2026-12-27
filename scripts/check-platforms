@@ -232,7 +232,12 @@ def diagnostic_archive(path, files):
         return [(entry.name, archive.extractfile(entry).read()) for entry in archive]
 
 
-def diagnostics(target, output_dir):
+def smoke(binary, *tests):
+    subprocess.run([sys.executable, "-B", ROOT / "tests/framework/platforms.py",
+                    "--bin", binary.resolve(strict=True), "-v", *tests], check=True)
+
+
+def diagnostics(target, output_dir, test_archive=False):
     version, binary, roots = diagnostic_build(target)
     windows = "-windows-" in target
     executable = "agentdrome.exe" if windows else "agentdrome"
@@ -252,8 +257,19 @@ def diagnostics(target, output_dir):
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
         staged = Path(temporary) / final.name
-        if diagnostic_archive(staged, files) != list(files.items()):
+        members = diagnostic_archive(staged, files)
+        if members != list(files.items()):
             raise SystemExit(f"{target}: diagnostic bundle failed read-back verification")
+        if test_archive:
+            # Exercise the exact bytes read back from the archive. The native
+            # smoke runner checks the format, OS and CPU before starting it.
+            extracted = Path(temporary) / executable
+            extracted.write_bytes(dict(members)[executable])
+            extracted.chmod(0o700)
+            smoke(extracted,
+                  "Diagnostics.test_local_paths_and_precedence_do_not_initialize_a_node",
+                  "Diagnostics.test_existing_state_inspection_is_read_only",
+                  "Diagnostics.test_legacy_state_requires_a_choice_and_host_access_stays_closed")
         checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
         sidecar = staged.with_name(staged.name + ".sha256")
         sidecar.write_bytes(f"{checksum}  {final.name}\n".encode("ascii"))
@@ -274,19 +290,20 @@ def main():
                              help="check a restricted package set, build libraries only")
         if action == "build":
             cmd.add_argument("--libraries", action="store_true", help="skip executable linking")
-    smoke = actions.add_parser("smoke", help="run on the actual OS, only with a trusted local build")
-    smoke.add_argument("--bin", type=Path, required=True)
+    probe = actions.add_parser("smoke", help="run on the actual OS, only with a trusted local build")
+    probe.add_argument("--bin", type=Path, required=True)
     bundle = actions.add_parser("diagnostics", help="build an unsigned, offline diagnostics CLI bundle")
     bundle.add_argument("--target", choices=TARGETS, required=True)
+    bundle.add_argument("--smoke", action="store_true",
+                        help="exercise the packaged CLI on the target OS before publishing it")
     bundle.add_argument("--output-dir", type=Path, default=ROOT / "dist",
                         help="where to write the archive and its .sha256 file (default: dist)")
     args = parser.parse_args()
     if args.action == "diagnostics":
-        diagnostics(args.target, args.output_dir)
+        diagnostics(args.target, args.output_dir, args.smoke)
         return
     if args.action == "smoke":
-        subprocess.run([sys.executable, "-B", ROOT / "tests/framework/platforms.py",
-                        "--bin", args.bin.resolve(strict=True), "-v"], check=True)
+        smoke(args.bin)
         return
     for target in args.target or DEFAULT:
         if args.action == "graph":
