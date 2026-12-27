@@ -14,7 +14,7 @@ import { available } from './simulation/comparison'
 import { Simulation } from './simulation/Simulation'
 import './analysis.css'
 
-export default function Analysis() {
+export default function Analysis({ initial = 'usage' }: { initial?: string }) {
   const ctx = useDashboard()
   const simulation = available(ctx, 'codex') || available(ctx, 'agy')
   const {
@@ -24,7 +24,7 @@ export default function Analysis() {
   const options = views(actions)
   const prefs = useDisplay(node.id)
   const supportsRules = !!findAction(actions, 'analysis.usage')?.capability.input_schema.properties?.display
-  const [selected, select] = useState('usage')
+  const [selected, select] = useState(initial)
   const [usage, changeUsage] = useState<Scope>(() => ({ ...lastMonth() }))
   const [quota, changeQuota] = useState<Scope>(() => ({ ...lastMonth() }))
   const extension = options.find((v) => v.key === selected)

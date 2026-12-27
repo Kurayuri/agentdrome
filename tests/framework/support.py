@@ -64,6 +64,15 @@ class Host:
             "AGENTDROME_AGY_BIN": str(self.root / "mock-agy"),
             "AGENTDROME_AGY_HOME": str(self.root / ".gemini"),
         }
+        if sys.platform == "win32":
+            system = Path(os.environ["SystemRoot"])
+            for folder in ("Local", "Roaming", "Temp"):
+                (self.root / folder).mkdir(mode=0o700)
+            self.env.update(
+                SystemRoot=str(system), PATH=str(system / "System32"), USERPROFILE=str(self.root),
+                LOCALAPPDATA=str(self.root / "Local"), APPDATA=str(self.root / "Roaming"),
+                TEMP=str(self.root / "Temp"), TMP=str(self.root / "Temp"),
+            )
         self.command = [str(BIN), "--home", str(self.home), "--json"]
         self.process = None
         self.identity = self.json("init", "--role", role, "--name", name)
@@ -71,7 +80,7 @@ class Host:
 
     def run(self, *args, stdin=None, fail=False):
         completed = subprocess.run(
-            [*self.command, *args], input=stdin, capture_output=True, text=True, cwd=self.root,
+            [*self.command, *args], input=stdin, capture_output=True, encoding="utf-8", cwd=self.root,
             env=self.env, timeout=45, check=False)
         if (completed.returncode == 0) == fail:
             raise AssertionError(f"Unexpected exit {completed.returncode} for {args[0]}: "
@@ -103,7 +112,7 @@ class Host:
         previous = endpoint.read_bytes() if endpoint.is_file() else b""
         self.process = subprocess.Popen(
             [*self.command, "serve", "--port", str(web_port), *args], cwd=self.root, env=self.env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
 
         def ready():
             if self.process.poll() is not None:
@@ -113,7 +122,10 @@ class Host:
         until(ready, "loopback listener")
         self.endpoint = json.loads(endpoint.read_bytes())
         self.base = "http://127.0.0.1:" + str(self.endpoint["port"])
-        assert (endpoint.stat().st_mode & 0o077) == 0
+        # The Windows platform tests check native ACLs. POSIX mode bits
+        # cannot express those checks on NTFS.
+        if sys.platform != "win32":
+            assert (endpoint.stat().st_mode & 0o077) == 0
         return self
 
     def stop(self):
@@ -134,7 +146,7 @@ class Host:
     def pair(self, other, address=None):
         public = self.root / ("peer-" + other.id)
         other.json("pair", "export", str(public))
-        assert "private" not in public.read_text()
+        assert "private" not in public.read_text(encoding="utf-8")
         endpoint = ["--endpoint", address] if address else []
         self.json("pair", "add", str(public), *endpoint)
 

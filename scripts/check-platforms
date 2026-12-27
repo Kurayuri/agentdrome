@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Offline target graph, compile, artifact and native checks. Python 3.10+, stdlib only."""
+"""Platform checks and release packaging. Node archives also require Node.js and npm."""
 import argparse
 import gzip
 import hashlib
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import stat
 import struct
@@ -146,8 +147,34 @@ def compile_target(args, target):
     print(f"{target}: {len(seen)} {evidence}", flush=True)
 
 
-def diagnostic_build(target):
-    """Build the ordinary host with its non-Linux startup gate intact."""
+def release_selection(project, host, node):
+    wanted = {"agentdrome": host["id"]}
+    include = {"agentdrome"}
+    if not node:
+        if "diagnostics-only" not in host["features"]:
+            raise SystemExit("The diagnostics-only Cargo feature is required to package diagnostics")
+        return wanted, include, ["-p", "agentdrome", "--bin", "agentdrome", "--features", "diagnostics-only"]
+    for package in project["packages"]:
+        if package["id"] == host["id"]:
+            continue
+        path = Path(package["manifest_path"]).relative_to(ROOT)
+        for tool in package["targets"]:
+            if "bin" not in tool["kind"] or tool.get("required-features"):
+                continue
+            name = tool["name"]
+            if name in wanted:
+                raise SystemExit(f"Duplicate binary name {name}")
+            wanted[name] = package["id"]
+            if path.parts[0] != "plugins" or path.parts[1] in LINUX_ONLY + ("codex", "antigravity"):
+                continue
+            if path.parts[1] == "usage" and name not in ("agentdrome-usage", "agentdrome-usage-rescan"):
+                continue
+            include.add(name)
+    return wanted, include, ["--workspace", "--bins"]
+
+
+def release_build(target, *, node):
+    """Keep native bundles tied to the exact Cargo artifacts from this invocation."""
     require_target(target)
     project = json.loads(cargo("metadata", "--no-deps", "--format-version", "1", capture=True))
     host, = (p for p in project["packages"] if p["name"] == "agentdrome")
@@ -163,22 +190,61 @@ def diagnostic_build(target):
     # environment so this release profile cannot affect graph/check/smoke.
     flags = os.getenv("CARGO_ENCODED_RUSTFLAGS")
     flags = flags.split("\x1f") if flags else os.getenv("RUSTFLAGS", "").split()
-    flags.extend(f"--remap-path-prefix={path}={replacement}"
-                 for path, replacement in roots.items() if path != path.parent)
+    flags.extend(f"--remap-path-prefix={prefix}={replacement}"
+                 for path, replacement in roots.items() if path != path.parent
+                 for prefix in dict.fromkeys((str(path), path.as_posix())))
     if target.endswith("-windows-gnu"):
         flags.append("-Clink-arg=-Wl,--no-insert-timestamp")
     elif target.endswith("-windows-msvc"):
-        flags.append("-Clink-arg=/Brepro")
-    output = cargo("build", "--target", target, "--release", "-p", "agentdrome",
-                   "--bin", "agentdrome", "--message-format=json-render-diagnostics",
+        # Rust source remapping does not cover the CodeView record inserted
+        # by link.exe. Retain only the file name of the matching symbol file.
+        flags.extend(("-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:%_PDB%"))
+    wanted, include, scope = release_selection(project, host, node)
+    output = cargo("build", "--target", target, "--release", *scope,
+                   "--message-format=json-render-diagnostics",
                    env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)), capture=True)
-    binaries = [Path(record["executable"]) for record in map(json.loads, output.splitlines())
-                if record["reason"] == "compiler-artifact" and record["package_id"] == host["id"]
-                and record["target"]["name"] == "agentdrome" and "bin" in record["target"]["kind"]
-                and record.get("executable")]
-    if len(binaries) != 1 or binaries[0].is_symlink() or not binaries[0].is_file():
-        raise SystemExit(f"{target}: expected one regular host executable from Cargo")
-    return host["version"], binaries[0], roots
+    binaries = {}
+    for record in map(json.loads, output.splitlines()):
+        if record["reason"] != "compiler-artifact" or not record.get("executable"):
+            continue
+        name = record["target"]["name"]
+        if wanted.get(name) != record["package_id"] or "bin" not in record["target"]["kind"]:
+            continue
+        path = Path(record["executable"])
+        if path.is_symlink() or not path.is_file() or name in binaries:
+            raise SystemExit(f"{target}: expected one regular executable for {name}")
+        binaries[name] = path
+    if wanted.keys() != binaries.keys():
+        raise SystemExit(f"{target}: missing executables {sorted(wanted.keys() - binaries.keys())}")
+    if node:
+        # One release build covers all default binary targets. The full smoke
+        # suite needs the Linux-only stubs, but the shipped service does not.
+        for path in binaries.values():
+            verify_binary(path, target)
+        print(f"{target}: {len(binaries)} executables checked, shipping {len(include)}", flush=True)
+        smoke(binaries["agentdrome"])
+    return host["version"], {k: v for k, v in binaries.items() if k in include}, roots
+
+
+def diagnostic_build(target):
+    version, binaries, roots = release_build(target, node=False)
+    return version, binaries["agentdrome"], roots
+
+
+def verify_release(body, executable, target, roots):
+    verify_header(io.BytesIO(body), executable, target)
+    for root, replacement in roots.items():
+        if root == root.parent or root.as_posix() == replacement:
+            continue
+        for path in dict.fromkeys((str(root), root.as_posix())):
+            for encoding in ("utf-8", "utf-16-le"):
+                position = body.find(path.encode(encoding))
+                if position < 0:
+                    continue
+                # Report the category, never the local directory or nearby bytes.
+                kind = "CodeView" if body[max(0, position - 24):position].startswith(b"RSDS") else "data"
+                raise SystemExit(f"{target}: {executable} contains an unremapped build path "
+                                 f"({replacement}, {kind}, {encoding})")
 
 
 def diagnostic_guide(target, version, executable):
@@ -232,9 +298,10 @@ def diagnostic_archive(path, files):
         return [(entry.name, archive.extractfile(entry).read()) for entry in archive]
 
 
-def smoke(binary, *tests):
-    subprocess.run([sys.executable, "-B", ROOT / "tests/framework/platforms.py",
-                    "--bin", binary.resolve(strict=True), "-v", *tests], check=True)
+def smoke(binary, *, diagnostics_only=False):
+    script = "tests/ci/test_diagnostic_cli.py" if diagnostics_only else "tests/framework/platforms.py"
+    subprocess.run([sys.executable, "-B", ROOT / script,
+                    "--bin", binary.resolve(strict=True), "-v"], check=True)
 
 
 def diagnostics(target, output_dir, test_archive=False):
@@ -242,13 +309,7 @@ def diagnostics(target, output_dir, test_archive=False):
     windows = "-windows-" in target
     executable = "agentdrome.exe" if windows else "agentdrome"
     body = binary.read_bytes()
-    verify_header(io.BytesIO(body), executable, target)
-    for root, replacement in roots.items():
-        if root == root.parent or root.as_posix() == replacement:
-            continue
-        if any(path.encode(enc) in body for path in {str(root), root.as_posix()}
-               for enc in ("utf-8", "utf-16-le")):
-            raise SystemExit(f"{target}: executable contains an unremapped build path")
+    verify_release(body, executable, target, roots)
     files = {executable: body, "README.zh-CN.md": diagnostic_guide(target, version, executable)}
     files["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
                                   for name, data in files.items()).encode("ascii")
@@ -266,10 +327,7 @@ def diagnostics(target, output_dir, test_archive=False):
             extracted = Path(temporary) / executable
             extracted.write_bytes(dict(members)[executable])
             extracted.chmod(0o700)
-            smoke(extracted,
-                  "Diagnostics.test_local_paths_and_precedence_do_not_initialize_a_node",
-                  "Diagnostics.test_existing_state_inspection_is_read_only",
-                  "Diagnostics.test_legacy_state_requires_a_choice_and_host_access_stays_closed")
+            smoke(extracted, diagnostics_only=True)
         checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
         sidecar = staged.with_name(staged.name + ".sha256")
         sidecar.write_bytes(f"{checksum}  {final.name}\n".encode("ascii"))
@@ -298,7 +356,16 @@ def main():
                         help="exercise the packaged CLI on the target OS before publishing it")
     bundle.add_argument("--output-dir", type=Path, default=ROOT / "dist",
                         help="where to write the archive and its .sha256 file (default: dist)")
+    node = actions.add_parser("package", help="build a native node and exercise its extracted archive")
+    # The Windows service currently accepts x86_64 release directories only.
+    node_targets = tuple(t for t in TARGETS if t != "aarch64-pc-windows-msvc")
+    node.add_argument("--target", choices=node_targets, required=True)
+    node.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
+    if args.action == "package":
+        native = runpy.run_path(str(ROOT / "scripts/native_package.py"))
+        native["package"](args.target, args.output_dir.resolve(), release_build, verify_release)
+        return
     if args.action == "diagnostics":
         diagnostics(args.target, args.output_dir, args.smoke)
         return

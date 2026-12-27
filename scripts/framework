@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Build, verify and assemble the Agentdrome distribution. Python 3.10+, stdlib only."""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "apps/web"
+PY = [sys.executable, "-B"]
+DEPENDENCIES = {
+    "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
+    "plugin-sdk": {"contracts"}, "core": {"contracts"}, "transport": {"contracts"},
+    "agent-adapter": {"plugin-sdk", "metrics", "platform", "native-spec"},
+    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec"},
+}
+PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics", "native-spec"}
+NPM = "npm.cmd" if os.name == "nt" else "npm"
+
+
+def run(*args, cwd=ROOT, **env):
+    print("+", *args, flush=True)
+    subprocess.run(args, cwd=cwd, check=True, env={**os.environ, **env})
+
+
+def capture(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True)
+
+
+def metadata():
+    return json.loads(capture("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
+
+
+def architecture(project):
+    """Fail closed on a new internal edge. Product protocols belong in plugins."""
+    names = {p["name"] for p in project["packages"]}
+    for package in project["packages"]:
+        name = package["name"].removeprefix("agentdrome-")
+        path = Path(package["manifest_path"]).relative_to(ROOT)
+        plugin = path.parts[0] in {"plugins", "examples"}
+        allowed = PLUGIN_DEPS if plugin else DEPENDENCIES[name]
+        direct = {d["name"].removeprefix("agentdrome-") for d in package["dependencies"]
+                  if d["name"] in names}
+        if direct - allowed:
+            raise SystemExit(f"Forbidden workspace dependency in {path}: {sorted(direct - allowed)}")
+        if plugin and ("plugin-sdk" not in direct or not any("bin" in t["kind"] for t in package["targets"])):
+            raise SystemExit(f"{path} must produce an independent SDK executable")
+        if name in {"contracts", "core", "plugin-sdk", "transport"}:
+            for source in (ROOT / path.parent / "src").rglob("*.rs"):
+                if re.search(r'(?i)\b(codex|antigravity|agy)\b|"(account|telemetry|provider|quota)\.',
+                             source.read_text()):
+                    raise SystemExit(f"Product knowledge belongs outside {source}")
+    print("Workspace dependency boundaries OK", flush=True)
+
+
+def web_build():
+    run(NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=WEB)
+    run(NPM, "run", "build", cwd=WEB)
+
+
+def portable():
+    """Check this platform, then resolve non-Linux graphs without a cross linker."""
+    run("cargo", "check", "--locked", "--workspace", "--all-targets")
+    run(*PY, "scripts/check-platforms", "graph")
+
+
+def build_rust(release=False):
+    args = []
+    if release:
+        # Avoid distributing absolute source/cache paths in panic locations.
+        cargo_home = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo")).resolve()
+        remap = [f"--remap-path-prefix={cargo_home}=/cargo",
+                 f"--remap-path-prefix={ROOT}=/agentdrome"]
+        args = ["--release", "--config", "build.rustflags=" + json.dumps(remap, ensure_ascii=False)]
+    run("cargo", "build", "--locked", "--workspace", *args)
+
+
+def build(release=False):
+    build_rust(release)
+    web_build()
+
+
+def integration(binary, web, browser, examples=ROOT / "examples"):
+    if sys.platform != "linux":
+        raise SystemExit("The native integration suite currently targets Linux")
+    for test in sorted((ROOT / "tests/framework").glob("*.py")):
+        if test.name != "support.py":
+            run(*PY, test, "--bin", binary, "-v", AGENTDROME_TEST_EXAMPLES=str(examples))
+    run(*PY, "plugins/sync/tests/isolated.py", "-v", AGENTDROME_PLUGIN_DIR=str(binary.parent))
+    run(*PY, examples / "alternate-telemetry/test_roundtrip.py", "-v",
+        TELEMETRY_BIN=str(binary.with_name("agentdrome-telemetry")))
+    if browser:
+        run(NPM, "run", "test:browser", cwd=WEB, AGENTDROME_TEST_BIN=str(binary),
+            AGENTDROME_TEST_WEB=str(web), AGENTDROME_TEST_EXAMPLES=str(examples))
+
+
+def test(project, browser):
+    run("cargo", "fmt", "--all", "--check")
+    run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
+    run("cargo", "test", "--locked", "--workspace", "--no-fail-fast")
+    build()
+    run(NPM, "test", cwd=WEB)
+    integration(Path(project["target_directory"]) / "debug/agentdrome", WEB / "dist", browser)
+
+
+def digest(file):
+    h = hashlib.sha256()
+    with file.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def bundle_guides(folder):
+    """Keep the package independent of the checkout and exclude development state."""
+    files = [ROOT / "plugins/pricing/data/NOTICE", ROOT / "CONTEXT.md", WEB / "README.md", *(ROOT / "plugins").glob("*/README.md")]
+    files.append(ROOT / "plugins/routing/SIMULATION.md")
+    desktop = ROOT / "apps/desktop"
+    files.append(desktop / "agentdrome-desktop")
+    files.extend(desktop.glob("*.py"))
+    for section in ["docs/framework", "docs/adr"]:
+        files.extend((ROOT / section).glob("*.md"))
+    files.extend(ROOT / "examples" / name for name in [
+        "sample-quota/plugin.py", "sample-usage/plugin.py", "sample-dashboard/plugin.py",
+        "sample-dashboard/README.md", "alternate-telemetry/plugin.py",
+        "alternate-telemetry/README.md", "alternate-telemetry/test_roundtrip.py",
+        "minimal/README.md", "minimal/python.py", "minimal/compatibility.json",
+        "minimal/prepare.py", "minimal/verify.py", "minimal/rust/Cargo.toml", "minimal/rust/src/main.rs",
+    ])
+    for file in files:
+        dest = folder / file.relative_to(ROOT)
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(file, dest)
+    (folder / "README.md").write_text(
+        "# Agentdrome · Linux\n\n"
+        "在本目录执行 `sha256sum --check --quiet SHA256SUMS`。核对通过后，"
+        "执行 `./agentdrome serve`，另开终端在本目录运行 `./agentdrome ui`。"
+        "使用输出的私有链接打开控制台。首次使用建议先看[快速开始](docs/framework/quickstart.md)。\n\n"
+        "- [升级与恢复](docs/framework/upgrade-0.2.md) · [采集器切换与补传](plugins/sync/README.md)\n"
+        "- [账号托管与转发](docs/framework/custody.md) · [控制台](apps/web/README.md)\n"
+        "- [Windows 与 macOS 小窗、Linux 托盘和通知](docs/framework/desktop.md) · [离线路由比较](plugins/routing/SIMULATION.md)\n"
+        "- [原生适配契约](docs/framework/native-adapters.md) · [平台诊断](docs/framework/platforms.md)\n"
+        "- [账号和供应商迁入](plugins/importer/README.md) · [用量与配额](plugins/telemetry/README.md)\n"
+        "- [架构](docs/framework/architecture.md) · [插件契约](docs/framework/plugins.md) · "
+        "[工程验收](docs/framework/verification.md)\n"
+    )
+    for guide in folder.rglob("*.md"):
+        for link in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
+            if link.startswith(("https://", "http://", "#")):
+                continue
+            target = (guide.parent / link.split("#", 1)[0]).resolve()
+            if not target.is_relative_to(folder.resolve()) or not target.is_file():
+                raise SystemExit(f"Missing package link in {guide.relative_to(folder)}: {link}")
+
+
+def archive(source, output):
+    # Reproducible archive metadata, independent of the builder's account.
+    def normalize(header):
+        header.uid = header.gid = header.mtime = 0
+        header.uname = header.gname = ""
+        header.mode = 0o755 if header.isdir() or header.mode & 0o111 else 0o644
+        if not header.isdir() and not header.isfile():
+            raise ValueError("Unexpected archive entry")
+        return header
+
+    with output.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tar:
+            tar.add(source, arcname=source.name, filter=normalize)
+
+
+def version(project):
+    return next(p["version"] for p in project["packages"] if p["name"] == "agentdrome")
+
+
+def finish(tar, output):
+    checksum = digest(tar)
+    final = output / tar.name
+    tar.replace(final)
+    final.with_suffix(".gz.sha256").write_text(f"{checksum}  {final.name}\n")
+    print(f"{final}\n{checksum}")
+
+
+def source(project):
+    """A standalone workspace, including tests but no legacy tools, caches or VCS."""
+    output = ROOT / "dist"
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        folder = Path(temporary) / f"agentdrome-{version(project)}-source"
+        folder.mkdir()
+        bundle_guides(folder)
+        files = [ROOT / f for f in (
+            "Cargo.lock", "Cargo.toml", "scripts/framework", "scripts/check-native-example",
+            "scripts/check-platforms", "plugins/pricing/data/seed.json",
+        )]
+        files.extend((ROOT / "crates/agent-adapter/examples").rglob("*.rs"))
+        for pkg in project["packages"]:
+            manifest = Path(pkg["manifest_path"])
+            files.append(manifest)
+            for section in ("src", "tests"):
+                files.extend(p for p in (manifest.parent / section).rglob("*")
+                             if p.suffix in {".rs", ".sql", ".py", ".json"})
+        files.extend((ROOT / "tests/framework").glob("*.py"))
+        files.extend((ROOT / "tests/framework/stress").glob("*.py"))
+        files.extend(WEB / name for name in (
+            ".gitignore", "package.json", "package-lock.json", "index.html",
+            "tsconfig.json", "vite.config.ts", "public/mark.svg",
+        ))
+        for section in ("src", "test"):
+            files.extend(p for p in (WEB / section).rglob("*")
+                         if p.suffix in {".css", ".tsx", ".ts", ".mjs", ".cjs"})
+        for file in files:
+            if file.resolve() != file or not file.is_file():
+                raise SystemExit(f"Expected source file: {file}")
+            dest = folder / file.relative_to(ROOT)
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copy2(file, dest)
+        for doc, marker in [("README.md", "## Legacy agentctl"), ("README.zh-CN.md", "## 旧版 agentctl")]:
+            (folder / doc).write_text((ROOT / doc).read_text().split(marker, 1)[0].rstrip() + "\n")
+        (folder / ".gitignore").write_text("/target/\n/dist/\n__pycache__/\n*.pyc\n.agentdrome/\n")
+        run(*PY, "scripts/framework", "architecture", cwd=folder)
+        tar = folder.parent / (folder.name + ".tar.gz")
+        archive(folder, tar)
+        finish(tar, output)
+
+
+def bundle_programs(packages, target, folder):
+    for package in packages:
+        path = Path(package["manifest_path"]).relative_to(ROOT)
+        # Keep sample executables outside the directory of bundled plugins.
+        destination = folder / "examples" / path.parts[1] if path.parts[0] == "examples" else folder
+        for tool in package["targets"]:
+            if "bin" in tool["kind"]:
+                destination.mkdir(exist_ok=True, parents=True)
+                shutil.copy2(target / tool["name"], destination)
+
+
+def package(project, browser):
+    if sys.platform != "linux":
+        raise SystemExit("The first binary bundle targets Linux")
+    if not hasattr(tarfile, "data_filter"):
+        raise SystemExit("Packaging needs Python with tarfile.data_filter (e.g. Python 3.12+)")
+    build(True)
+    packages = project["packages"]
+    host = next(line.split()[-1] for line in capture("rustc", "-vV").splitlines() if line.startswith("host:"))
+    name = f"agentdrome-{version(project)}-{host}"
+    target = Path(project["target_directory"]) / "release"
+    output = ROOT / "dist"
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        tmp = Path(temporary)
+        folder = tmp / name
+        folder.mkdir()
+        bundle_programs(packages, target, folder)
+        shutil.copytree(WEB / "dist", folder / "web")
+        bundle_guides(folder)
+        sums = "".join(f"{digest(f)}  {f.relative_to(folder)}\n"
+                       for f in sorted(folder.rglob("*")) if f.is_file())
+        (folder / "SHA256SUMS").write_text(sums)
+        tar = tmp / (name + ".tar.gz")
+        archive(folder, tar)
+        # Verify a separately extracted copy. No plugin, web or native config
+        # may be resolved from the builder's normal home.
+        check = tmp / "extracted"
+        with tarfile.open(tar, "r:gz") as bundle:
+            bundle.extractall(check, filter="data")
+        release = check / name
+        run("sha256sum", "--check", "--quiet", "SHA256SUMS", cwd=release)
+        integration(release / "agentdrome", release / "web", browser, release / "examples")
+        finish(tar, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["build", "test", "package", "source", "architecture", "portable"])
+    parser.add_argument("--offline", action="store_true", help="Use only the local Cargo and npm caches")
+    parser.add_argument("--browser", action="store_true", help="Also run Chromium in test/package")
+    args = parser.parse_args()
+    if args.offline:
+        os.environ.update(CARGO_NET_OFFLINE="true", npm_config_offline="true")
+    project = metadata()
+    architecture(project)
+    if args.action == "build":
+        build()
+    elif args.action == "test":
+        test(project, args.browser)
+    elif args.action == "package":
+        package(project, args.browser)
+    elif args.action == "source":
+        source(project)
+    elif args.action == "portable":
+        portable()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as failure:
+        sys.exit(failure.returncode)

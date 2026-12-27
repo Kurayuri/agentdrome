@@ -88,7 +88,16 @@ fn handle(ctx: &mut Context, call: &Call, scanner: Scanner) -> Result<Value> {
         scanner != Scanner::Rescan || app == "codex",
         "unsupported application"
     );
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let home = || {
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return Some(path);
+        }
+        std::env::var_os("HOME").map(PathBuf::from)
+    };
     let base = match app {
         "codex" => std::env::var_os("AGENTDROME_CODEX_HOME")
             .or_else(|| std::env::var_os("CODEX_HOME"))

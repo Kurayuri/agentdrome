@@ -8,7 +8,9 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-use agentdrome_plugin_sdk::{Call, Capability, Effect, Manifest, Phase, Visibility};
+use agentdrome_plugin_sdk::{
+    Call, Capability, Effect, Manifest, NavigationEntry, Phase, Visibility,
+};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
@@ -18,6 +20,14 @@ fn manifest() -> Manifest {
         "离线路由模拟",
         "比较合成请求的模型选择、额度消耗和估算费用，不参与实际发送",
     )
+    .navigation(NavigationEntry::new(
+        "compare",
+        "离线路由比较",
+        "gateway",
+        "route",
+        30,
+        &["simulation.compare"],
+    ))
     .app("codex")
     .app("agy")
     .instance("default")

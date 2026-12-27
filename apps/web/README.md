@@ -1,5 +1,7 @@
 # Agentdrome 控制台
 
+侧栏的「整理导航」支持自建分组、拖动和隐藏入口。详见[导航偏好与插件入口](../../docs/framework/navigation.md)。
+
 React 19、TypeScript、TanStack Query、Radix Dialog 和 Tailwind CSS 4 构建的中文控制台。前端只访问本机 Agentdrome 的 HTTP 接口。节点间通信和插件执行由宿主负责。
 
 ## 构建与运行

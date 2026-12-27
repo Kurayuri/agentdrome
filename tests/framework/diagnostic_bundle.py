@@ -48,7 +48,8 @@ class DiagnosticBundle(unittest.TestCase):
         (self.root / "plugin.dll").write_bytes(b"not included")
         self.dest = self.root / "output"
         self.calls = []
-        self.host = {"name": "agentdrome", "id": "fixture-id", "version": "0.0.1"}
+        self.host = {"name": "agentdrome", "id": "fixture-id", "version": "0.0.1",
+                     "features": {"diagnostics-only": []}}
         self.artifact = {"reason": "compiler-artifact", "package_id": self.host["id"],
                          "target": {"name": "agentdrome", "kind": ["bin"]},
                          "executable": str(self.binary)}
@@ -113,6 +114,18 @@ class DiagnosticBundle(unittest.TestCase):
                 self.assertIn(f"--remap-path-prefix={self.root / 'cargo home'}=/cargo", flags)
                 if target == WINDOWS:
                     self.assertIn("-Clink-arg=-Wl,--no-insert-timestamp", flags)
+
+    def test_msvc_symbol_reference_omits_build_directories(self):
+        target = "x86_64-pc-windows-msvc"
+        self.binary.write_bytes(pe())
+        self.package(target)
+        flags = self.calls[-1][1]["env"]["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+        self.assertIn("-Clink-arg=/PDBALTPATH:%_PDB%", flags)
+        self.assertIn("-Clink-arg=/Brepro", flags)
+        self.binary.write_bytes(pe() + b"RSDS" + bytes(20) + str(self.root).encode() + b"\\host.pdb\0")
+        with self.assertRaisesRegex(SystemExit, "CodeView") as failure:
+            self.package(target)
+        self.assertNotIn(str(self.root), str(failure.exception))
 
     def test_rejects_wrong_output_or_embedded_build_paths_before_publication(self):
         for data in (pe()[:30], macho(), pe() + str(self.root).encode(),

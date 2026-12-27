@@ -1,0 +1,72 @@
+.shell .rail, .drawer .rail { overflow: hidden; }
+.rail > a, .rail > div, .nav-organize { flex: none; }
+.rail > a .brand { height: 62px; }
+.rail nav[aria-label] {
+  min-height: 0; flex: 1; display: block; padding: 0 2px 16px;
+  overflow: auto; scrollbar-width: thin; scrollbar-color: #42506b transparent;
+}
+.rail .nav-group {
+  margin: 15px 12px 5px; font-size: 11.5px; letter-spacing: .04em; color: #99a9c4;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.rail .nav-section:first-child .nav-group { margin-top: 4px; }
+.rail nav .nav-section a { height: 36px; gap: 11px; padding-inline: 12px; }
+.rail .nav-section { min-width: 0; display: grid; gap: 2px; grid-template-columns: minmax(0,1fr); }
+.rail .nav-section a > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rail .nav-section small { margin-left: auto; font-size: 10px; color: #b5c2ee; border: 1px solid #5a6990; padding: 0 4px; border-radius: 5px; }
+.rail .nav-organize {
+  display: flex; align-items: center; gap: 11px; margin: 6px 0; padding: 9px 14px; font-size: 13px; text-align: left;
+  color: #b0bedd; border-radius: 8px;
+}
+.rail .nav-organize:hover { background: #202d47; }
+.rail .nav-empty { font-size: 13px; padding: 10px 12px; }
+.rail .rail-foot { padding-block: 14px; }
+.modal.nav-editor { width: min(858px, 95vw); }
+.modal.nav-editor .modal-body { gap: 0; padding: 14px 22px 18px; }
+.nav-organizer { display: grid; grid-template-columns: 215px minmax(0,1fr); gap: 24px; }
+.nav-categories { padding-right: 16px; border-right: 1px solid var(--line); }
+.nav-caption, .nav-editor form.nav-rename, .nav-editor .link, .nav-category-list button {
+  display: flex; align-items: center; flex-direction: row; gap: 6px;
+}
+.nav-caption, .nav-editor form.nav-rename { min-height: 39px; margin-bottom: 8px; }
+.nav-caption strong { margin-right: auto; }
+.nav-editor .link { font-size: 13px; }
+.nav-category-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 3px; }
+.nav-category-list button {
+  border-radius: 7px; text-align: left; padding: 9px 8px; color: #4d5a70; font-size: 13px;
+}
+.nav-category-list button small { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.nav-category-list button:hover, .nav-entry:hover { background: #f7f9fc; }
+.nav-category-list button[aria-pressed="true"] { color: #3c47c0; background: #ecefff; font-weight: 600; }
+.nav-category-list button svg, .nav-grip { color: #96a2b8; cursor: grab; }
+.nav-category-list button[data-over], .nav-entry[data-over] { box-shadow: inset 0 2px var(--indigo); background: #eff1ff; }
+.nav-entries[data-over] { box-shadow: inset 0 -2px var(--indigo); }
+.nav-entries { min-height: 230px; border-top: 1px solid var(--line); }
+.nav-entry {
+  display: grid; grid-template-columns: 16px 18px minmax(0,1fr) minmax(85px, 28%) repeat(3, 30px);
+  gap: 8px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line);
+}
+.nav-entry[data-hidden="true"] .nav-entry-name { color: var(--muted); text-decoration: line-through; }
+.nav-entry-name { font-weight: 500; }
+.nav-entry-name small { display: block; font-size: 12px; font-weight: 400; }
+.nav-entry select, .nav-editor .nav-rename input {
+  border: 1px solid #dce1ec; color: #485670; border-radius: 6px; padding: 7px 8px; min-width: 0; font-size: 13px;
+}
+.nav-rename input { flex: 1; }
+.nav-rename .btn { flex-shrink: 0; }
+.nav-no-entry { padding: 22px 0; font-size: 13px; color: var(--muted); }
+.nav-editor footer small { font-size: 12px; }
+@media (max-width: 740px) {
+  .nav-organizer { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .nav-categories { padding: 0; border: 0; }
+  .nav-category-list { display: flex; flex-wrap: wrap; }
+  .nav-category-list button { padding: 5px 9px; border: 1px solid #edf0f6; }
+  .nav-category-list button svg, .nav-entry .nav-grip { display: none; }
+  .nav-editor footer { flex-wrap: wrap; }
+  .nav-editor footer .link { margin-right: auto; }
+  .nav-editor footer small { width: 100%; order: 1; }
+  .nav-entries { min-height: 105px; }
+  .nav-entry { grid-template-columns: 18px minmax(0,1fr) repeat(3,30px); gap: 5px; }
+  .nav-entry select { grid-row: 2; grid-column: 2/-1; }
+  .modal.nav-editor .modal-body, .modal.nav-editor footer { padding: 10px 14px; }
+}

@@ -69,11 +69,11 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(report["version"], 1)
         self.assertEqual(report["platform"], SYSTEM)
         self.assertEqual(report["arch"], ARCH)
-        self.assertEqual(report["host"], "enabled" if SYSTEM == "linux" else "unsupported_platform")
+        self.assertEqual(report["host"], "enabled")
         expected = {key: SYSTEM == "linux" for key in (
-            "private_state", "process_ownership", "native_ipc", "private_credential_file",
+            "process_ownership", "native_ipc", "private_credential_file",
             "user_service", "node_upgrade")}
-        self.assertEqual(report["compiled"], dict(expected, os_credential_store=False))
+        self.assertEqual(report["compiled"], dict(expected, private_state=True, os_credential_store=False))
         return report["state"]
 
     def test_local_paths_and_precedence_do_not_initialize_a_node(self):
@@ -227,7 +227,7 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(list(target.iterdir()), [])
 
     @unittest.skipIf(SYSTEM == "linux", "Linux already owns its state backend")
-    def test_legacy_state_requires_a_choice_and_host_access_stays_closed(self):
+    def test_legacy_state_requires_a_choice_before_opening_a_node(self):
         old = self.root / ".local/state/agentdrome"
         old.mkdir(parents=True)
         marker = old / "host.lock"
@@ -238,8 +238,8 @@ class Diagnostics(unittest.TestCase):
         self.assertIn("--home", state["message"])
         self.assertEqual(self.report("--home", old)["location"]["path"], str(old))
         for command in (("init", "--role", "node"), ("status",), ("ui",), ("plugin", "list")):
-            result = self.invoke("--home", self.root / "new", *command, fail=True)
-            self.assertIn("unsupported_platform", result.stderr)
+            result = self.invoke(*command, fail=True)
+            self.assertIn("--home", result.stderr)
         self.assertEqual(before, set(self.root.rglob("*")))
         self.assertEqual(marker.read_bytes(), b"untouched")
 

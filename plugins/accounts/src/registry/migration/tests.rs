@@ -1,9 +1,9 @@
 use super::*;
 use crate::registry;
+use crate::registry::vault::fixture as tempdir;
 use agentdrome_plugin_sdk::{Context, Role};
 use rusqlite::params;
 use std::{fs, path::Path};
-use tempfile::tempdir;
 
 const OWNER: &str = "43b6ec5e-4809-4664-922f-d064be2932b7";
 const DEVICE: &str = "b7c566ed-9d4f-430b-8a7e-aafd431e8994";
@@ -150,10 +150,10 @@ fn local_private_scope_and_empty_store_require_confirmation() -> Result<()> {
     }
     assert_eq!(fs::read_dir(root)?.count(), 0);
     assert_eq!(apply(root, &empty)?["complete"], true);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     assert_eq!(fs::metadata(root.join("vault.key"))?.len(), 32);
     assert_eq!(snapshot(root)?, empty);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let path = root.join("vault.key");
         assert!(fs::metadata(&path)?.len() > 32);
@@ -483,16 +483,19 @@ fn missing_bad_or_mismatched_vault_and_unreadable_later_key_block_both_sides() -
     assert_eq!(fs::read(&key)?, b"broken");
     fs::write(&key, [7_u8; 32])?;
     invalid();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        // A raw 32-byte fixture only tests format rejection on Windows.
-        // A second valid envelope must load but never authenticate these rows.
+        // A well-formed envelope from a different registry must never
+        // authenticate these rows. macOS also binds the reference to its home.
         registry::vault::Vault::load(fresh.path(), true)?;
         let other = fs::read(fresh.path().join("vault.key"))?;
         let db = a.join("accounts.sqlite3");
         let before = fs::read(&db)?;
         fs::write(&key, &other)?;
+        #[cfg(windows)]
         registry::vault::Vault::load(a, false)?;
+        #[cfg(target_os = "macos")]
+        assert!(registry::vault::Vault::load(a, false).is_err());
         assert!(resolve(a, &first["id"]).is_err());
         assert!(resolve(a, &second["id"]).is_err());
         invalid();

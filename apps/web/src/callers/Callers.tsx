@@ -205,9 +205,9 @@ function Directory({ list, items }: { list: Action; items: Provider[] }) {
   )
 }
 
-export function Callers({ items }: { items: Provider[] }) {
+export function Callers({ items, expanded = false }: { items: Provider[]; expanded?: boolean }) {
   const { local, snapshot, actions } = useDashboard()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(expanded)
   const [app, setApp] = useState('codex')
   if (local.id !== snapshot.node.id || !local.online || !snapshot.node.online) return null
   const available = ['codex', 'agy']

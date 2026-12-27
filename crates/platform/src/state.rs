@@ -4,6 +4,8 @@ mod inspection;
 use anyhow::{Context, Result, bail, ensure};
 use inspection::occupied;
 pub use inspection::{Inspection, inspect};
+#[cfg(windows)]
+pub(crate) use inspection::{local_drive, ordinary_name};
 use serde::Serialize;
 use std::{
     env,
@@ -25,14 +27,22 @@ pub struct Support {
     pub node_upgrade: bool,
 }
 
+const LINUX_HOST: bool = cfg!(all(target_os = "linux", not(feature = "diagnostics-only")));
+const DESKTOP_HOST: bool = cfg!(all(
+    any(windows, target_os = "macos"),
+    not(feature = "diagnostics-only")
+));
+
 pub const SUPPORT: Support = Support {
-    private_state: cfg!(target_os = "linux"),
-    process_ownership: cfg!(target_os = "linux"),
-    native_ipc: cfg!(target_os = "linux"),
-    private_credential_file: cfg!(target_os = "linux"),
+    private_state: LINUX_HOST || DESKTOP_HOST,
+    // Application lifecycle support is separate from the node's own RPCs.
+    // The account plugin decides whether it has a usable OS-backed vault.
+    process_ownership: LINUX_HOST,
+    native_ipc: LINUX_HOST,
+    private_credential_file: LINUX_HOST,
     os_credential_store: false,
-    user_service: cfg!(target_os = "linux"),
-    node_upgrade: cfg!(target_os = "linux"),
+    user_service: LINUX_HOST,
+    node_upgrade: LINUX_HOST,
 };
 
 /// Call before even opening an existing endpoint or creating a state directory.
