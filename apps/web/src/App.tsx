@@ -23,7 +23,8 @@ import {
   type Api,
 } from './api'
 import { Account } from './identity/Account'
-import { Management } from './management/Entry'
+import { Management, ManagementView } from './management/Entry'
+import { destination } from './management/destination'
 import { AdminConnection, IdentitySession, useIdentity } from './identity/Identity'
 import { Login } from './identity/SignIn'
 import { consoleDiscovery } from './native/actions'
@@ -215,7 +216,9 @@ function Shell({ logout, updated }: { logout: () => void; updated: number }) {
 }
 
 function Console({ api, logout }: { api: Api; logout: () => void }) {
+  const { admin } = useIdentity()
   const [target, setTarget] = useState('')
+  const [management, setManagement] = useState<{ node: string; panel: string }>()
   const [request, setRequest] = useState<Request | null>(null)
   const local = useQuery({
     queryKey: ['snapshot'],
@@ -239,6 +242,7 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
     const peer = hosts.find((node) => node.id === host.id)
     if (host.id !== home.id && (home.role !== 'hub' || !peer?.online || peer.role !== 'node')) return
     setRequest(null)
+    setManagement(undefined)
     setTarget(host.id === home.id ? '' : host.id)
   }
   if (
@@ -264,6 +268,7 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
               className="btn"
               onClick={() => {
                 setRequest(null)
+                setManagement(undefined)
                 setTarget('')
               }}
             >
@@ -279,6 +284,15 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
   }
   if (!home || !snapshot) return <Pending />
   const nodes = [home, ...hosts.filter((h) => h.id !== home.id)]
+  const openManagement = admin ? (panel = 'collection') => {
+    setRequest(null)
+    setManagement({ node: snapshot.node.id, panel })
+  } : undefined
+  function launch(next: Request) {
+    const panel = openManagement && destination(next.action)
+    if (panel) return openManagement?.(panel)
+    setRequest(next)
+  }
   return (
     <Workspace.Provider
       value={{
@@ -288,11 +302,13 @@ function Console({ api, logout }: { api: Api; logout: () => void }) {
         snapshot,
         snapshotUpdatedAt: current.dataUpdatedAt,
         ...consoleDiscovery(snapshot, home.id === snapshot.node.id),
-        launch: setRequest,
+        launch, openManagement,
         switchTo,
       }}
     >
       <Shell key={JSON.stringify([home.id, snapshot.node.id])} logout={logout} updated={current.dataUpdatedAt} />
+      {admin && management?.node === snapshot.node.id &&
+        <ManagementView panel={management.panel} close={() => setManagement(undefined)} />}
       {request && (
         <Suspense fallback={<Pending />}>
           <ActionDialog request={request} onClose={() => setRequest(null)} />

@@ -36,6 +36,13 @@ pub struct App {
 pub fn invalid() -> Fault {
     Fault::new("invalid_request", "Invalid request parameters")
 }
+fn management_required() -> Fault {
+    Fault::new(
+        "forbidden",
+        "Open the management console for reviewed changes",
+    )
+}
+
 fn forbidden() -> Fault {
     Fault::new("forbidden", "Operation is unavailable to this principal")
 }
@@ -142,6 +149,21 @@ impl App {
                 return Err(forbidden());
             }
             let snapshot = req.method == "snapshot";
+            // A newly enrolled hub may still have an older, paired peer.
+            // Send a distinct read-only method so a pre-v0.3 peer cannot
+            // interpret a Web request as a generic write or confirmation.
+            #[cfg(target_os = "linux")]
+            let req = if !cli
+                && matches!(req.method.as_str(), "invoke" | "confirm")
+                && crate::management::restrict_legacy(self)?
+            {
+                if req.method == "confirm" {
+                    return Err(management_required());
+                }
+                Request::new("invoke.read.v1", req.params)
+            } else {
+                req
+            };
             let mut result = self.network.call(&target, req, None).await?;
             if snapshot {
                 if result["node"]["id"] != target {
@@ -191,9 +213,10 @@ impl App {
     }
     async fn control(&self, req: Request, from: Origin) -> Outcome<Value> {
         #[cfg(target_os = "linux")]
-        let read_only = from == Origin::Remote
-            && matches!(req.method.as_str(), "invoke" | "confirm")
-            && crate::management::restrict_legacy(self)?;
+        let read_only = req.method == "invoke.read.v1"
+            || matches!(from, Origin::Remote | Origin::Local)
+                && matches!(req.method.as_str(), "invoke" | "confirm")
+                && crate::management::restrict_legacy(self)?;
         #[cfg(not(target_os = "linux"))]
         let read_only = false;
         match req.method.as_str() {
@@ -228,7 +251,7 @@ impl App {
             "audit" => Ok(
                 json!({"entries":self.core.store().audit().map_err(|_|Fault::new("storage_error","Could not read log"))?}),
             ),
-            "invoke" => {
+            "invoke" | "invoke.read.v1" if req.method == "invoke" || read_only => {
                 let invoke: Invoke = serde_json::from_value(req.params).map_err(|_| invalid())?;
                 if from == Origin::Remote
                     && [Some(invoke.app.as_str()), invoke.input["app"].as_str()]
@@ -271,7 +294,7 @@ impl App {
                 }
                 Ok(self.present(result, from))
             }
-            "confirm" if read_only => Err(forbidden()),
+            "confirm" if read_only => Err(management_required()),
             "confirm" => {
                 let c: Confirm = serde_json::from_value(req.params).map_err(|_| invalid())?;
                 // Losing a client or peer must not interrupt an approved write

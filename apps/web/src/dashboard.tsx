@@ -16,6 +16,7 @@ export interface Dashboard {
   conflicts: Action[][]
   alternatives: Action[][]
   launch: (request: Request) => void
+  openManagement?: (panel?: string) => void
   switchTo: (host: Host) => void
 }
 

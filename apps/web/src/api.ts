@@ -106,6 +106,8 @@ const errorLabels: Record<string, string> = {
 
 export function apiClient(token: string, expire: () => void) {
   async function request<T>(path: string, body?: Fields, signal?: AbortSignal): Promise<T> {
+    if (path === 'confirm' && adminProof(token))
+      throw new ApiError('请在管理中心重新预演并确认操作。', 'management_required')
     let response: Response
     // Match the CLI. A confirmation can wait for the write lock, then run
     // preview and apply under separate plugin deadlines.
@@ -161,6 +163,8 @@ export function apiClient(token: string, expire: () => void) {
     options?: { signal?: AbortSignal; localNode?: string },
   ) {
     const { app, instance, capability } = action
+    if (adminProof(token) && capability.effect !== 'read')
+      return Promise.reject(new ApiError('请从管理中心选择目标操作并预演。', 'management_required'))
     if (capability.id.startsWith('session_migration.'))
       return Promise.reject(new ApiError('原生归档仅限本机终端。', 'forbidden'))
     if (capability.id.startsWith('sessions.'))

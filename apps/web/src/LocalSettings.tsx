@@ -278,7 +278,7 @@ function Review({
 
 function LocalControls() {
   const { admin } = useIdentity()
-  const { api, local } = useDashboard()
+  const { api, local, openManagement } = useDashboard()
   const changeLogin = useContext(BrowserLogin)
   const settings = useSettings()
   const sessions = useSessions()
@@ -341,7 +341,8 @@ function LocalControls() {
           <section className="panel" aria-label="采集设置">
             <div className="local-form">
               <Effective settings={settings.data} />
-              <span>{admin ? '在顶部“管理中心”选择“采集计划”可调整或暂停本机采集。' : '请以管理员身份登录后在管理中心调整采集计划。'}</span>
+              {openManagement ? <button className="btn small" onClick={() => openManagement('collection')}>调整采集计划</button>
+                : <span>请以管理员身份登录后在管理中心调整采集计划。</span>}
             </div>
           </section>
         ) : <CollectionForm settings={settings.data} change={change} busy={busy} />
@@ -365,7 +366,8 @@ function LocalControls() {
       {admin ? (
         <details className="panel local-service">
           <summary>Linux 后台服务</summary>
-          <p>在顶部“管理中心”选择“用户服务”，核对独立管理组件和业务状态后，再管理启停、后台运行与自启。</p>
+          <p>先核对独立管理组件和业务状态，再管理启停、后台运行与自启。</p>
+          <button className="btn small" onClick={() => openManagement?.('services')}>管理用户服务</button>
         </details>
       ) : (
         <details className="panel local-service">
@@ -394,11 +396,14 @@ function LocalControls() {
 }
 
 export function LocalSettings() {
-  const { local, snapshot, switchTo } = useDashboard()
+  const { local, snapshot, switchTo, openManagement } = useDashboard()
   if (snapshot.node.id === local.id) return <LocalControls />
   return (
     <Notice>
-      采集设置和浏览器登录只能在对应机器上管理。当前正在查看远程节点 {snapshot.node.name}。
+      {openManagement ? <>
+        当前正在查看 {snapshot.node.name}。浏览器登录保存在本机。
+        <button className="link ml-2" onClick={() => openManagement('collection')}>管理此节点的采集计划</button>
+      </> : <>采集设置和浏览器登录只能在对应机器上管理。当前正在查看远程节点 {snapshot.node.name}。</>}
       <button className="link ml-2" onClick={() => switchTo(local)}>
         返回本机 {local.name}
       </button>

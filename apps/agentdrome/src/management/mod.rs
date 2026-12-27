@@ -153,7 +153,7 @@ impl Management {
 }
 
 /// As soon as an admin is registered or the node has an explicit grant,
-/// a paired hub cannot use v1's generic RPCs to bypass delegated actions.
+/// neither a local browser nor a paired hub may use generic writes.
 /// A revoked grant retains its destination and cannot re-enable writes.
 pub fn restrict_legacy(app: &App) -> Outcome<bool> {
     Ok(app

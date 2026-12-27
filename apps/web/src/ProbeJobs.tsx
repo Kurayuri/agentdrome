@@ -208,8 +208,13 @@ function ProbeStatus() {
 }
 
 export function ProbeJobs() {
-  const { local, snapshot } = useDashboard()
+  const { local, snapshot, openManagement } = useDashboard()
   const [open, setOpen] = useState(false)
+  if (openManagement) return <section className="panel delivery" aria-label="本机模型探测">
+    <button className="delivery-open" onClick={() => openManagement('automation')}>
+      模型探测 <small>查看 {snapshot.node.name} 的检测与通知</small>
+    </button>
+  </section>
   if (snapshot.node.id !== local.id || !local.online) return null
   return (
     <section className="panel delivery" aria-label="本机模型探测">

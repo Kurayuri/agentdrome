@@ -383,3 +383,40 @@ async fn passive_probe_access_is_independent_of_spend_and_native_checks() -> Res
     assert!(pair.leaf.core.store().get::<Value>("probes.v1")?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn registered_hub_cannot_forward_legacy_writes_even_to_an_unenrolled_node() -> Result<()> {
+    let pair = Pair::connect().await?;
+    let leaf = &pair.leaf.core.node.id;
+    let store = pair.hub.core.store();
+    // Simulate an enrollment after issuing a v1 preview. Admission must be
+    // checked at confirmation too, including a browser remembered before it.
+    let operation = || {
+        Rpc::new(
+            "invoke",
+            json!({"node": pair.hub.core.node.id, "capability":"plugin.disable","input":{"id":"analysis"}}),
+        )
+    };
+    let before = pair.hub.dispatch(operation(), false).await?;
+    assert_eq!(before["status"], "preview");
+    let id = before["operation_id"].as_str().unwrap();
+    store.set("console.identity.v1", &json!({"enrolled":true}))?;
+    assert_eq!(
+        error(pair.hub.dispatch(operation(), false).await),
+        "forbidden"
+    );
+    assert_eq!(
+        pair.hub.dispatch(operation(), true).await?["status"],
+        "preview"
+    );
+    for node in [&pair.hub.core.node.id, leaf] {
+        let confirm = Rpc::new("confirm", json!({"node":node,"operation_id":id}));
+        assert_eq!(error(pair.hub.dispatch(confirm, false).await), "forbidden");
+    }
+    let read = Rpc::new(
+        "invoke",
+        json!({"node":leaf,"capability":"plugin.enable","input":{"id":"test"}}),
+    );
+    assert_eq!(error(pair.hub.dispatch(read, false).await), "forbidden");
+    Ok(())
+}
