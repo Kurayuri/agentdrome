@@ -20,12 +20,14 @@ fn defaults(name: &str) -> Option<OsString> {
 
 #[test]
 fn diagnostics_do_not_enable_a_host_without_a_private_state_backend() {
-    let linux = cfg!(target_os = "linux");
-    assert_eq!(require_host().is_ok(), linux);
+    let linux = cfg!(target_os = "linux") && !cfg!(feature = "diagnostics-only");
+    let host = cfg!(any(target_os = "linux", target_os = "macos", windows))
+        && !cfg!(feature = "diagnostics-only");
+    assert_eq!(require_host().is_ok(), host);
     assert_eq!(
         SUPPORT,
         Support {
-            private_state: linux,
+            private_state: host,
             process_ownership: linux,
             native_ipc: linux,
             private_credential_file: linux,

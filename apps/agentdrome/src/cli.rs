@@ -406,6 +406,12 @@ impl Cli {
         }
         agentdrome_platform::state::require_host()?;
         let dir = agentdrome_platform::state::resolve(self.home.as_deref())?.path;
+        // Validate the chosen home before trying a running endpoint, opening
+        // SQLite, discovering plugins or initializing a local identity.
+        #[cfg(windows)]
+        let _private_home = agentdrome_platform::windows_state::prepare(&dir)?;
+        #[cfg(target_os = "macos")]
+        agentdrome_platform::macos::ensure_private_dir(&dir)?;
         #[cfg(target_os = "linux")]
         if !matches!(
             &self.command,

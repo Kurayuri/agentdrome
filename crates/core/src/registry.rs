@@ -339,7 +339,7 @@ impl Registry {
             }
             candidates.push((
                 id.clone(),
-                store.home().join("installed").join(hash),
+                release::installed(store.home(), hash),
                 Some(hash.clone()),
             ));
         }

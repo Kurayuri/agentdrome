@@ -168,7 +168,7 @@ async fn approved_descriptor_is_verified_copied_and_published_without_reopening_
     assert_eq!(installed["installed"], true);
     assert!(home.join("ran").exists() && !home.join("bad").exists());
     assert_eq!(
-        fs::read_to_string(home.join("installed").join(&entry.sha256)).unwrap(),
+        fs::read_to_string(crate::registry::release::installed(&home, &entry.sha256)).unwrap(),
         bytes
     );
     let repeat = host.catalog_plan(&entry).await;

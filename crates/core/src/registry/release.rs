@@ -10,7 +10,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::{Builder, TempPath};
+
+pub(super) fn installed(home: &Path, hash: &str) -> PathBuf {
+    home.join("installed")
+        .join(format!("{hash}{}", std::env::consts::EXE_SUFFIX))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Version {
@@ -49,7 +54,10 @@ impl Candidate {
     ) -> Outcome<Self> {
         let dir = store.home().join("installed");
         private_dir(&dir).map_err(internal_error)?;
-        let mut file = NamedTempFile::new_in(&dir).map_err(internal_error)?;
+        let mut file = Builder::new()
+            .suffix(std::env::consts::EXE_SUFFIX)
+            .tempfile_in(&dir)
+            .map_err(internal_error)?;
         std::io::copy(&mut source, &mut file).map_err(internal_error)?;
         #[cfg(unix)]
         {
@@ -79,7 +87,7 @@ impl Candidate {
     }
 
     pub(super) fn publish(self, store: &Store) -> Outcome<PathBuf> {
-        let file = store.home().join("installed").join(&self.hash);
+        let file = installed(store.home(), &self.hash);
         self.staged.persist(&file).map_err(internal_error)?;
         Ok(file)
     }
@@ -203,7 +211,7 @@ impl Registry {
             None
         };
         let source = if let Some(previous) = previous {
-            store.home().join("installed").join(&previous.hash)
+            installed(store.home(), &previous.hash)
         } else {
             if input["trust"] != true {
                 return Err(bad("Only trusted programs can be inspected"));
