@@ -47,6 +47,13 @@ jobs:
           umask 077
           temp="$(mktemp -d "$HOME/agentdrome.XXXXXXXX")"
           echo "TMPDIR=$temp" >> "$GITHUB_ENV"
+      - name: Use the current Windows profile for isolated test files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:LOCALAPPDATA ("ad-" + [IO.Path]::GetRandomFileName())
+          New-Item -ItemType Directory -Path $temp -ErrorAction Stop | Out-Null
+          "TEMP=$temp", "TMP=$temp", "TMPDIR=$temp" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Exercise standalone desktop summaries without a node or WSL
         run: python -I -B tests/framework/desktop_remote.py -v
       - name: Package the standalone desktop client
