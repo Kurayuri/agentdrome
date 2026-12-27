@@ -151,10 +151,9 @@ def release_selection(project, host, node):
     wanted = {"agentdrome": host["id"]}
     include = {"agentdrome"}
     if not node:
-        scope = ["-p", "agentdrome", "--bin", "agentdrome"]
-        if "diagnostics-only" in host["features"]:
-            scope.extend(["--features", "diagnostics-only"])
-        return wanted, include, scope
+        if "diagnostics-only" not in host["features"]:
+            raise SystemExit("The diagnostics-only Cargo feature is required to package diagnostics")
+        return wanted, include, ["-p", "agentdrome", "--bin", "agentdrome", "--features", "diagnostics-only"]
     for package in project["packages"]:
         if package["id"] == host["id"]:
             continue
@@ -349,7 +348,9 @@ def main():
     bundle.add_argument("--output-dir", type=Path, default=ROOT / "dist",
                         help="where to write the archive and its .sha256 file (default: dist)")
     node = actions.add_parser("package", help="build a native node and exercise its extracted archive")
-    node.add_argument("--target", choices=TARGETS, required=True)
+    # The Windows service currently accepts x86_64 release directories only.
+    node_targets = tuple(t for t in TARGETS if t != "aarch64-pc-windows-msvc")
+    node.add_argument("--target", choices=node_targets, required=True)
     node.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     if args.action == "package":

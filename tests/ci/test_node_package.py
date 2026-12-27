@@ -35,7 +35,10 @@ class NodeArchive(unittest.TestCase):
         self.desktop.mkdir()
         (self.desktop / "agentdrome-desktop").write_bytes(b"example")
         (self.desktop / "desktop_api.py").write_bytes(b"example module")
-        (self.desktop / "package_desktop.py").write_bytes(b"not shipped")
+        (self.desktop / "package_desktop.py").write_bytes(b"FILES = ('desktop_api.py',)")
+        (self.desktop / "desktop_share.py").write_bytes(b"example share module")
+        (self.desktop / "desktop_local.py").write_bytes(b"not shipped")
+        (self.root / "windows/local.ps1").write_bytes(b"not shipped")
         self.output = self.root / "dist"
         self.output.mkdir()
 
@@ -58,10 +61,13 @@ class NodeArchive(unittest.TestCase):
                 manifest = folder / "SHA256SUMS"
                 files = [row[66:] for row in manifest.read_text().splitlines()]
                 self.assertEqual(files, sorted(files))
-                self.assertEqual(len(files), 11 if windows else 9)
+                self.assertEqual(len(files), 12 if windows else 10)
                 self.assertIn("apps/desktop/agentdrome-desktop", files)
                 self.assertIn("apps/desktop/desktop_api.py", files)
+                self.assertIn("apps/desktop/desktop_share.py", files)
                 self.assertNotIn("apps/desktop/package_desktop.py", files)
+                self.assertNotIn("apps/desktop/desktop_local.py", files)
+                self.assertNotIn("scripts/windows/local.ps1", files)
 
                 def verify(binary):
                     self.assertFalse(archive.exists())
@@ -89,7 +95,7 @@ class NodeArchive(unittest.TestCase):
             self.build(self.folder("extras"), False)
         self.helper.unlink()
         stray.unlink()
-        with self.assertRaisesRegex(SystemExit, "Missing Windows"):
+        with self.assertRaisesRegex(SystemExit, r"tasks\.ps1"):
             self.build(self.folder("missing"), True)
 
     def test_mutations_in_the_extracted_tree_prevent_publication(self):
