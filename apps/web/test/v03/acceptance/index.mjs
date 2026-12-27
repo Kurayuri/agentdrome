@@ -20,7 +20,7 @@ assert(!args.length || args.length === 1 && requested?.every(name => name === 't
   'Use --only=development,plugins or omit the flag for the complete W16 journey')
 const selected = new Set(requested)
 if (['handoff', 'filters', 'sessions'].some(name => selected.has(name))) selected.add('development')
-if (selected.has('analysis')) selected.add('refresh')
+if (selected.has('analysis') || selected.has('packages')) selected.add('refresh')
 const selection = requested && ['trust', ...order].filter(name => selected.has(name))
 const log = report(selection)
 let recentNetwork

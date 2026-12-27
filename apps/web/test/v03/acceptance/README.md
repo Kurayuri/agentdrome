@@ -4,7 +4,7 @@
 
 ## 准备与运行
 
-在 Linux x86_64 的仓库根目录运行。需要已缓存的工作区依赖、Node.js 24、Playwright Chromium、Python 3（`/usr/bin/python3`）、GNU `strip`，以及允许执行文件、启动本机子进程和回环监听的临时目录。Web 依赖按 `apps/web/package-lock.json` 安装。普通用户即可运行。
+在 Linux x86_64 的仓库根目录运行。需要已缓存的工作区及 Rust 示例依赖、Node.js 24、Playwright Chromium、Python 3（`/usr/bin/python3`）、GNU `strip`，以及允许执行文件、启动本机子进程和回环监听的临时目录。Web 依赖按 `apps/web/package-lock.json` 安装。普通用户即可运行。
 
 完整验收推荐运行 `./scripts/v03/acceptance`。它以启动时的 Git HEAD 创建独立临时源码目录，按锁文件离线构建，不包含工作区的未提交修改。为控制临时发行包大小，开发构建不附调试符号。两个版本、程序、插件、页面和脚本全部来自这个目录。报告通过校验后写入 `target/v03-w16/acceptance.json`。失败单列为 `failed-acceptance.json`，保留之前的成功结果。命令会清理自己的临时目录，保留用户的构建和依赖。只调试选定步骤可使用 `./scripts/v03/acceptance --only refresh,ledger,analysis`。
 
@@ -36,11 +36,12 @@ node apps/web/test/v03/acceptance/publish.mjs --check
 ```sh
 node apps/web/test/v03/acceptance/index.mjs --only=trust
 node apps/web/test/v03/acceptance/index.mjs --only=development,plugins,filters,sessions,handoff
+node apps/web/test/v03/acceptance/index.mjs --only=packages
 node apps/web/test/v03/acceptance/index.mjs --only=operations,refresh,ledger,pricing,analysis
 node apps/web/test/v03/acceptance/index.mjs --only=updates,services,disconnect
 ```
 
-分段按下表顺序执行。`filters`、`sessions`、`handoff` 会带上 `development`，`analysis` 会带上 `refresh`。分段跳过三分钟过期等待，结果始终为 `partial` 或 `failed`。
+分段按下表顺序执行。`filters`、`sessions`、`handoff` 会带上 `development`，`packages`、`analysis` 会带上 `refresh`。分段跳过三分钟过期等待，结果始终为 `partial` 或 `failed`。
 
 | 步骤 | 主要检查 |
 | --- | --- |
@@ -48,11 +49,16 @@ node apps/web/test/v03/acceptance/index.mjs --only=updates,services,disconnect
 | `development`、`plugins`、`filters` | A05、A06、B01、B02、B06–B12、C01–C09。普通与按次启动、审批、插件执行、阶段授权和丢回执 |
 | `sessions`、`handoff`、`accounts` | D01–D03、C10、B03–B05、B13。限时读取、备份与续跑、六组交接与回切、账号和项目 |
 | `operations`、`refresh` | A04、A07、C04、E01–E05。确认、取消、离线重连、定时退避和指定目标查询 |
+| `packages` | A06、C03–C05、C08。上传纯 Rust、纯 Cordis 和混合目录包，启停、查询、卸载，混合包另验节点隔离、绑定、更新、授权、撤权和回退 |
 | `ledger`、`pricing`、`analysis` | D04–D08。备份、冲突、去重、重试、重计价和看板核对 |
 | `automation` | E06–E08。已有报告、合成探测预算和桌面通知 |
 | `updates`、`services`、`disconnect` | F01–F07、A09。签名切版、恢复、独立管理、服务迁移和解除配对 |
 
 ## 证据与边界
+
+[目录包检查](packages.mjs)在部署阶段从同一版本的示例离线构建三个目录包，另为甲暂存扩权升级样本。甲使用运行验收脚本的 Node.js。管理员在中心上传各包，核实默认停用后再启用。纯 Rust 试算额度，纯 Cordis 和混合包读取前一步页面采集的非空账本。
+
+查询前在「检查插件」核对脚本就绪，刷新目录，检查页面查询使用的目标、组件与代际。混合包初装、更新和回退应各用不同代际。测试另从甲的账本核算请求数，并在每次卸载后核对原有绑定、授权、登记和账本。中心、乙、单机的登记应保持不变。运行时缺失、激活崩溃及隔离页面的专项检查由发行套件另行记录。
 
 每步将当前结果写到 `target/v03-w16/acceptance.json`。分段使用步骤名拼成的独立文件名。每行包含矩阵原始行号和一个或多个检查点，列明目标、预期、实测、脚本文件及行列。检查运行结果时同时核对 `result`、`missing`、修订、主程序和 Web 入口摘要。完整运行时请避免同时启动第二个全量任务。
 

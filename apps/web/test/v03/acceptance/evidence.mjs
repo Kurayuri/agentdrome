@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 export const root = resolve(import.meta.dirname, '../../../../..')
 export const order = [
   'navigation', 'development', 'plugins', 'filters', 'sessions', 'handoff', 'accounts',
-  'operations', 'refresh', 'ledger', 'pricing', 'analysis', 'automation', 'updates', 'services', 'disconnect',
+  'operations', 'refresh', 'packages', 'ledger', 'pricing', 'analysis', 'automation', 'updates', 'services', 'disconnect',
 ]
 export const command = 'node apps/web/test/v03/acceptance/index.mjs'
 const matrix = 'docs/v0.3/operations.md'
@@ -33,8 +33,14 @@ export function sources() {
     file.endsWith('-fixture.mjs') && file !== 'native-hub-fixture.mjs')
   const python = ['checks', 'local_alignment', 'native', 'probe_identity', 'probes', 'provider_tools',
     'quota_targets', 'session_migration', 'support', 'v03/probe_fixture']
+  const examples = ['usage-brief/build.py', 'usage-brief/ui/brief.html',
+    ...['rust-quota', 'usage-brief'].flatMap(id =>
+      ['Cargo.toml', 'Cargo.lock', 'src/main.rs', 'manifest.json'].map(file => id + '/' + file)),
+    ...['cordis-minimal', 'usage-brief/script'].flatMap(id =>
+      ['manifest.json', 'plugin/manifest.json', 'plugin/plugin.mjs', 'plugin/SHA256SUMS'].map(file => id + '/' + file))]
   return [
     ...files, ...fixtures.map(file => '../' + file), '../updates-build.mjs', '../updates-wave.mjs',
+    '../packages-media.mjs', '../packages-ui.mjs', ...examples.map(file => '../../../../../examples/' + file),
     '../../navigation-browser.mjs', '../../../../../examples/alternate-telemetry/plugin.py',
     '../../../../../examples/topology-view/plugin.py', '../../../../../scripts/v03/acceptance',
     ...python.map(name => '../../../../../tests/framework/' + name + '.py'),

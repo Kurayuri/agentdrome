@@ -44,8 +44,8 @@ export function example(id, root = sample(id)) {
   return { root, manifest, sha256: inventory.digest('hex'), size: envelope.length, transport: sha(envelope) }
 }
 
-export function staged(host, name, id) {
-  const source = example(id)
+export function staged(host, name, id, media) {
+  const source = example(id, media)
   const parent = join(host.state, 'staged-packages')
   mkdirSync(parent, { recursive: true, mode: 0o700 })
   const root = join(parent, name)
@@ -84,8 +84,8 @@ export function invalid(host) {
   return ids
 }
 
-export function variant(host, name) {
-  const item = staged(host, name, 'usage-brief')
+export function variant(host, name, media) {
+  const item = staged(host, name, 'usage-brief', media)
   const { root, manifest } = item
   const ts = manifest.components.find(c => c.runtime === 'cordis')
   const path = join(root, ts.entry)
