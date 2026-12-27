@@ -39,8 +39,12 @@ async fn host(temp: &TempDir, name: &str, role: Role) -> Result<Arc<App>> {
     let app = App::open(&home, Some(role), Some(name)).await?;
     let store = app.core.store();
     let (controls, _) = Controls::open(store)?;
-    app.management
-        .attach(&app, controls, Arc::new(Identity::open(store, 3210)?))?;
+    app.management.attach(
+        &app,
+        controls,
+        Arc::new(Identity::open(store, 3210)?),
+        Arc::new(crate::proxy::Proxy::new(3210)),
+    )?;
     Ok(app)
 }
 

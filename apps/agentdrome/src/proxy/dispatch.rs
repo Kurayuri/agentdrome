@@ -80,6 +80,12 @@ impl Attempt<'_> {
                 StatusCode::FORBIDDEN
             });
         }
+        // A revoked Web grant may have been waiting on a policy or budget
+        // check. Close that attempt before handing any body to the adapter.
+        if !request.scope.authorized(self.host).await {
+            self.finish("denied", scoped.is_some(), None).await;
+            return Err(StatusCode::FORBIDDEN);
+        }
         let mut input = request.input.clone();
         input["generation"] = json!(request.scope.generation);
         input["provider_id"] = route["provider_id"].clone();

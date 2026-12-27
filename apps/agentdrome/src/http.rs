@@ -323,11 +323,16 @@ pub async fn serve(
         web: token(),
     };
     let (controls, schedule) = Controls::open(app.core.store())?;
+    let proxy_service = Arc::new(Proxy::new(port));
     #[cfg(target_os = "linux")]
     let identity_service = Arc::new(crate::identity::Identity::open(app.core.store(), port)?);
     #[cfg(target_os = "linux")]
-    app.management
-        .attach(&app, controls.clone(), identity_service.clone())?;
+    app.management.attach(
+        &app,
+        controls.clone(),
+        identity_service.clone(),
+        proxy_service.clone(),
+    )?;
     let gate = Gate {
         endpoint: endpoint.clone(),
         controls,
@@ -377,7 +382,7 @@ pub async fn serve(
             "/proxy/:app/*path",
             get(proxy::forward).post(proxy::forward),
         )
-        .layer(Extension(Arc::new(Proxy::new(port))))
+        .layer(Extension(proxy_service))
         .layer(Extension(Arc::new(Library::default())))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .with_state(app.clone());

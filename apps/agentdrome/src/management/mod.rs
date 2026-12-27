@@ -9,6 +9,7 @@ mod journal;
 mod login;
 mod pairing;
 mod plugins;
+mod providers;
 
 use crate::{
     host::{App, invalid},
@@ -36,6 +37,7 @@ fn modules() -> &'static [&'static dyn Module] {
         &pairing::Pairing,
         &login::Login,
         &instances::Instances,
+        &providers::Providers,
         &plugins::Plugins,
     ]
 }
@@ -61,6 +63,7 @@ struct Console {
     app: Weak<App>,
     controls: Arc<Controls>,
     identity: Arc<Identity>,
+    proxy: Arc<crate::proxy::Proxy>,
 }
 
 pub struct Management {
@@ -95,12 +98,14 @@ impl Management {
         app: &Arc<App>,
         controls: Arc<Controls>,
         identity: Arc<Identity>,
+        proxy: Arc<crate::proxy::Proxy>,
     ) -> anyhow::Result<()> {
         self.console
             .set(Console {
                 app: Arc::downgrade(app),
                 controls,
                 identity,
+                proxy,
             })
             .map_err(|_| anyhow::anyhow!("console is already running"))?;
         let weak = Arc::downgrade(app);

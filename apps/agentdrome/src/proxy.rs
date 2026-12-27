@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -29,25 +29,102 @@ use uuid::Uuid;
 const TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const MAX_SESSIONS: usize = 64;
 
+type Permission = dyn Fn() -> bool + Send + Sync;
+
 #[derive(Clone)]
 struct Scope {
     generation: String,
     session_hash: String,
     caller: Option<budget::Caller>,
+    // Only the registered lease owns the strong reference. A request that
+    // was waiting for a budget or policy cannot outlive its authorization.
+    approval: Option<(u64, Weak<Permission>)>,
+}
+
+impl Scope {
+    async fn authorized(&self, host: &App) -> bool {
+        let Some((generation, permit)) = &self.approval else {
+            return true;
+        };
+        host.core.generation().await == *generation && permit.upgrade().is_some_and(|check| check())
+    }
 }
 
 struct Lease {
     app: String,
     identifier: String,
-    scope: Scope,
+    generation: String,
+    session_hash: String,
+    caller: Option<budget::Caller>,
+    approval: Option<(u64, Arc<Permission>)>,
     protocol: String,
     started: Instant,
+}
+
+impl Lease {
+    fn scope(&self) -> Scope {
+        Scope {
+            generation: self.generation.clone(),
+            session_hash: self.session_hash.clone(),
+            caller: self.caller.clone(),
+            approval: self
+                .approval
+                .as_ref()
+                .map(|(revision, check)| (*revision, Arc::downgrade(check))),
+        }
+    }
 }
 
 pub struct Proxy {
     boot: Uuid,
     port: u16,
     leases: Mutex<Vec<Lease>>,
+}
+
+/// Non-serializable, held by one supervised child. It cannot revoke a lease
+/// of a different process, including one using the same routing generation.
+#[cfg(target_os = "linux")]
+pub(crate) struct ManagedLease {
+    proxy: Arc<Proxy>,
+    key: zeroize::Zeroizing<String>,
+    permission: Weak<Permission>,
+}
+
+#[cfg(target_os = "linux")]
+impl ManagedLease {
+    pub(crate) fn active(&self) -> bool {
+        self.permission.upgrade().is_some_and(|check| check())
+            && self.proxy.leases.lock().is_ok_and(|leases| {
+                leases.iter().any(|entry| {
+                    entry.identifier == self.key.as_str() && entry.started.elapsed() < TTL
+                })
+            })
+    }
+
+    pub(crate) fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/proxy/codex/v1", self.proxy.port)
+    }
+
+    pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
+        let url = self.url();
+        command
+            .env("AGENTDROME_PROXY_KEY", self.key.as_str())
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .args(["-c", "model_provider=\"agentdrome_proxy\""])
+            .arg("-c").arg(format!(
+                "model_providers.agentdrome_proxy={{name=\"Agentdrome\",wire_api=\"responses\",base_url=\"{url}\",env_key=\"AGENTDROME_PROXY_KEY\",request_max_retries=0,stream_max_retries=0}}"
+            ));
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ManagedLease {
+    fn drop(&mut self) {
+        if let Ok(mut leases) = self.proxy.leases.lock() {
+            leases.retain(|entry| entry.identifier != self.key.as_str());
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -96,18 +173,74 @@ impl Proxy {
         }
     }
 
+    /// Cancel only Web leases for this exact authorization. CLI leases are
+    /// still validated through the original proxy.resolve generation check.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn revoke_managed(&self, generation: &str) {
+        if let Ok(mut leases) = self.leases.lock() {
+            leases.retain(|lease| lease.approval.is_none() || lease.generation != generation);
+        }
+    }
+
     /// Only /internal with the CLI principal reaches this method. Never put
     /// grants in CLI arguments, URL query parameters or serialized previews.
     pub async fn lease(&self, host: &App, params: Value) -> Outcome<Value> {
-        let Launch {
+        let launch = serde_json::from_value(params).map_err(|_| invalid())?;
+        self.issue(host, launch, None).await
+    }
+
+    /// The Web path cannot supply a binary, arguments, a URL or an upstream
+    /// credential. Match the complete confirmed routing tree before issuance.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn managed(
+        self: &Arc<Self>,
+        host: &App,
+        generation: u64,
+        expected: &Value,
+        caller: Option<String>,
+        permission: Arc<Permission>,
+    ) -> Outcome<ManagedLease> {
+        if expected["app"] != "codex" || expected["protocol"] != "responses" || !permission() {
+            return Err(Fault::new("forbidden", "Proxy launch is not approved"));
+        }
+        let launch = Launch {
+            app: "codex".into(),
+            native: false,
+            caller,
+        };
+        let reference = Arc::downgrade(&permission);
+        let approval = (expected, generation, permission);
+        let mut grant = self.issue(host, launch, Some(approval)).await?;
+        let Value::String(key) = grant["api_key"].take() else {
+            return Err(invalid());
+        };
+        Ok(ManagedLease {
+            proxy: self.clone(),
+            key: zeroize::Zeroizing::new(key),
+            permission: reference,
+        })
+    }
+
+    async fn issue(
+        &self,
+        host: &App,
+        Launch {
             app,
             native,
             caller,
-        } = serde_json::from_value(params).map_err(|_| invalid())?;
+        }: Launch,
+        managed: Option<(&Value, u64, Arc<Permission>)>,
+    ) -> Outcome<Value> {
         if !application(&app) {
             return Err(invalid());
         }
         let route = route(host, &app, None).await?;
+        if managed
+            .as_ref()
+            .is_some_and(|(expected, _, _)| **expected != route)
+        {
+            return Err(Fault::new("conflict", "Approved proxy route changed"));
+        }
         let generation = route["generation"].as_str().ok_or_else(invalid)?;
         let protocol = route["protocol"].as_str().ok_or_else(invalid)?;
         if native
@@ -150,7 +283,7 @@ impl Proxy {
         let mut leases = self.leases.lock().unwrap();
         leases.retain(|session| {
             session.started.elapsed() < TTL
-                && (session.app != app || session.scope.generation == generation)
+                && (session.app != app || session.generation == generation)
         });
         if leases.iter().filter(|item| item.app == app).count() >= MAX_SESSIONS {
             return Err(Fault::new(
@@ -161,12 +294,11 @@ impl Proxy {
         leases.push(Lease {
             app,
             identifier,
-            scope: Scope {
-                generation: generation.into(),
-                // Independent of the local bearer, stable only for this lease.
-                session_hash: format!("{:x}", Sha256::digest(Uuid::new_v4().as_bytes())),
-                caller,
-            },
+            generation: generation.into(),
+            // Independent of the local bearer, stable only for this lease.
+            session_hash: format!("{:x}", Sha256::digest(Uuid::new_v4().as_bytes())),
+            caller,
+            approval: managed.map(|(_, revision, check)| (revision, check)),
             protocol: protocol.into(),
             started: Instant::now(),
         });
@@ -198,7 +330,7 @@ impl Proxy {
                     .and_then(|v| v.strip_prefix("Bearer ")),
             };
             if key.is_some_and(|v| bool::from(session.identifier.as_bytes().ct_eq(v.as_bytes()))) {
-                return Some(session.scope.clone());
+                return Some(session.scope());
             }
         }
         None
@@ -228,9 +360,15 @@ pub async fn forward(
     let Some(scope) = proxy.authenticate(&app, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if !scope.authorized(&host).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Ok(current) = route(&host, &app, Some(&scope.generation)).await else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    if !scope.authorized(&host).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let request = dispatch::Request {
         app,
         scope,
@@ -242,4 +380,55 @@ pub async fn forward(
     let (tx, rx) = mpsc::channel::<Value>(8);
     tokio::spawn(request.serve(host, tx));
     relay::respond(rx).await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod managed_tests {
+    use super::*;
+
+    fn child(proxy: &Arc<Proxy>, name: &str, generation: &str) -> ManagedLease {
+        let permission: Arc<Permission> = Arc::new(|| true);
+        let reference = Arc::downgrade(&permission);
+        proxy.leases.lock().unwrap().push(Lease {
+            app: "codex".into(),
+            identifier: name.into(),
+            protocol: "responses".into(),
+            started: Instant::now(),
+            generation: generation.into(),
+            session_hash: "dummy".into(),
+            caller: None,
+            approval: Some((3, permission)),
+        });
+        ManagedLease {
+            proxy: proxy.clone(),
+            key: zeroize::Zeroizing::new(name.into()),
+            permission: reference,
+        }
+    }
+
+    #[test]
+    fn each_process_drops_only_its_own_lease_and_never_passes_keys_as_argv() {
+        let proxy = Arc::new(Proxy::new(1234));
+        let first = child(&proxy, "fake-first", "v1");
+        let other = child(&proxy, "fake-other", "v1");
+        let next = child(&proxy, "fake-next", "v2");
+        let mut cmd = tokio::process::Command::new("fixture");
+        first.configure(&mut cmd);
+        assert!(
+            cmd.as_std()
+                .get_args()
+                .all(|s| !s.to_string_lossy().contains("fake-first"))
+        );
+        assert!(first.active() && other.active() && next.active());
+        drop(first);
+        assert_eq!(proxy.leases.lock().unwrap().len(), 2);
+        assert!(other.active());
+        let in_flight = proxy.leases.lock().unwrap()[0].scope();
+        proxy.revoke_managed("v1");
+        assert!(!other.active());
+        assert!(in_flight.approval.unwrap().1.upgrade().is_none());
+        assert!(next.active());
+        drop(next);
+        assert!(proxy.leases.lock().unwrap().is_empty());
+    }
 }

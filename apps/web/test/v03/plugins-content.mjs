@@ -6,47 +6,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { chromium } from 'playwright'
 import { button } from './identity-fixture.mjs'
+import { configureProvider } from './providers-fixture.mjs'
 import { management, prepareConsole, review } from './pairing-fixture.mjs'
 import { bind, fixture, inspect, mutate, open, publish, switchPane, upload } from './plugins-fixture.mjs'
 
 const step = title => console.log('[plugin-consent] ' + title)
 const key = 'synthetic-consent-test-only'
-
-async function proxy(page, endpoint) {
-  await page.getByRole('navigation').getByRole('link', { name: '账号与供应商', exact: true }).click()
-  const dialog = page.getByRole('dialog')
-  const field = name => dialog.locator('[name="' + name + '"]')
-  async function confirm() {
-    await button(dialog, '预览操作').click()
-    await button(dialog, '确认执行').waitFor()
-    assert(!(await dialog.innerText()).includes(key))
-    await button(dialog, '确认执行').click()
-    await dialog.getByText('操作已完成', { exact: true }).waitFor()
-    await button(dialog, '关闭窗口').click()
-  }
-  await button(page, '添加账号').click()
-  await field('name').fill('Consent sample')
-  await field('app').selectOption('codex')
-  await field('kind').selectOption('api_key')
-  await field('custody').selectOption('local')
-  await field('api_key').fill(key)
-  await confirm()
-  await page.getByText('Consent sample', { exact: true }).first().waitFor()
-  await button(page, '添加供应商').click()
-  await field('name').fill('Consent loopback')
-  await field('app').selectOption('codex')
-  await field('account_id').selectOption({ index: 1 })
-  await field('protocol').selectOption('responses')
-  await field('model').fill('synthetic-model')
-  await field('base_url').fill(endpoint)
-  await confirm()
-  await page.getByText('Consent loopback', { exact: true }).first().waitFor()
-  await button(page, '本机代理').click()
-  const panel = page.getByRole('region', { name: 'Codex 本机代理' })
-  await panel.getByLabel('Codex 代理供应商').selectOption({ index: 1 })
-  await button(panel, '预览启用').click()
-  await confirm()
-}
 
 function route(host) {
   const db = new DatabaseSync(join(host.state, 'data/proxy/routes.sqlite3'), { readOnly: true })
@@ -96,7 +61,10 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.name))
   step('Create a synthetic local provider and enable only its Codex route')
-  await proxy(page, 'http://127.0.0.1:' + server.address().port + '/v1')
+  await configureProvider(page, {
+    name: 'Consent loopback', model: 'synthetic-model', credential: key,
+    endpoint: 'http://127.0.0.1:' + server.address().port + '/v1',
+  })
   const original = route(host)
   const pins = () => route(host).filters?.map(row => row.digest) || []
   const request = implementation('example-transform', 'request')
