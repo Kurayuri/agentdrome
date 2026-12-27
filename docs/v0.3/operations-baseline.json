@@ -1,0 +1,65 @@
+{
+  "binary_sha256": "a6dbae0481f4f7b3db9e95bc1449a1ab73243ee3d9089060a22467338ed1dcb9",
+  "browser": {
+    "chromium": "151.0.7922.34",
+    "host_version": "0.2.1",
+    "observations": {
+      "W02": "same-address restart invalidates temporary login, remembered device survives and can self-revoke",
+      "W03": "local temporary login can preview plugin.disable without administrator enrollment",
+      "W04": "preview lost on reload, different audit ID, plugin still enabled",
+      "W05": "hub, two unpaired nodes and standalone: stop both hosts and exchange JSON",
+      "W06": "Codex login command, separate verification button",
+      "W07": "managed CLI profiles require a terminal",
+      "W08": "local proxy configured through browser, launch requires CLI, zero upstream requests",
+      "W09": "local diagnostics available, suite/catalog CLI, no file input",
+      "W10": "all three filter stages link to CLI installation and binding",
+      "W11": "separate reader grant and native migration/resume instructions",
+      "W12": "account replacement starts with a local install command",
+      "W13": "probe plans readable, arming via CLI only, no scan or probe",
+      "W14": "service install/start/enable/status instructions",
+      "W15": "service history only, switch/backup/restore/rollback instructions"
+    },
+    "upstream_requests": 0
+  },
+  "cli": {
+    "hidden": [
+      "credential"
+    ],
+    "targetable": [
+      "audit",
+      "capabilities",
+      "confirm",
+      "invoke",
+      "plugin list",
+      "quota query",
+      "quota refresh",
+      "quota status",
+      "quota targets",
+      "status"
+    ],
+    "visible": 81
+  },
+  "definitions": 334,
+  "forwarded": [
+    "audit",
+    "confirm",
+    "invoke",
+    "snapshot"
+  ],
+  "manifests_sha256": "8241656a0742b104c6be1f6d478dfe85f072264c4f9eaf7e9b6d56887c9cd43b",
+  "plugins": {
+    "default": 29,
+    "examples": 7,
+    "optional": 23
+  },
+  "revision": "4858d152741377ecb0a2848079aef5c6b915d66b",
+  "target": "x86_64-unknown-linux-gnu",
+  "unique_capabilities": 209,
+  "visibility": {
+    "local": 127,
+    "private": 50,
+    "public": 32
+  },
+  "web_hint_files": 21,
+  "workflows": 56
+}
