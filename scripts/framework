@@ -20,7 +20,9 @@ DEPENDENCIES = {
     "contracts": set(), "metrics": set(), "native-spec": set(), "platform": {"native-spec"},
     "plugin-sdk": {"contracts"}, "core": {"contracts"}, "transport": {"contracts"},
     "agent-adapter": {"plugin-sdk", "metrics", "platform", "native-spec"},
-    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec"},
+    # The host validates the shared usage, quota and decimal wire formats
+    # before showing a review. Core remains independent of those formats.
+    "agentdrome": {"contracts", "transport", "core", "platform", "native-spec", "metrics"},
 }
 PLUGIN_DEPS = {"plugin-sdk", "agent-adapter", "platform", "metrics", "native-spec"}
 NPM = "npm.cmd" if os.name == "nt" else "npm"

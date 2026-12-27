@@ -47,7 +47,7 @@
 | `crates/metrics` | 用量、费用和配额的共享数据定义 | 无 |
 | `crates/agent-adapter` | 原生适配器的共同工作流 | plugin-sdk、platform、metrics、native-spec |
 | `plugins/*` | 业务实现和各自的数据格式 | SDK、共享计量和适配层，禁止依赖另一个插件包 |
-| `apps/agentdrome` | CLI、HTTP、内部调用白名单、默认分发配置和终端启动桥 | core、transport、contracts、native-spec、platform |
+| `apps/agentdrome` | CLI、HTTP、管理操作、计量回执校验、内部调用白名单、默认分发配置和终端启动桥 | core、transport、contracts、native-spec、platform、metrics |
 | `apps/web` | React 控制台和通用能力表单 | 宿主 HTTP 契约 |
 | `apps/desktop` | 本机摘要、托盘和可选通知 | 宿主 CLI 和 Web 的只读查询 |
 
